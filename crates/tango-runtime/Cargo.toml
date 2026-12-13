@@ -1,0 +1,9 @@
+[package]
+name = "tango-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Interpreter and host interface for TangoCode"
+
+[dependencies]
+tango-syntax = { path = "../tango-syntax" }
