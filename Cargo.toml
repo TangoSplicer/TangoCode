@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tango-syntax",
+    "crates/tango-runtime",
+    "crates/tango-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+# Keep release builds small and quick to produce on Termux.
+# Optimisation level is Cargo's default (3); runtime speed is the
+# first performance priority, so it is not traded away here.
