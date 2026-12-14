@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.24.0 — Notes proof app
+- apps/notes in TangoCode: allow files, stdlib namespaces, ask loop, persistence. Fix: allow before use lines.
+
 ## 0.23.0 — Benchmarks and append fix
 - tango benchmark; benchmarks/ suite; append 10k 2.20s -> 0.012s via shared lists + in-place growth.
 
