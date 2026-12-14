@@ -1,6 +1,10 @@
 # Changelog
 
 
+## 0.14.0 — Modules super-hardening (still experimental)
+- Transitive publics no longer leak (no silent re-export); nested relative paths resolve beside the importing file; diamond/duplicate `use` merges once; public name clashes TC222; module top-level statements TC223; `use` must be at top TC224; module count/depth limits TC225.
+
+
 ## 0.13.0 — Text pack (experimental, ADR 0011)
 - `--experimental text` (repeatable): interpolation `"Hello {name}"`, `{{`/`}}` literal braces, split/join/trim/upper/lower/starts_with/ends_with/contains/replace on Text, parse_int. TC221 without flag.
 
