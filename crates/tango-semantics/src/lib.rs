@@ -55,16 +55,12 @@ fn experimental() -> bool {
     EXPERIMENTAL_COLLECTIONS.with(|flag| flag.get())
 }
 
-fn require_experimental(span: Span) -> Result<(), Diagnostic> {
-    if experimental() {
-        Ok(())
-    } else {
-        Err(Diagnostic::new(
-            codes::EXPERIMENTAL_REQUIRED,
-            "collections and records are experimental — run with `--experimental collections` to try them",
-            span,
-        ))
-    }
+fn require_experimental(_span: Span) -> Result<(), Diagnostic> {
+    // Collections graduated to stable in 0.11.0 (ADR 0009):
+    // the `--experimental collections` flag is still accepted
+    // for compatibility but no longer required.
+    let _ = experimental();
+    Ok(())
 }
 
 impl Type {
@@ -808,6 +804,14 @@ fn type_of_expected(
             Ok(expected.expect("checked").clone())
         }
         Expr::Match { .. } => type_of_match(expr, expected, scope, functions, enclosing_return),
+        Expr::List { items, .. } if items.is_empty() => match expected {
+            Some(Type::List(_)) => Ok(expected.expect("checked").clone()),
+            _ => type_of(expr, scope, functions, enclosing_return),
+        },
+        Expr::Map { entries, .. } if entries.is_empty() => match expected {
+            Some(Type::Map(..)) => Ok(expected.expect("checked").clone()),
+            _ => type_of(expr, scope, functions, enclosing_return),
+        },
         _ => type_of(expr, scope, functions, enclosing_return),
     }
 }
@@ -1394,6 +1398,19 @@ fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type
         (BinaryOp::Equal | BinaryOp::NotEqual, Type::Int, Type::Int)
         | (BinaryOp::Equal | BinaryOp::NotEqual, Type::Text, Type::Text)
         | (BinaryOp::Equal | BinaryOp::NotEqual, Type::Bool, Type::Bool) => Ok(Type::Bool),
+        (BinaryOp::Equal | BinaryOp::NotEqual, Type::List(a), Type::List(b)) if a == b => {
+            Ok(Type::Bool)
+        }
+        (BinaryOp::Equal | BinaryOp::NotEqual, Type::Map(a1, a2), Type::Map(b1, b2))
+            if a1 == b1 && a2 == b2 =>
+        {
+            Ok(Type::Bool)
+        }
+        (BinaryOp::Equal | BinaryOp::NotEqual, Type::Record(a, _), Type::Record(b, _))
+            if a == b =>
+        {
+            Ok(Type::Bool)
+        }
         (
             BinaryOp::Less | BinaryOp::LessOrEqual | BinaryOp::Greater | BinaryOp::GreaterOrEqual,
             Type::Int,
@@ -1516,11 +1533,72 @@ fn type_of_call(
     // errors are failure Results, never crashes.
     if matches!(
         name,
-        "length" | "append" | "contains" | "keys" | "has" | "put"
+        "length"
+            | "append"
+            | "contains"
+            | "keys"
+            | "has"
+            | "put"
+            | "sort"
+            | "replace"
+            | "first"
+            | "last"
+            | "remove"
     ) && !scope.iter().any(|inner| inner.contains_key(name))
         && !functions.contains_key(name)
     {
         require_experimental(span)?;
+        if (name == "first" || name == "last") && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::List(element) = actual {
+                return Ok(Type::Result(element, Box::new(Type::Text)));
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("`{name}` takes a list and returns a Result"),
+                args[0].span(),
+            ));
+        }
+        if name == "remove" && args.len() == 2 {
+            let list_type = type_of(&args[0], scope, functions, enclosing_return)?;
+            let index_type = type_of(&args[1], scope, functions, enclosing_return)?;
+            if matches!(list_type, Type::List(_)) && index_type == Type::Int {
+                return Ok(Type::Result(Box::new(list_type), Box::new(Type::Text)));
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`remove` takes a list and an Int index and returns a Result",
+                span,
+            ));
+        }
+        if name == "sort" && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::List(element) = &actual {
+                if matches!(**element, Type::Int | Type::Text | Type::Decimal) {
+                    return Ok(actual);
+                }
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`sort` orders a list of Int, Decimal or Text",
+                args[0].span(),
+            ));
+        }
+        if name == "replace" && args.len() == 3 {
+            let list_type = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::List(element) = &list_type {
+                let index_type = type_of(&args[1], scope, functions, enclosing_return)?;
+                let value_type = type_of(&args[2], scope, functions, enclosing_return)?;
+                if index_type == Type::Int && accepts(element, &value_type) {
+                    return Ok(Type::Result(Box::new(list_type), Box::new(Type::Text)));
+                }
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`replace` takes a list, an Int index and a value of the list's type — it returns a Result",
+                span,
+            ));
+        }
         if name == "keys" && args.len() == 1 {
             let actual = type_of(&args[0], scope, functions, enclosing_return)?;
             if let Type::Map(key, _) = actual {
@@ -2014,15 +2092,45 @@ mod tests {
 
     #[test]
     fn collections_need_experimental_flag() {
-        assert_eq!(
-            err("define scores = [1, 2, 3]").code,
-            codes::EXPERIMENTAL_REQUIRED
-        );
+        // Graduated in 0.11.0: no flag needed any more.
+        assert!(check(&parse("define scores = [1, 2, 3]").expect("parses")).is_ok());
         let program = parse(
             "record Person { name: Text, age: Int }\ndefine people = [Person { name: \"Jason\", age: 36 }]\nfor each person in people { show(person.name) }",
         )
         .expect("parses");
         assert!(check_with_experimental(&program, true).is_ok());
+    }
+
+    #[test]
+    fn collections_hardening_checks() {
+        for source in [
+            "define xs: List<Text> = []\nshow(length(xs))",
+            "define ages: Map<Text, Int> = {}\nshow(length(ages))",
+            "define xs = [3, 1, 2]\nshow(sort(xs))\nshow(xs == [3, 1, 2])",
+            "record Person { name: Text }\ndefine a = Person { name: \"Jason\" }\nshow(a == a)",
+            "define ages = {\"Jason\": 36}\nshow(ages == ages)",
+        ] {
+            let program = parse(source).expect("parses");
+            assert!(
+                check_with_experimental(&program, true).is_ok(),
+                "should check: {source}"
+            );
+        }
+        for source in [
+            "define xs = [1, \"two\"]",
+            "define ages = {\"Jason\": 36, 7: 1}",
+            "record Person { name: Text }\ndefine a = Person { name: 36 }",
+            "record Person { name: Text }\ndefine a = Person { }",
+            "define xs = [1, 2]\nshow(xs[\"first\"])",
+            "define ages = {\"Jason\": 36}\nshow(ages[36])",
+            "for each x in 42 { show(x) }",
+        ] {
+            let program = parse(source).expect("parses");
+            assert!(
+                check_with_experimental(&program, true).is_err(),
+                "should not check: {source}"
+            );
+        }
     }
 
     #[test]
