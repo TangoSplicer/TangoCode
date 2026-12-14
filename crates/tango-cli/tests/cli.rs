@@ -176,7 +176,7 @@ fn missing_file_exits_two() {
 fn help_and_version_work() {
     let help = tango(&["--help"]);
     assert!(help.status.success());
-    assert!(stdout(&help).contains("tango run [--experimental modules] <file.tc>"));
+    assert!(stdout(&help).contains("tango run [--experimental modules|text]... <file.tc>"));
     assert!(stdout(&help).contains("show(score)"));
 
     let version = tango(&["--version"]);
