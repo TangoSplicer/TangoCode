@@ -1,7 +1,6 @@
-# TangoCode specification — slice 2b grammar
+# TangoCode specification — slice 2c grammar
 
-Status: implemented and tested (Work order 2, slice 2b; slice 2a
-device-verified, 2b pending device test at time of writing).
+Status: implemented and tested (Work order 2, slice 2c; slices 2a/2b device-verified, 2c pending device test at time of writing).
 This describes only what exists today.
 
 ```text
@@ -13,7 +12,11 @@ statement  := "define" NAME "=" expression
             | "if" expression block ("else" (block | if-statement))?
             | "while" expression block
             | "break" | "continue"
+            | "function" NAME "(" params? ")" "->" type block
+            | "return" expression?
             | expression
+params     := NAME ":" type ("," NAME ":" type)*
+type       := "Int" | "Text" | "Bool" | "Unit" (return only)
 block      := "{" (statement terminator*)* "}"
 expression := or
 or         := and ("or" and)*
@@ -52,12 +55,16 @@ TEXT       := '"' ... '"'   (escapes \n \t \" \\)
 - `while` loops stop after 1,000,000 iterations with TC102
   rather than hanging. `break`/`continue` only inside loops
   (TC207).
+- Functions are top-level, defined before use, and may call
+  themselves. Parameters are immutable and typed; the return
+  type is written out. The final expression is the result;
+  `return` exits early. Call depth limit 256 (TC103).
 - Division not yet; arrives with the numeric-types decision.
 - Reserved: define, change, show, if, else, while, and, or,
   not, break, continue, true, false, function, when, prepare,
   start, await, return, match. Unimplemented reserved words are
-  TC013. Diagnostics: syntax TC001–TC016, runtime TC101–TC102,
-  semantics TC201–TC208. Checking precedes running.
+  TC013. Diagnostics: syntax TC001–TC018, runtime TC101–TC103,
+  semantics TC201–TC211. Checking precedes running.
 
-Not yet implemented: functions, Result/match, modules,
+Not yet implemented: Result/match, modules,
 async/events, division/non-integer numerics, calculator.
