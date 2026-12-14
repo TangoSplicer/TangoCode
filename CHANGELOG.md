@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.17.0 — Async super-hardening
+- wait/seconds/milliseconds gated TC226; Duration display in seconds; probes: stop-before-start, double-start, task fault, shared globals, exit-stop, 50 parallel tasks.
+
 
 ## 0.16.0 — Async pack (experimental, ADR 0012)
 - `--experimental async`: `prepare`/`start`/`stop`/`await`, `Task<T>`, `wait(seconds(n))`/`wait(milliseconds(n))`, await returns Result, single-use, stop-at-exit. TC226 without flag, TC227 misuse.
