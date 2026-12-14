@@ -7,3 +7,4 @@ description = "Interpreter and host interface for TangoCode"
 
 [dependencies]
 tango-syntax = { path = "../tango-syntax" }
+tango-semantics = { path = "../tango-semantics" }
