@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Work order 2 slice 2d (0.5.0), ADR 0005 accepted: `Decimal`
+  fractional literals (exact, 28 significant digits, half-even
+  rounding), division always Decimal (`7 / 2` is `3.5`), `%`
+  remainder, explicit `Float64` with `pi`/`e`, checked
+  conversions `Int(...)`/`Decimal(...)`/`Float64(...)`, type
+  annotations on bindings, division-by-zero TC104, non-finite
+  TC105, conversion failure TC106, malformed number TC019.
+  v0.4.0 tagged at 7852c7c after device verification.
+
 - Work order 2 slice 2c (0.4.0): `function name(param: Type) -> Type`
   definitions at top level, final expression as result, `return`
   for early exit, recursion with a 256 call-depth limit (TC103).
