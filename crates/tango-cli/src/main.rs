@@ -21,8 +21,8 @@ const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run [--experimental modules|text]... <file.tc>    Run a TangoCode program
-  tango check [--experimental modules|text]... <file.tc>  Check a program without running it
+  tango run [--experimental async]... <file.tc>    Run a TangoCode program
+  tango check [--experimental async]... <file.tc>  Check a program without running it
   tango --help           Show this help
   tango --version        Show the version
 
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [command, rest @ ..] if (command == "run" || command == "check") && !rest.is_empty() => {
-            let (mut modules, mut text) = (false, false);
+            let (mut modules, mut text, mut async_pack) = (false, false, false);
             let mut path = None;
             let mut i = 0;
             let mut valid = true;
@@ -55,6 +55,7 @@ fn main() -> ExitCode {
                         "modules" => modules = true,
                         "text" => text = true,
                         "collections" => {}
+                        "async" => async_pack = true,
                         _ => valid = false,
                     }
                     i += 2;
@@ -67,7 +68,7 @@ fn main() -> ExitCode {
                 }
             }
             match (valid, path) {
-                (true, Some(path)) => run_command(command, path, modules, text),
+                (true, Some(path)) => run_command(command, path, modules, text, async_pack),
                 _ => {
                     eprint!("{USAGE}");
                     ExitCode::from(2)
@@ -81,7 +82,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_command(command: &str, path: &str, modules: bool, text: bool) -> ExitCode {
+fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack: bool) -> ExitCode {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
@@ -97,9 +98,9 @@ fn run_command(command: &str, path: &str, modules: bool, text: bool) -> ExitCode
     let loader = move |module: &str| fs::read_to_string(base.join(module)).ok();
     let result = if command == "run" {
         let mut host = StdoutHost;
-        run_source_with_loader_packs(&source, &mut host, modules, text, &loader)
+        run_source_with_loader_packs(&source, &mut host, modules, text, async_pack, &loader)
     } else {
-        check_source_with_loader_packs(&source, modules, text, &loader)
+        check_source_with_loader_packs(&source, modules, text, async_pack, &loader)
     };
 
     match result {
