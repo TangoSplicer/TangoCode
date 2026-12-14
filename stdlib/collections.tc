@@ -1,0 +1,38 @@
+public function sum_list(numbers: List<Int>) -> Int {
+  change total = 0
+  for each n in numbers { total = total + n }
+  total
+}
+public function average_list(numbers: List<Int>) -> Decimal {
+  if length(numbers) == 0 { return 0 }
+  Decimal(sum_list(numbers)) / Decimal(length(numbers))
+}
+public function largest(numbers: List<Int>) -> Result<Int, Text> {
+  if length(numbers) == 0 { return failure("the list is empty") }
+  change best = numbers[0]
+  for each n in numbers { if n > best { best = n } }
+  success(best)
+}
+public function smallest(numbers: List<Int>) -> Result<Int, Text> {
+  if length(numbers) == 0 { return failure("the list is empty") }
+  change best = numbers[0]
+  for each n in numbers { if n < best { best = n } }
+  success(best)
+}
+public function count_if(numbers: List<Int>, check: Int) -> Int {
+  change count = 0
+  for each n in numbers { if n > check { count = count + 1 } }
+  count
+}
+public function doubled(numbers: List<Int>) -> List<Int> {
+  map(numbers, function(x: Int) -> Int { x * 2 })
+}
+public function positives(numbers: List<Int>) -> List<Int> {
+  filter(numbers, function(x: Int) -> Bool { x > 0 })
+}
+public function reversed_numbers(numbers: List<Int>) -> List<Int> {
+  change out: List<Int> = []
+  change i = length(numbers) - 1
+  while i >= 0 { out = append(out, numbers[i]); i = i - 1 }
+  out
+}

@@ -1,0 +1,12 @@
+use "text.tc"
+use "collections.tc"
+use "maths.tc"
+show(shout("hello"))
+show(count_words("one two three"))
+show(sum_list([1, 2, 3, 4]))
+show(average_list([1, 2, 3, 4]))
+show(doubled([1, 2, 3]))
+show(positives([0 - 1, 2, 0 - 3, 4]))
+show(reversed_numbers([1, 2, 3]))
+show(factorial(5))
+show(clamp(99, 0, 10))

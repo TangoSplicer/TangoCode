@@ -1,0 +1,23 @@
+public function shout(text: Text) -> Text { upper(text) + "!" }
+public function whisper(text: Text) -> Text { lower(text) }
+public function repeat_text(text: Text, times: Int) -> Text {
+  change out = ""
+  change i = 0
+  while i < times { out = out + text; i = i + 1 }
+  out
+}
+public function count_words(text: Text) -> Int {
+  if trim(text) == "" { return 0 }
+  length(split(trim(text), " "))
+}
+public function title_case(text: Text) -> Text {
+  change out = ""
+  for each word in split(text, " ") {
+    if out != "" { out = out + " " }
+    out = out + upper(word)
+  }
+  out
+}
+public function is_blank(text: Text) -> Bool { trim(text) == "" }
+public function lines(text: Text) -> List<Text> { split(text, "\n") }
+public function words(text: Text) -> List<Text> { split(trim(text), " ") }
