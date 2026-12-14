@@ -690,6 +690,17 @@ pub enum Expr {
         args: Vec<Expr>,
         span: Span,
     },
+    Closure {
+        params: Vec<Param>,
+        return_type: TypeName,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    When {
+        source: Box<Expr>,
+        body: Vec<Stmt>,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -722,7 +733,9 @@ impl Expr {
             | Expr::Property { span, .. }
             | Expr::Map { span, .. }
             | Expr::RecordValue { span, .. }
-            | Expr::Call { span, .. } => *span,
+            | Expr::Call { span, .. }
+            | Expr::Closure { span, .. }
+            | Expr::When { span, .. } => *span,
         }
     }
 }
@@ -2110,7 +2123,138 @@ impl Parser {
         }
     }
 
+    fn parse_closure(&mut self) -> Result<Expr, Diagnostic> {
+        let keyword = self.advance().expect("peeked function");
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::OpenParen,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_CALL_PAREN,
+                    "expected `(` like `function(x: Int) -> Int { x * 2 }`",
+                    token.span,
+                ))
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_CALL_PAREN,
+                    "expected `(`",
+                    self.end_span(),
+                ))
+            }
+        }
+        self.skip_newlines();
+        let mut params = Vec::new();
+        if matches!(self.peek_kind(), Some(TokenKind::CloseParen)) {
+            self.advance();
+        } else {
+            loop {
+                let (param_name, param_span) = self.expect_name("function parameter")?;
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Colon,
+                        ..
+                    }) => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_ARROW,
+                            format!("expected `:` and a type after `{param_name}`"),
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_ARROW,
+                            "expected `:`",
+                            self.end_span(),
+                        ))
+                    }
+                }
+                let ty = self.parse_type_name(false)?;
+                params.push(Param {
+                    name: param_name,
+                    name_span: param_span,
+                    ty,
+                });
+                self.skip_newlines();
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Comma,
+                        ..
+                    }) => self.skip_newlines(),
+                    Some(Token {
+                        kind: TokenKind::CloseParen,
+                        ..
+                    }) => break,
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CALL_PAREN,
+                            "expected `,` or `)` here",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            "expected `)`",
+                            self.end_span(),
+                        ))
+                    }
+                }
+            }
+        }
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::Arrow,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_ARROW,
+                    "expected `->` and the result type",
+                    token.span,
+                ))
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_ARROW,
+                    "expected `->`",
+                    self.end_span(),
+                ))
+            }
+        }
+        let return_type = self.parse_type_name(true)?;
+        let body = self.parse_block("function")?;
+        Ok(Expr::Closure {
+            params,
+            return_type,
+            body,
+            span: keyword.span,
+        })
+    }
+
     fn parse_primary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), Some(TokenKind::Function)) {
+            return self.parse_closure();
+        }
+        if let Some(Token {
+            kind: TokenKind::Reserved(word),
+            span,
+        }) = self.peek().cloned()
+        {
+            if word == "when" {
+                self.advance();
+                let source = self.parse_unary(depth + 1)?;
+                let body = self.parse_block("when")?;
+                return Ok(Expr::When {
+                    source: Box::new(source),
+                    body,
+                    span,
+                });
+            }
+        }
         if matches!(self.peek_kind(), Some(TokenKind::Match)) {
             return self.parse_match(depth);
         }
