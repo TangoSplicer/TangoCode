@@ -176,7 +176,7 @@ fn missing_file_exits_two() {
 fn help_and_version_work() {
     let help = tango(&["--help"]);
     assert!(help.status.success());
-    assert!(stdout(&help).contains("tango run [--experimental async]... <file.tc>"));
+    assert!(stdout(&help).contains("tango run [file.tc]"));
     assert!(stdout(&help).contains("show(score)"));
 
     let version = tango(&["--version"]);
@@ -186,7 +186,19 @@ fn help_and_version_work() {
 
 #[test]
 fn no_arguments_is_a_usage_error() {
+    // No arguments now opens the guided menu; with no input it
+    // prints help and succeeds (ADR 0014).
     let output = tango(&[]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("Usage:"));
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("what would you like to do?"));
+}
+
+#[test]
+fn cli_is_forgiving_and_teaches() {
+    let typo = tango(&["rn"]);
+    assert!(stderr(&typo).contains("Did you mean `tango run`?"));
+    let explain = tango(&["explain", "TC202"]);
+    assert!(stdout(&explain).contains("tango fix"));
+    let help = tango(&["help", "show"]);
+    assert!(stdout(&help).contains("show(value)"));
 }
