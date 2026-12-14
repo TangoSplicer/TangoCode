@@ -6,7 +6,9 @@
 //! endings. Slice 2b adds `Bool` (`true`/`false`), comparisons,
 //! word logic (`and`/`or`/`not`, short-circuiting), `if`/`else`,
 //! blocks with lexical scope, and `while` loops with
-//! `break`/`continue`. Division waits for the numeric-types
+//! `break`/`continue`. Slice 2c adds `function` definitions with
+//! typed parameters and return type, final-expression results,
+//! `return`, and recursion. Division waits for the numeric-types
 //! decision. Beginner-friendliness is decided by
 //! Jason and Muse against the ADR 0002 principles; the vision is
 //! ADR 0003 (simple to mammoth, security/speed/beginner-friendly).
@@ -94,6 +96,8 @@ impl std::error::Error for Diagnostic {}
 /// - TC014 expected a block `{ ... }`
 /// - TC015 expected `}`
 /// - TC016 comparisons cannot be chained
+/// - TC017 expected a type name
+/// - TC018 expected `:`/`->` in a function header
 ///
 /// Semantics (TC2xx, raised by tango-semantics):
 /// - TC201 unknown name
@@ -104,10 +108,14 @@ impl std::error::Error for Diagnostic {}
 /// - TC206 tried to call a value
 /// - TC207 `break`/`continue` outside a loop
 /// - TC208 condition is not Bool
+/// - TC209 `return`/nested function in the wrong place
+/// - TC210 function result missing or wrong type
+/// - TC211 wrong arguments in a call
 ///
 /// Runtime (TC1xx):
 /// - TC101 integer overflow
 /// - TC102 loop iteration limit reached
+/// - TC103 call depth limit reached
 pub mod codes {
     pub const UNEXPECTED_CHARACTER: &str = "TC001";
     pub const INTEGER_OUT_OF_RANGE: &str = "TC002";
@@ -125,8 +133,11 @@ pub mod codes {
     pub const EXPECTED_BLOCK: &str = "TC014";
     pub const EXPECTED_CLOSE_BRACE: &str = "TC015";
     pub const CHAINED_COMPARISON: &str = "TC016";
+    pub const EXPECTED_TYPE: &str = "TC017";
+    pub const EXPECTED_ARROW: &str = "TC018";
     pub const INTEGER_OVERFLOW: &str = "TC101";
     pub const LOOP_LIMIT: &str = "TC102";
+    pub const CALL_DEPTH_LIMIT: &str = "TC103";
     pub const UNKNOWN_NAME: &str = "TC201";
     pub const CANNOT_CHANGE_DEFINE: &str = "TC202";
     pub const ALREADY_DEFINED: &str = "TC203";
@@ -135,6 +146,9 @@ pub mod codes {
     pub const CALLING_A_VALUE: &str = "TC206";
     pub const BREAK_OUTSIDE_LOOP: &str = "TC207";
     pub const CONDITION_NOT_BOOL: &str = "TC208";
+    pub const RETURN_OUTSIDE_FUNCTION: &str = "TC209";
+    pub const RESULT_MISMATCH: &str = "TC210";
+    pub const WRONG_ARGUMENTS: &str = "TC211";
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -166,6 +180,10 @@ pub enum TokenKind {
     Not,
     Break,
     Continue,
+    Function,
+    Return,
+    Colon,
+    Arrow,
     /// A reserved word that is not implemented yet.
     Reserved(String),
     Plus,
@@ -256,6 +274,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "not" => TokenKind::Not,
                     "break" => TokenKind::Break,
                     "continue" => TokenKind::Continue,
+                    "function" => TokenKind::Function,
+                    "return" => TokenKind::Return,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
                     _ if RESERVED_WORDS.contains(&word) => TokenKind::Reserved(word.to_string()),
@@ -274,11 +294,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, i),
                 });
             }
-            b'+' | b'-' | b'*' | b'(' | b')' | b'{' | b'}' | b',' | b';' => {
+            b'+' | b'*' | b'(' | b')' | b'{' | b'}' | b',' | b';' | b':' => {
                 i += 1;
                 let kind = match bytes[start] {
                     b'+' => TokenKind::Plus,
-                    b'-' => TokenKind::Minus,
+                    b':' => TokenKind::Colon,
                     b'*' => TokenKind::Star,
                     b'(' => TokenKind::OpenParen,
                     b')' => TokenKind::CloseParen,
@@ -291,6 +311,21 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     kind,
                     span: Span::new(start, i),
                 });
+            }
+            b'-' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                    i += 2;
+                    tokens.push(Token {
+                        kind: TokenKind::Arrow,
+                        span: Span::new(start, i),
+                    });
+                } else {
+                    i += 1;
+                    tokens.push(Token {
+                        kind: TokenKind::Minus,
+                        span: Span::new(start, i),
+                    });
+                }
             }
             b'=' | b'!' | b'<' | b'>' => {
                 // Two-character operators first: == != <= >=
@@ -486,6 +521,33 @@ impl Expr {
     }
 }
 
+/// A type written in source, e.g. a parameter or return type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeName {
+    Int,
+    Text,
+    Bool,
+    Unit,
+}
+
+impl TypeName {
+    pub fn name(&self) -> &'static str {
+        match self {
+            TypeName::Int => "Int",
+            TypeName::Text => "Text",
+            TypeName::Bool => "Bool",
+            TypeName::Unit => "Unit",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub name_span: Span,
+    pub ty: TypeName,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stmt {
     Define {
@@ -512,6 +574,18 @@ pub enum Stmt {
     While {
         condition: Expr,
         body: Vec<Stmt>,
+        span: Span,
+    },
+    Function {
+        name: String,
+        name_span: Span,
+        params: Vec<Param>,
+        return_type: TypeName,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
         span: Span,
     },
     Break {
@@ -635,6 +709,21 @@ impl Parser {
                     span: keyword.span,
                 })
             }
+            Some(TokenKind::Function) => self.parse_function(),
+            Some(TokenKind::Return) => {
+                let token = self.advance().expect("peeked token exists");
+                let value = match self.peek_kind() {
+                    None
+                    | Some(TokenKind::Newline)
+                    | Some(TokenKind::Semicolon)
+                    | Some(TokenKind::CloseBrace) => None,
+                    Some(_) => Some(self.parse_expression(0)?),
+                };
+                Ok(Stmt::Return {
+                    value,
+                    span: token.span,
+                })
+            }
             Some(TokenKind::Break) => {
                 let token = self.advance().expect("peeked token exists");
                 Ok(Stmt::Break { span: token.span })
@@ -670,6 +759,142 @@ impl Parser {
                 }
             }
             _ => Ok(Stmt::Expression(self.parse_expression(0)?)),
+        }
+    }
+
+    fn parse_function(&mut self) -> Result<Stmt, Diagnostic> {
+        let keyword = self.advance().expect("peeked token exists");
+        let (name, name_span) = self.expect_name("function")?;
+        match self.advance() {
+            Some(Token { kind: TokenKind::OpenParen, .. }) => {}
+            Some(token) => return Err(Diagnostic::new(codes::EXPECTED_CALL_PAREN,
+                format!("expected `(` after the function name, like `function {name}(score: Int) -> Int {{ score * 2 }}`"), token.span)),
+            None => return Err(Diagnostic::new(codes::EXPECTED_CALL_PAREN,
+                format!("expected `(` after the function name, like `function {name}(score: Int) -> Int {{ score * 2 }}`"), self.end_span())),
+        }
+        self.skip_newlines();
+        let mut params = Vec::new();
+        if matches!(self.peek_kind(), Some(TokenKind::CloseParen)) {
+            self.advance();
+        } else {
+            loop {
+                let (param_name, param_span) = self.expect_name("function parameter")?;
+                match self.advance() {
+                    Some(Token { kind: TokenKind::Colon, .. }) => {}
+                    Some(token) => return Err(Diagnostic::new(codes::EXPECTED_ARROW,
+                        format!("expected `:` and a type after `{param_name}`, like `{param_name}: Int`"), token.span)),
+                    None => return Err(Diagnostic::new(codes::EXPECTED_ARROW,
+                        format!("expected `:` and a type after `{param_name}`, like `{param_name}: Int`"), self.end_span())),
+                }
+                let ty = self.parse_type_name(false)?;
+                params.push(Param {
+                    name: param_name,
+                    name_span: param_span,
+                    ty,
+                });
+                self.skip_newlines();
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Comma,
+                        ..
+                    }) => {
+                        self.skip_newlines();
+                    }
+                    Some(Token {
+                        kind: TokenKind::CloseParen,
+                        ..
+                    }) => break,
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CALL_PAREN,
+                            "expected `,` or `)` here",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            "expected `)` but the program ended",
+                            self.end_span(),
+                        ))
+                    }
+                }
+            }
+        }
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::Arrow,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_ARROW,
+                    format!(
+                    "expected `->` and the result type, like `function {name}(score: Int) -> Int`"
+                ),
+                    token.span,
+                ))
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_ARROW,
+                    format!(
+                    "expected `->` and the result type, like `function {name}(score: Int) -> Int`"
+                ),
+                    self.end_span(),
+                ))
+            }
+        }
+        let return_type = self.parse_type_name(true)?;
+        let body = self.parse_block("function")?;
+        Ok(Stmt::Function {
+            name,
+            name_span,
+            params,
+            return_type,
+            body,
+            span: keyword.span,
+        })
+    }
+
+    fn parse_type_name(&mut self, allow_unit: bool) -> Result<TypeName, Diagnostic> {
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::Name(word),
+                span,
+            }) => match word.as_str() {
+                "Int" => Ok(TypeName::Int),
+                "Text" => Ok(TypeName::Text),
+                "Bool" => Ok(TypeName::Bool),
+                "Unit" if allow_unit => Ok(TypeName::Unit),
+                "Unit" => Err(Diagnostic::new(
+                    codes::EXPECTED_TYPE,
+                    "a parameter cannot be Unit — use Int, Text or Bool",
+                    span,
+                )),
+                _ => Err(Diagnostic::new(
+                    codes::EXPECTED_TYPE,
+                    format!(
+                        "`{word}` is not a type TangoCode knows yet — use Int, Text or Bool{}",
+                        if allow_unit {
+                            " (or Unit for no result)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    span,
+                )),
+            },
+            Some(token) => Err(Diagnostic::new(
+                codes::EXPECTED_TYPE,
+                "expected a type here — Int, Text or Bool",
+                token.span,
+            )),
+            None => Err(Diagnostic::new(
+                codes::EXPECTED_TYPE,
+                "expected a type here — Int, Text or Bool",
+                self.end_span(),
+            )),
         }
     }
 
@@ -713,9 +938,11 @@ impl Parser {
             Some(token) => {
                 return Err(Diagnostic::new(
                     codes::EXPECTED_BLOCK,
-                    format!(
-                        "expected a block after `{keyword} ...`, like `{keyword} score > 10 {{ show(\"You win\") }}`"
-                    ),
+                    if keyword == "function" {
+                        "expected a block `{ ... }` for the function body".to_string()
+                    } else {
+                        format!("expected a block after `{keyword} ...`, like `{keyword} score > 10 {{ show(\"You win\") }}`")
+                    },
                     token.span,
                 ));
             }
@@ -791,6 +1018,8 @@ impl Parser {
                     | TokenKind::Not
                     | TokenKind::Break
                     | TokenKind::Continue
+                    | TokenKind::Function
+                    | TokenKind::Return
                     | TokenKind::Bool(_)
                     | TokenKind::Reserved(_),
                 span,
@@ -1376,6 +1605,53 @@ mod tests {
         assert!(diagnostic.message.contains("and"));
         let diagnostic = parse("show(!true)").unwrap_err();
         assert!(diagnostic.message.contains("not"));
+    }
+
+    #[test]
+    fn parses_function_and_return() {
+        let program =
+            parse("function double(score: Int) -> Int {\n score * 2\n}\nshow(double(21))")
+                .expect("should parse");
+        match &program.statements[0] {
+            Stmt::Function {
+                name,
+                params,
+                return_type,
+                ..
+            } => {
+                assert_eq!(name, "double");
+                assert_eq!(params.len(), 1);
+                assert_eq!(params[0].ty, TypeName::Int);
+                assert_eq!(*return_type, TypeName::Int);
+            }
+            other => panic!("expected function, got {other:?}"),
+        }
+        assert!(parse("function f(n: Int) -> Int { if n > 0 { return n }\n 0 }").is_ok());
+        assert!(parse("function greet() -> Unit { show(\"hi\") }").is_ok());
+    }
+
+    #[test]
+    fn rejects_bad_function_headers() {
+        assert_eq!(
+            err_code("function f(score) -> Int { score }"),
+            codes::EXPECTED_ARROW
+        );
+        assert_eq!(
+            err_code("function f(score: Int) Int { score }"),
+            codes::EXPECTED_ARROW
+        );
+        assert_eq!(
+            err_code("function f(score: Number) -> Int { score }"),
+            codes::EXPECTED_TYPE
+        );
+        assert_eq!(
+            err_code("function f(score: Unit) -> Int { 1 }"),
+            codes::EXPECTED_TYPE
+        );
+        assert_eq!(
+            err_code("function show(x: Int) -> Int { x }"),
+            codes::EXPECTED_NAME
+        );
     }
 
     #[test]
