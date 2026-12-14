@@ -303,6 +303,8 @@ pub enum Value {
     /// An angle, stored as radians (ADR 0008). Constructed only
     /// via degrees()/radians(), so no hidden mode exists.
     Angle(f64),
+    List(Vec<Value>),
+    Record(String, Vec<(String, Value)>),
 }
 
 impl fmt::Display for Value {
@@ -316,6 +318,26 @@ impl fmt::Display for Value {
             Value::Success(value) => write!(f, "success({value})"),
             Value::Failure(value) => write!(f, "failure({value})"),
             Value::Angle(radians) => write!(f, "{:?} degrees", radians.to_degrees()),
+            Value::List(items) => {
+                write!(f, "[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, "]")
+            }
+            Value::Record(name, fields) => {
+                write!(f, "{name} {{")?;
+                for (index, (field, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, " {field}: {value}")?;
+                }
+                write!(f, " }}")
+            }
             Value::Unit => write!(f, "()"),
         }
     }
@@ -641,6 +663,34 @@ impl<'a> Interpreter<'a> {
                 );
                 Ok(Flow::Normal)
             }
+            Stmt::ForEach {
+                name,
+                iterable,
+                body,
+                span,
+                ..
+            } => {
+                let iterable = match self.evaluate(iterable, scopes, host) {
+                    Ok(value) => value,
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(diagnostic)) => return Err(diagnostic),
+                };
+                let Value::List(items) = iterable else {
+                    return Err(type_error(*span));
+                };
+                for item in items {
+                    scopes.push(HashMap::from([(name.clone(), item)]));
+                    let result = self.execute_block(body, scopes, host);
+                    scopes.pop();
+                    match result? {
+                        Flow::Normal | Flow::Continue => {}
+                        Flow::Break => break,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                    }
+                }
+                Ok(Flow::Normal)
+            }
+            Stmt::RecordDecl { .. } => Ok(Flow::Normal),
             Stmt::Return { value, .. } => {
                 let value = match value {
                     Some(expr) => match self.evaluate(expr, scopes, host) {
@@ -832,6 +882,61 @@ impl<'a> Interpreter<'a> {
                     scopes.pop();
                     values.push(result?);
                 }
+                Work::Visit(Expr::List { items, .. }) => {
+                    let mut values_list = Vec::new();
+                    for item in items {
+                        values_list.push(self.evaluate(item, scopes, host)?);
+                    }
+                    values.push(Value::List(values_list));
+                }
+                Work::Visit(Expr::Index {
+                    target,
+                    index,
+                    span,
+                }) => {
+                    let target = self.evaluate(target, scopes, host)?;
+                    let index = self.evaluate(index, scopes, host)?;
+                    match (target, index) {
+                        (Value::List(items), Value::Integer(at)) => {
+                            if at < 0 || at as usize >= items.len() {
+                                return Err(Diagnostic::new(
+                                    codes::INDEX_OUT_OF_BOUNDS,
+                                    format!(
+                                        "index {at} is outside this list of {} item(s) — indexes start at 0",
+                                        items.len()
+                                    ),
+                                    *span,
+                                )
+                                .into());
+                            }
+                            values.push(items[at as usize].clone());
+                        }
+                        _ => return Err(type_error(*span).into()),
+                    }
+                }
+                Work::Visit(Expr::Property {
+                    target,
+                    field,
+                    span,
+                }) => {
+                    let target = self.evaluate(target, scopes, host)?;
+                    match target {
+                        Value::Record(_, fields) => {
+                            match fields.iter().find(|(name, _)| name == field) {
+                                Some((_, value)) => values.push(value.clone()),
+                                None => return Err(type_error(*span).into()),
+                            }
+                        }
+                        _ => return Err(type_error(*span).into()),
+                    }
+                }
+                Work::Visit(Expr::RecordValue { name, fields, .. }) => {
+                    let mut values_fields = Vec::new();
+                    for (field, value) in fields {
+                        values_fields.push((field.clone(), self.evaluate(value, scopes, host)?));
+                    }
+                    values.push(Value::Record(name.clone(), values_fields));
+                }
                 Work::Visit(Expr::Call { name, args, span }) => {
                     if name == "show" && args.len() == 1 {
                         stack.push(Work::Show);
@@ -950,6 +1055,9 @@ fn is_builtin(name: &str) -> bool {
             | "ask"
             | "parse_decimal"
             | "text"
+            | "length"
+            | "append"
+            | "contains"
     )
 }
 
@@ -1081,6 +1189,23 @@ fn builtin(
             }
         }
         "text" => Value::Text(args[0].to_string()),
+        "length" => match &args[0] {
+            Value::List(items) => Value::Integer(items.len() as i64),
+            Value::Text(text) => Value::Integer(text.chars().count() as i64),
+            _ => return Err(type_error(span)),
+        },
+        "append" => match &args[0] {
+            Value::List(items) => {
+                let mut next = items.clone();
+                next.push(args[1].clone());
+                Value::List(next)
+            }
+            _ => return Err(type_error(span)),
+        },
+        "contains" => match &args[0] {
+            Value::List(items) => Value::Bool(items.contains(&args[1])),
+            _ => return Err(type_error(span)),
+        },
         _ => return Err(type_error(span)),
     })
 }
@@ -1304,13 +1429,28 @@ fn type_error(span: Span) -> Diagnostic {
 
 /// Parse and check a program without running it (`tango check`).
 pub fn check_source(source: &str) -> Result<(), Diagnostic> {
+    check_source_experimental(source, false)
+}
+
+pub fn check_source_experimental(
+    source: &str,
+    experimental_collections: bool,
+) -> Result<(), Diagnostic> {
     let program = parse(source)?;
-    tango_semantics::check(&program)
+    tango_semantics::check_with_experimental(&program, experimental_collections)
 }
 
 /// Parse, check and run a program (`tango run`). Output happens
 /// only through `show(...)`, via `host`.
 pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    run_source_experimental(source, host, false)
+}
+
+pub fn run_source_experimental(
+    source: &str,
+    host: &mut (dyn Host + Send),
+    experimental_collections: bool,
+) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
     // Frame sizes grew with Decimal/Float64 values in slice 2d
@@ -1321,7 +1461,7 @@ pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diag
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
                 let program = parse(source)?;
-                tango_semantics::check(&program)?;
+                tango_semantics::check_with_experimental(&program, experimental_collections)?;
                 execute(&program, host)
             })
             .expect("spawn interpreter thread")
@@ -1594,6 +1734,18 @@ mod tests {
                 "cannot take the square root of a negative number"
             ]
         );
+    }
+
+    #[test]
+    fn collections_and_records_run_experimental() {
+        let mut host = RecordingHost::default();
+        run_source_experimental(
+            "record Person { name: Text, age: Int }\ndefine people = [Person { name: \"Jason\", age: 36 }, Person { name: \"Jen\", age: 35 }]\nfor each person in people { show(person.name) }\nshow(length(people))\nshow(people[0].age)",
+            &mut host,
+            true,
+        )
+        .expect("runs");
+        assert_eq!(host.lines, vec!["Jason", "Jen", "2", "36"]);
     }
 
     #[test]
