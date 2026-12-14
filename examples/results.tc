@@ -1,0 +1,14 @@
+function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {
+  if bottom == 0 {
+    return failure("Cannot divide by zero")
+  }
+  success(top / bottom)
+}
+match divide(7, 2) {
+  success(answer) => show(answer)
+  failure(problem) => show(problem)
+}
+match divide(1, 0) {
+  success(answer) => show(answer)
+  failure(problem) => show(problem)
+}
