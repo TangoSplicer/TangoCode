@@ -129,7 +129,18 @@ fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack:
         .unwrap_or_default();
     let loader = move |module: &str| fs::read_to_string(base.join(module)).ok();
     let result = if command == "run" {
-        let mut host = StdoutHost;
+        let mut host = StdoutHost::default();
+        if source.lines().any(|line| line.trim() == "allow files") {
+            print!("This program wants to read and write files. Allow? (y/n) ");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            host.allow_files = matches!(answer.trim().to_lowercase().as_str(), "y" | "yes");
+            if !host.allow_files {
+                println!("Files not allowed — the program will be told no.");
+            }
+        }
         run_source_with_loader_packs(&source, &mut host, modules, text, async_pack, &loader)
     } else {
         check_source_with_loader_packs(&source, modules, text, async_pack, &loader)
