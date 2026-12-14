@@ -14,15 +14,24 @@
 use std::env;
 use std::fs;
 use std::process::ExitCode;
-use tango_runtime::{check_source_with_loader_packs, run_source_with_loader_packs, StdoutHost};
+use tango_runtime::{
+    check_source_with_loader_packs, run_source_with_loader_packs, Host, StdoutHost,
+};
 use tango_syntax::Diagnostic;
 
 const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run [--experimental async]... <file.tc>    Run a TangoCode program
-  tango check [--experimental async]... <file.tc>  Check a program without running it
+  tango                    Guided menu (just type tango)
+  tango new <name>         Start a new program that already runs
+  tango run [file.tc]      Run a program (finds main.tc itself)
+  tango check [file.tc]    Check without running
+  tango try                Scratchpad: type lines, see results
+  tango watch [file.tc]    Re-run whenever the file changes
+  tango fix [file.tc]      Apply the safe fix an error suggests
+  tango explain <code>     Explain an error code, e.g. tango explain TC202
+  tango help <word>        Help for a word, e.g. tango help show
   tango --help           Show this help
   tango --version        Show the version
 
@@ -44,7 +53,26 @@ fn main() -> ExitCode {
             println!("tango {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        [command, rest @ ..] if (command == "run" || command == "check") && !rest.is_empty() => {
+        [] => guided_menu(),
+        [command] if command == "try" => try_scratchpad(),
+        [command, name] if command == "new" => new_program(name),
+        [command, code] if command == "explain" => explain(code),
+        [command, word] if command == "help" => help_word(word),
+        [command, rest @ ..] if command == "watch" || command == "fix" => {
+            let path = rest.first().map(|s| s.as_str()).unwrap_or("main.tc");
+            if command == "watch" {
+                watch(path)
+            } else {
+                fix(path)
+            }
+        }
+        [command, rest @ ..] if command == "run" || command == "check" => {
+            let rest: Vec<String> = if rest.is_empty() {
+                vec!["main.tc".to_string()]
+            } else {
+                rest.to_vec()
+            };
+            let rest = &rest[..];
             let (mut modules, mut text, mut async_pack) = (false, false, false);
             let mut path = None;
             let mut i = 0;
@@ -75,8 +103,12 @@ fn main() -> ExitCode {
                 }
             }
         }
-        _ => {
-            eprint!("{USAGE}");
+        [command, ..] => {
+            if let Some(suggestion) = suggest(command) {
+                eprintln!("I don't know `{command}`. Did you mean `tango {suggestion}`?");
+            } else {
+                eprintln!("I don't know `{command}`. Type `tango` for the menu.");
+            }
             ExitCode::from(2)
         }
     }
@@ -135,4 +167,210 @@ fn render_diagnostic(path: &str, source: &str, diagnostic: &Diagnostic) -> Strin
         " ".repeat(col - 1),
         "^".repeat(caret_count),
     )
+}
+
+fn suggest(command: &str) -> Option<&'static str> {
+    let known = [
+        "run", "check", "new", "try", "watch", "fix", "explain", "help",
+    ];
+    known
+        .iter()
+        .copied()
+        .min_by_key(|k| distance(command, k))
+        .filter(|k| distance(command, k) <= 2)
+}
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            cur.push(
+                (prev[j] + 1)
+                    .min(cur[j - 1] + 1)
+                    .min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1])),
+            );
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+fn guided_menu() -> ExitCode {
+    println!("TangoCode — what would you like to do?\n  1  Run my program (main.tc)\n  2  Start a new program\n  3  Try lines in the scratchpad\n  4  Explain an error code\nType a number, or just press Enter to see all commands:");
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() || line.trim().is_empty() {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match line.trim() {
+        "1" => run_command("run", "main.tc", true, true, true),
+        "2" => {
+            println!("Name for your program:");
+            let mut n = String::new();
+            let _ = std::io::stdin().read_line(&mut n);
+            new_program(n.trim())
+        }
+        "3" => try_scratchpad(),
+        "4" => {
+            println!("Error code (like TC202):");
+            let mut c = String::new();
+            let _ = std::io::stdin().read_line(&mut c);
+            explain(c.trim())
+        }
+        other => match suggest(other) {
+            Some(s) => {
+                println!("Did you mean `tango {s}`?");
+                ExitCode::SUCCESS
+            }
+            None => {
+                print!("{USAGE}");
+                ExitCode::SUCCESS
+            }
+        },
+    }
+}
+fn new_program(name: &str) -> ExitCode {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        eprintln!("Give a simple name, like `tango new myapp`.");
+        return ExitCode::from(2);
+    }
+    let dir = std::path::Path::new(name);
+    if dir.exists() {
+        eprintln!("`{name}` already exists — pick another name.");
+        return ExitCode::from(2);
+    }
+    let made = fs::create_dir_all(dir).and_then(|()| fs::write(dir.join("main.tc"), "define name = \"world\"\nshow(\"Hello, {name}!\")\n")).and_then(|()| fs::write(dir.join("README.md"), format!("# {name}\n\nRun it:  tango run\nChange main.tc, then run again. `tango watch` re-runs on every save.\n")));
+    match made {
+        Ok(()) => {
+            println!("Created {name}/main.tc — it already runs:\n  cd {name} && tango run");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+struct CaptureHost(Vec<String>);
+impl Host for CaptureHost {
+    fn print_line(&mut self, text: &str) {
+        self.0.push(text.to_string());
+    }
+}
+fn try_scratchpad() -> ExitCode {
+    println!(
+        "TangoCode scratchpad — type a line, see what happens. Empty line or Ctrl-D to finish."
+    );
+    let mut source = String::new();
+    let mut shown = 0usize;
+    loop {
+        print!("tango> ");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+            break;
+        }
+        let candidate = format!("{source}{line}");
+        let mut host = CaptureHost(Vec::new());
+        match run_source_with_loader_packs(&candidate, &mut host, true, true, true, &|_| None) {
+            Ok(()) => {
+                for out in &host.0[shown.min(host.0.len())..] {
+                    println!("{out}");
+                }
+                shown = host.0.len();
+                source = candidate;
+            }
+            Err(d) => eprint!("{}", render_diagnostic("<scratchpad>", &candidate, &d)),
+        }
+    }
+    ExitCode::SUCCESS
+}
+fn watch(path: &str) -> ExitCode {
+    println!("Watching {path} — save to re-run, Ctrl-C to stop.");
+    let mut last = None;
+    loop {
+        let stamp = fs::metadata(path).and_then(|m| m.modified()).ok();
+        if stamp != last {
+            last = stamp;
+            let _ = run_command("run", path, true, true, true);
+            println!("--- waiting for changes ---");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+}
+fn fix(path: &str) -> ExitCode {
+    let source = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let base = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let loader = move |m: &str| fs::read_to_string(base.join(m)).ok();
+    match check_source_with_loader_packs(&source, true, true, true, &loader) {
+        Ok(()) => {
+            println!("{path} already checks clean — nothing to fix.");
+            ExitCode::SUCCESS
+        }
+        Err(d) if d.code == "TC202" => {
+            // `define x` that later changes: the safe fix is `change x`.
+            if let Some(name) = d.message.split('`').nth(1) {
+                let fixed =
+                    source.replacen(&format!("define {name}"), &format!("change {name}"), 1);
+                if fixed != source && fs::write(path, &fixed).is_ok() {
+                    println!("Fixed: `define {name}` became `change {name}` (it changes later).");
+                    return fix(path);
+                }
+            }
+            eprint!("{}", render_diagnostic(path, &source, &d));
+            ExitCode::from(1)
+        }
+        Err(d) => {
+            eprintln!("No safe automatic fix for {} yet:", d.code);
+            eprint!("{}", render_diagnostic(path, &source, &d));
+            ExitCode::from(1)
+        }
+    }
+}
+fn explain(code: &str) -> ExitCode {
+    let text = match code.to_uppercase().as_str() {
+        "TC201" => "Unknown name. Check the spelling, or define it first with `define name = ...`.",
+        "TC202" => "You tried to change a `define` value. `define` never changes; use `change` if it needs to. `tango fix` can do this for you.",
+        "TC203" => "That name is already defined here. Pick a new name or remove one.",
+        "TC204" => "Types do not match. TangoCode never silently converts; convert explicitly, e.g. Decimal(x).",
+        "TC208" => "A condition must be true or false (Bool), not a number or text.",
+        "TC210" => "A function's final expression must match its declared `-> Type`.",
+        "TC211" => "Wrong arguments in a call — check how many values it takes and their types.",
+        "TC214" => "A `match` must cover every case, success and failure.",
+        "TC215" => "A Result cannot be ignored. `match` it, or pass it on with `try`.",
+        "TC226" => "Tasks used to be experimental; they are stable now. Just run it.",
+        _ => { println!("I don't have an explanation for `{code}` yet. The error message itself should say what to do."); return ExitCode::SUCCESS; }
+    };
+    println!("{code}: {text}");
+    ExitCode::SUCCESS
+}
+fn help_word(word: &str) -> ExitCode {
+    let text = match word {
+        "show" => "show(value) — displays a value. Example: show(\"Hello\")",
+        "define" => "define name = value — a value that never changes.",
+        "change" => "change name = value — a value that can change later with name = ...",
+        "function" => "function name(x: Int) -> Int { x * 2 } — final expression is the result.",
+        "prepare" | "start" | "stop" | "await" => {
+            "Tasks: define t = prepare work() / start t / match await t { ... } / stop t cancels."
+        }
+        "ask" => "ask(\"Question?\") — asks the user, gives Result<Text, Text>.",
+        _ => {
+            println!(
+                "No help page for `{word}` yet. Try: show, define, change, function, prepare, ask."
+            );
+            return ExitCode::SUCCESS;
+        }
+    };
+    println!("{text}");
+    ExitCode::SUCCESS
 }
