@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.26.0 — Screen words and shell scaffold
+- ADR 0017 wry+tao. use stdlib screen; page/heading/paragraph/button. shell/ separate crate.
+
 ## 0.25.0 — Plain-words CLI and build
 - tango version / tango help / trying <pack> plain words (old -- forms still accepted). tango build for linux|windows|android.
 
