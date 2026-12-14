@@ -1,0 +1,4 @@
+change items: List<Int> = []
+change i = 0
+while i < 10000 { items = append(items, i); i = i + 1 }
+show(length(items))

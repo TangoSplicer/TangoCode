@@ -1,0 +1,4 @@
+change out = ""
+change i = 0
+while i < 20000 { out = out + "x"; i = i + 1 }
+show(length(out))
