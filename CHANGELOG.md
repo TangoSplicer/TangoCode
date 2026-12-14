@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Experimental collections+records pack (0.8.0), ADR 0009
+  accepted: lists, for each, checked indexing, records,
+  length/append/contains behind `--experimental collections`
+  (TC217 without the flag, TC107 index out of bounds).
+  v0.7.0 tagged at fb7250d after device verification.
+
 - Calculator engine (0.7.0), ADR 0008 accepted: Angle type
   with degrees/radians, maths built-ins with failure Results,
   ask/parse_decimal/text, advanced calculator written in
