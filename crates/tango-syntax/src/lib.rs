@@ -8,8 +8,9 @@
 //! blocks with lexical scope, and `while` loops with
 //! `break`/`continue`. Slice 2c adds `function` definitions with
 //! typed parameters and return type, final-expression results,
-//! `return`, and recursion. Division waits for the numeric-types
-//! decision. Beginner-friendliness is decided by
+//! `return`, and recursion. Slice 2d adds numerics per ADR 0005:
+//! `Decimal` fractional literals, explicit `Float64`, division
+//! and remainder, and checked type annotations. Beginner-friendliness is decided by
 //! Jason and Muse against the ADR 0002 principles; the vision is
 //! ADR 0003 (simple to mammoth, security/speed/beginner-friendly).
 //!
@@ -98,6 +99,7 @@ impl std::error::Error for Diagnostic {}
 /// - TC016 comparisons cannot be chained
 /// - TC017 expected a type name
 /// - TC018 expected `:`/`->` in a function header
+/// - TC019 malformed number literal
 ///
 /// Semantics (TC2xx, raised by tango-semantics):
 /// - TC201 unknown name
@@ -116,6 +118,9 @@ impl std::error::Error for Diagnostic {}
 /// - TC101 integer overflow
 /// - TC102 loop iteration limit reached
 /// - TC103 call depth limit reached
+/// - TC104 division by zero
+/// - TC105 non-finite or domain error
+/// - TC106 conversion failed
 pub mod codes {
     pub const UNEXPECTED_CHARACTER: &str = "TC001";
     pub const INTEGER_OUT_OF_RANGE: &str = "TC002";
@@ -135,9 +140,13 @@ pub mod codes {
     pub const CHAINED_COMPARISON: &str = "TC016";
     pub const EXPECTED_TYPE: &str = "TC017";
     pub const EXPECTED_ARROW: &str = "TC018";
+    pub const MALFORMED_NUMBER: &str = "TC019";
     pub const INTEGER_OVERFLOW: &str = "TC101";
     pub const LOOP_LIMIT: &str = "TC102";
     pub const CALL_DEPTH_LIMIT: &str = "TC103";
+    pub const DIVISION_BY_ZERO: &str = "TC104";
+    pub const NON_FINITE: &str = "TC105";
+    pub const CONVERSION_FAILED: &str = "TC106";
     pub const UNKNOWN_NAME: &str = "TC201";
     pub const CANNOT_CHANGE_DEFINE: &str = "TC202";
     pub const ALREADY_DEFINED: &str = "TC203";
@@ -165,6 +174,8 @@ pub enum TokenKind {
     /// Raw digits; range-checking happens in the parser so the
     /// diagnostic can point at the whole literal.
     Integer(String),
+    /// Raw decimal literal text; parsed in the parser.
+    Decimal(String),
     /// Decoded text literal contents.
     Text(String),
     Name(String),
@@ -184,6 +195,8 @@ pub enum TokenKind {
     Return,
     Colon,
     Arrow,
+    Slash,
+    Percent,
     /// A reserved word that is not implemented yet.
     Reserved(String),
     Plus,
@@ -249,11 +262,53 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
             }
             b'0'..=b'9' => {
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                     i += 1;
                 }
+                let mut is_decimal = false;
+                if i < bytes.len() && bytes[i] == b'.' {
+                    // A dot must be followed by digits: `1.` is a
+                    // malformed number, not 1 then something else.
+                    if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                        is_decimal = true;
+                        i += 1;
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                            i += 1;
+                        }
+                    } else {
+                        return Err(Diagnostic::new(
+                            codes::MALFORMED_NUMBER,
+                            "this number looks unfinished — write digits after the `.`, like `1.5`, or remove the dot",
+                            Span::new(start, i + 1),
+                        ));
+                    }
+                }
+                if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+                    let mut j = i + 1;
+                    if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j].is_ascii_digit() {
+                        is_decimal = true;
+                        i = j;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    } else {
+                        return Err(Diagnostic::new(
+                            codes::MALFORMED_NUMBER,
+                            "this number looks unfinished — write digits after the `e`, like `1.5e3`",
+                            Span::new(start, j),
+                        ));
+                    }
+                }
+                let text = source[start..i].replace('_', "");
                 tokens.push(Token {
-                    kind: TokenKind::Integer(source[start..i].to_string()),
+                    kind: if is_decimal {
+                        TokenKind::Decimal(text)
+                    } else {
+                        TokenKind::Integer(text)
+                    },
                     span: Span::new(start, i),
                 });
             }
@@ -294,10 +349,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, i),
                 });
             }
-            b'+' | b'*' | b'(' | b')' | b'{' | b'}' | b',' | b';' | b':' => {
+            b'+' | b'*' | b'/' | b'%' | b'(' | b')' | b'{' | b'}' | b',' | b';' | b':' => {
                 i += 1;
                 let kind = match bytes[start] {
                     b'+' => TokenKind::Plus,
+                    b'/' => TokenKind::Slash,
+                    b'%' => TokenKind::Percent,
                     b':' => TokenKind::Colon,
                     b'*' => TokenKind::Star,
                     b'(' => TokenKind::OpenParen,
@@ -356,10 +413,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 let ch = source[i..].chars().next().unwrap_or('\u{fffd}');
                 let hint = if ch == '&' || ch == '|' {
                     format!("unexpected character `{ch}` — TangoCode uses the words `and` and `or`")
-                } else if ch == '/' {
-                    "unexpected character `/` — division is not available yet; \
-                     it arrives with the numeric types decision"
-                        .to_string()
                 } else {
                     format!("unexpected character `{ch}`")
                 };
@@ -432,6 +485,8 @@ pub enum BinaryOp {
     Add,
     Subtract,
     Multiply,
+    Divide,
+    Remainder,
     Equal,
     NotEqual,
     Less,
@@ -454,6 +509,8 @@ impl BinaryOp {
             BinaryOp::Add => "+",
             BinaryOp::Subtract => "-",
             BinaryOp::Multiply => "*",
+            BinaryOp::Divide => "/",
+            BinaryOp::Remainder => "%",
             BinaryOp::Equal => "==",
             BinaryOp::NotEqual => "!=",
             BinaryOp::Less => "<",
@@ -470,6 +527,12 @@ impl BinaryOp {
 pub enum Expr {
     Integer {
         value: i64,
+        span: Span,
+    },
+    Decimal {
+        /// Coefficient; value is coefficient / 10^scale.
+        coefficient: i128,
+        scale: i32,
         span: Span,
     },
     Text {
@@ -511,6 +574,7 @@ impl Expr {
     pub fn span(&self) -> Span {
         match self {
             Expr::Integer { span, .. }
+            | Expr::Decimal { span, .. }
             | Expr::Text { span, .. }
             | Expr::Name { span, .. }
             | Expr::Binary { span, .. }
@@ -525,6 +589,8 @@ impl Expr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeName {
     Int,
+    Decimal,
+    Float64,
     Text,
     Bool,
     Unit,
@@ -534,6 +600,8 @@ impl TypeName {
     pub fn name(&self) -> &'static str {
         match self {
             TypeName::Int => "Int",
+            TypeName::Decimal => "Decimal",
+            TypeName::Float64 => "Float64",
             TypeName::Text => "Text",
             TypeName::Bool => "Bool",
             TypeName::Unit => "Unit",
@@ -553,11 +621,13 @@ pub enum Stmt {
     Define {
         name: String,
         name_span: Span,
+        annotation: Option<TypeName>,
         value: Expr,
     },
     Change {
         name: String,
         name_span: Span,
+        annotation: Option<TypeName>,
         value: Expr,
     },
     Assign {
@@ -679,22 +749,36 @@ impl Parser {
             Some(TokenKind::Define) => {
                 self.advance();
                 let (name, name_span) = self.expect_name("define")?;
+                let annotation = if matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                    self.advance();
+                    Some(self.parse_type_name(false)?)
+                } else {
+                    None
+                };
                 self.expect_equals(&name)?;
                 let value = self.parse_expression(0)?;
                 Ok(Stmt::Define {
                     name,
                     name_span,
+                    annotation,
                     value,
                 })
             }
             Some(TokenKind::Change) => {
                 self.advance();
                 let (name, name_span) = self.expect_name("change")?;
+                let annotation = if matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                    self.advance();
+                    Some(self.parse_type_name(false)?)
+                } else {
+                    None
+                };
                 self.expect_equals(&name)?;
                 let value = self.parse_expression(0)?;
                 Ok(Stmt::Change {
                     name,
                     name_span,
+                    annotation,
                     value,
                 })
             }
@@ -864,18 +948,20 @@ impl Parser {
                 span,
             }) => match word.as_str() {
                 "Int" => Ok(TypeName::Int),
+                "Decimal" => Ok(TypeName::Decimal),
+                "Float64" => Ok(TypeName::Float64),
                 "Text" => Ok(TypeName::Text),
                 "Bool" => Ok(TypeName::Bool),
                 "Unit" if allow_unit => Ok(TypeName::Unit),
                 "Unit" => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
-                    "a parameter cannot be Unit — use Int, Text or Bool",
+                    "a parameter cannot be Unit — use Int, Decimal, Float64, Text or Bool",
                     span,
                 )),
                 _ => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
                     format!(
-                        "`{word}` is not a type TangoCode knows yet — use Int, Text or Bool{}",
+                        "`{word}` is not a type TangoCode knows yet — use Int, Decimal, Float64, Text or Bool{}",
                         if allow_unit {
                             " (or Unit for no result)"
                         } else {
@@ -887,12 +973,12 @@ impl Parser {
             },
             Some(token) => Err(Diagnostic::new(
                 codes::EXPECTED_TYPE,
-                "expected a type here — Int, Text or Bool",
+                "expected a type here — Int, Decimal, Float64, Text or Bool",
                 token.span,
             )),
             None => Err(Diagnostic::new(
                 codes::EXPECTED_TYPE,
-                "expected a type here — Int, Text or Bool",
+                "expected a type here — Int, Decimal, Float64, Text or Bool",
                 self.end_span(),
             )),
         }
@@ -1192,15 +1278,21 @@ impl Parser {
         Ok(left)
     }
 
-    /// term := unary ( "*" unary )* — `*` binds tighter than `+`/`-`.
+    /// term := unary ( ("*"|"/"|"%") unary )*
     fn parse_term(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_unary(depth)?;
-        while matches!(self.peek_kind(), Some(TokenKind::Star)) {
+        loop {
+            let op = match self.peek_kind() {
+                Some(TokenKind::Star) => BinaryOp::Multiply,
+                Some(TokenKind::Slash) => BinaryOp::Divide,
+                Some(TokenKind::Percent) => BinaryOp::Remainder,
+                _ => break,
+            };
             let operator = self.advance().expect("peeked token exists");
             self.skip_newlines();
             let right = self.parse_unary(depth)?;
             left = Expr::Binary {
-                op: BinaryOp::Multiply,
+                op,
                 left: Box::new(left),
                 right: Box::new(right),
                 span: operator.span,
@@ -1242,6 +1334,10 @@ impl Parser {
                     span,
                 )),
             },
+            Some(Token {
+                kind: TokenKind::Decimal(text),
+                span,
+            }) => parse_decimal_literal(&text, span),
             Some(Token {
                 kind: TokenKind::Text(value),
                 span,
@@ -1377,6 +1473,52 @@ impl Parser {
     }
 }
 
+/// Parse a decimal literal into coefficient/scale (ADR 0005:
+/// at most 28 significant digits, exact).
+fn parse_decimal_literal(text: &str, span: Span) -> Result<Expr, Diagnostic> {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, exp.parse::<i32>().unwrap_or(i32::MAX)),
+        None => (text, 0),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    if significant.len() > 28 {
+        return Err(Diagnostic::new(
+            codes::INTEGER_OUT_OF_RANGE,
+            "this Decimal has more than 28 significant digits — TangoCode Decimal keeps 28",
+            span,
+        ));
+    }
+    let coefficient: i128 = if significant.is_empty() {
+        0
+    } else {
+        significant.parse().map_err(|_| {
+            Diagnostic::new(
+                codes::INTEGER_OUT_OF_RANGE,
+                "this Decimal is out of range",
+                span,
+            )
+        })?
+    };
+    let scale = fraction.len() as i32 - exponent;
+    if !(-100..=100).contains(&scale) {
+        return Err(Diagnostic::new(
+            codes::INTEGER_OUT_OF_RANGE,
+            "this Decimal is out of range",
+            span,
+        ));
+    }
+    Ok(Expr::Decimal {
+        coefficient,
+        scale,
+        span,
+    })
+}
+
 /// Lex and parse a whole program.
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     let tokens = lex(source)?;
@@ -1489,11 +1631,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unexpected_character_and_division_for_now() {
+    fn rejects_unexpected_character() {
         assert_eq!(err_code("show(2 & 3)"), codes::UNEXPECTED_CHARACTER);
-        let diagnostic = parse("show(6 / 2)").unwrap_err();
-        assert_eq!(diagnostic.code, codes::UNEXPECTED_CHARACTER);
-        assert!(diagnostic.message.contains("division is not available yet"));
+        assert!(parse("show(6 / 2)").is_ok(), "division arrived in slice 2d");
     }
 
     #[test]
@@ -1652,6 +1792,17 @@ mod tests {
             err_code("function show(x: Int) -> Int { x }"),
             codes::EXPECTED_NAME
         );
+    }
+
+    #[test]
+    fn parses_decimal_division_and_annotation() {
+        let program = parse(
+            "define price: Decimal = 0.1 + 0.2\nshow(7 / 2)\nshow(7 % 2)\nshow(1_000 + 1.5e3)",
+        )
+        .expect("should parse");
+        assert_eq!(program.statements.len(), 4);
+        assert_eq!(err_code("show(1.)"), codes::MALFORMED_NUMBER);
+        assert_eq!(err_code("show(1.5e)"), codes::MALFORMED_NUMBER);
     }
 
     #[test]
