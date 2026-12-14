@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.21.0 — Hardening, files, stdlib in TangoCode
+- Bare when fixed; allow files permission + prompt; read/write/append/exists; stdlib text/collections/maths in .tc.
+
 ## 0.20.0 — Closures and when events
 - function values with capture, map/filter, when every/after with stop.
 
