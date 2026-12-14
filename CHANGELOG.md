@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Modules pack (0.12.0, ADR 0010, experimental): `use "x.tc"`,
+  private by default, `public` to share, cycle/missing
+  diagnostics TC218-TC220. Collections graduated in 0.11.0.
+
 - Collections GRADUATED to stable (0.11.0, ADR 0009): flag
   still accepted, no longer required. Further hardening:
   first/last/remove (Results), function list parameters.
