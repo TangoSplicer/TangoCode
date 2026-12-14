@@ -1,0 +1,44 @@
+allow files
+use stdlib text
+
+function load_notes() -> List<Text> {
+  match read_file("notes.txt") {
+    success(saved) => split(trim(saved), "\n")
+    failure(problem) => []
+  }
+}
+function save_notes(notes: List<Text>) -> Text {
+  match write_file("notes.txt", join(notes, "\n")) {
+    success(message) => message
+    failure(problem) => problem
+  }
+}
+
+change notes = load_notes()
+if length(notes) == 1 and notes[0] == "" { notes = [] }
+show(text.shout("notes"))
+show("{length(notes)} note(s) saved")
+change running = true
+while running {
+  match ask("add / list / done: ") {
+    success(command) => {
+      if command == "add" {
+        match ask("note: ") {
+          success(note) => {
+            notes = append(notes, note)
+            show(save_notes(notes))
+          }
+          failure(problem) => show(problem)
+        }
+      } else if command == "list" {
+        for each note in notes { show("- {note}") }
+      } else if command == "done" {
+        running = false
+      } else {
+        show("type add, list or done")
+      }
+    }
+    failure(problem) => { running = false }
+  }
+}
+show("bye — {length(notes)} note(s) kept")
