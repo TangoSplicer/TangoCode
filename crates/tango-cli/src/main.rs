@@ -14,15 +14,15 @@
 use std::env;
 use std::fs;
 use std::process::ExitCode;
-use tango_runtime::{check_source_experimental, run_source_experimental, StdoutHost};
+use tango_runtime::{check_source_with_loader, run_source_with_loader, StdoutHost};
 use tango_syntax::Diagnostic;
 
 const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run [--experimental collections] <file.tc>    Run a TangoCode program
-  tango check [--experimental collections] <file.tc>  Check a program without running it
+  tango run [--experimental modules] <file.tc>    Run a TangoCode program
+  tango check [--experimental modules] <file.tc>  Check a program without running it
   tango --help           Show this help
   tango --version        Show the version
 
@@ -50,9 +50,10 @@ fn main() -> ExitCode {
         [command, flag, pack, path]
             if (command == "run" || command == "check")
                 && flag == "--experimental"
-                && pack == "collections" =>
+                && pack == "collections"
+                || pack == "modules" =>
         {
-            run_command(command, path, true)
+            run_command(command, path, pack == "modules")
         }
         _ => {
             eprint!("{USAGE}");
@@ -70,11 +71,16 @@ fn run_command(command: &str, path: &str, experimental: bool) -> ExitCode {
         }
     };
 
+    let base = std::path::Path::new(path)
+        .parent()
+        .map(|parent| parent.to_path_buf())
+        .unwrap_or_default();
+    let loader = move |module: &str| fs::read_to_string(base.join(module)).ok();
     let result = if command == "run" {
         let mut host = StdoutHost;
-        run_source_experimental(&source, &mut host, experimental)
+        run_source_with_loader(&source, &mut host, experimental, &loader)
     } else {
-        check_source_experimental(&source, experimental)
+        check_source_with_loader(&source, experimental, &loader)
     };
 
     match result {
