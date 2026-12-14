@@ -1,6 +1,10 @@
 # Changelog
 
 
+## 0.16.0 — Async pack (experimental, ADR 0012)
+- `--experimental async`: `prepare`/`start`/`stop`/`await`, `Task<T>`, `wait(seconds(n))`/`wait(milliseconds(n))`, await returns Result, single-use, stop-at-exit. TC226 without flag, TC227 misuse.
+
+
 ## 0.15.0 — Text and modules graduated
 - Super-hardening passed (unicode text, empty split/join, parse_int bounds, public/private records, nested paths, interpolation across modules); `join([], ...)` fixed. Text and modules are stable: flags accepted, not required.
 
