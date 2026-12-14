@@ -310,6 +310,12 @@ pub enum Value {
     Map(Vec<(Value, Value)>),
     Duration(u64),
     Task(Arc<TaskState>),
+    Closure {
+        params: Vec<tango_syntax::Param>,
+        return_type: TypeName,
+        body: Vec<Stmt>,
+        captured: Vec<HashMap<String, Value>>,
+    },
 }
 
 pub struct TaskState {
@@ -397,6 +403,7 @@ impl fmt::Display for Value {
                 }
             }
             Value::Task(task) => write!(f, "task({})", task.name),
+            Value::Closure { .. } => write!(f, "a function"),
             Value::Unit => write!(f, "()"),
         }
     }
@@ -559,6 +566,64 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             .or_else(|| self.globals.lock().unwrap().get(name).cloned())
     }
 
+    fn call_closure(
+        &mut self,
+        closure: &Value,
+        args: Vec<Value>,
+        span: Span,
+        host: &SharedHost<'e>,
+    ) -> Result<Value, Diagnostic> {
+        let Value::Closure {
+            params,
+            return_type,
+            body,
+            captured,
+        } = closure
+        else {
+            return Err(type_error(span));
+        };
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(Diagnostic::new(
+                codes::CALL_DEPTH_LIMIT,
+                "called too many times deep and was stopped",
+                span,
+            ));
+        }
+        let mut scopes = captured.clone();
+        let mut local: HashMap<String, Value> = HashMap::new();
+        for (param, value) in params.iter().zip(args) {
+            local.insert(param.name.clone(), promote(value, param.ty.clone()));
+        }
+        scopes.push(local);
+        self.depth += 1;
+        let mut result = Ok(Value::Unit);
+        let last = body.len().saturating_sub(1);
+        for (index, statement) in body.iter().enumerate() {
+            if index == last {
+                if let Stmt::Expression(expr) = statement {
+                    result = match self.evaluate(expr, &mut scopes, host) {
+                        Ok(value) => Ok(value),
+                        Err(EvalError::Return(value)) => Ok(value),
+                        Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
+                    };
+                    break;
+                }
+            }
+            match self.execute_statement(statement, &mut scopes, host, false) {
+                Ok(Flow::Return(value)) => {
+                    result = Ok(value);
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.depth -= 1;
+        result.map(|value| promote(value, return_type.clone()))
+    }
     fn call_function(
         &mut self,
         name: &str,
@@ -989,6 +1054,79 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     scopes.pop();
                     values.push(result?);
                 }
+                Work::Visit(Expr::Closure {
+                    params,
+                    return_type,
+                    body,
+                    ..
+                }) => {
+                    values.push(Value::Closure {
+                        params: params.clone(),
+                        return_type: return_type.clone(),
+                        body: body.clone(),
+                        captured: scopes.clone(),
+                    });
+                }
+                Work::Visit(Expr::When { source, body, span }) => {
+                    let Expr::Call { name, args, .. } = &**source else {
+                        return Err(type_error(*span).into());
+                    };
+                    let repeat = name == "every";
+                    let millis = match self.evaluate(&args[0], scopes, host)? {
+                        Value::Duration(ms) => ms,
+                        _ => return Err(type_error(*span).into()),
+                    };
+                    let task = Arc::new(TaskState {
+                        name: "when".to_string(),
+                        args: Mutex::new(None),
+                        started: AtomicBool::new(true),
+                        stopped: AtomicBool::new(false),
+                        awaited: AtomicBool::new(false),
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        receiver: Mutex::new(None),
+                    });
+                    self.tasks.push(task.clone());
+                    let globals = self.globals.clone();
+                    let functions = self.functions.clone();
+                    let host2 = host.clone();
+                    let cancel = task.cancel.clone();
+                    let scope = self.scope;
+                    let body = body.clone();
+                    let captured = scopes.clone();
+                    scope.spawn(move || loop {
+                        let mut waited = 0u64;
+                        while waited < millis {
+                            if cancel.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            let step = (millis - waited).min(5);
+                            std::thread::sleep(std::time::Duration::from_millis(step));
+                            waited += step;
+                        }
+                        if cancel.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let mut interpreter = Interpreter {
+                            globals: globals.clone(),
+                            functions: functions.clone(),
+                            depth: 0,
+                            cancel: cancel.clone(),
+                            tasks: Vec::new(),
+                            scope,
+                        };
+                        let mut handler_scopes = captured.clone();
+                        if interpreter
+                            .execute_block(&body, &mut handler_scopes, &host2)
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if !repeat {
+                            return;
+                        }
+                    });
+                    values.push(Value::Task(task));
+                }
                 Work::Visit(Expr::Prepare { value, span }) => {
                     let Expr::Call { name, args, .. } = &**value else {
                         return Err(Diagnostic::new(
@@ -1235,7 +1373,34 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Work::Call(name, arg_count, span) => {
                     let args: Vec<Value> = values.split_off(values.len() - arg_count);
-                    let value = self.call_function(name, args, span, host)?;
+                    let value = if (name == "filter" || name == "map") && args.len() == 2 {
+                        let (Value::List(items), closure) = (args[0].clone(), args[1].clone())
+                        else {
+                            return Err(type_error(span).into());
+                        };
+                        let mut out = Vec::new();
+                        for item in items {
+                            let result =
+                                self.call_closure(&closure, vec![item.clone()], span, host)?;
+                            if name == "map" {
+                                out.push(result);
+                            } else if result == Value::Bool(true) {
+                                out.push(item);
+                            }
+                        }
+                        Value::List(out)
+                    } else if let Some(closure) = scopes
+                        .iter()
+                        .rev()
+                        .find_map(|inner| inner.get(name))
+                        .cloned()
+                        .or_else(|| self.globals.lock().unwrap().get(name).cloned())
+                        .filter(|v| matches!(v, Value::Closure { .. }))
+                    {
+                        self.call_closure(&closure, args, span, host)?
+                    } else {
+                        self.call_function(name, args, span, host)?
+                    };
                     values.push(value);
                 }
                 Work::Binary(op, span) => {
@@ -2105,6 +2270,17 @@ fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
         | Expr::Start { value, .. }
         | Expr::Stop { value, .. }
         | Expr::Await { value, .. } => rename_expr(value, private, prefix),
+        Expr::Closure { body, .. } => {
+            for statement in body {
+                rename_private(statement, private, prefix);
+            }
+        }
+        Expr::When { source, body, .. } => {
+            rename_expr(source, private, prefix);
+            for statement in body {
+                rename_private(statement, private, prefix);
+            }
+        }
         Expr::List { items, .. } => {
             for item in items {
                 rename_expr(item, private, prefix);
@@ -2791,6 +2967,14 @@ mod tests {
         assert_eq!(host.lines, vec!["Hi Jason: 42", ""]);
     }
 
+    #[test]
+    fn closures_and_events_run() {
+        let source = "define double = function(x: Int) -> Int { x * 2 }\nshow(double(21))\nshow(map([1, 2], double))\nshow(filter([1, 2, 3], function(x: Int) -> Bool { x > 1 }))\nchange ticks = 0\ndefine ticker = when every(milliseconds(20)) { ticks = ticks + 1 }\nwait(milliseconds(75))\nstop ticker\nshow(ticks >= 2)";
+        let mut host = RecordingHost::default();
+        let result = run_source_with_loader_packs(source, &mut host, false, false, true, &|_| None);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines, vec!["42", "[2, 4]", "[2, 3]", "true"]);
+    }
     #[test]
     fn async_tasks_run_stop_and_await_once() {
         let mut host = RecordingHost::default();
