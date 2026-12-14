@@ -371,7 +371,8 @@ pub struct StdoutHost;
 
 impl Host for StdoutHost {
     fn print_line(&mut self, text: &str) {
-        println!("{text}");
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{text}"); // broken pipe is not a crash
     }
     fn ask(&mut self, prompt: &str) -> Option<String> {
         use std::io::Write;
@@ -2013,11 +2014,8 @@ pub fn check_source_with_loader_packs(
     experimental_text: bool,
     loader: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), Diagnostic> {
-    let program = if experimental_modules {
-        load_program(source, loader)?
-    } else {
-        parse(source)?
-    };
+    let _ = experimental_modules; // graduated 0.15.0
+    let program = load_program(source, loader)?;
     tango_semantics::check_with_packs(&program, experimental_modules, experimental_text)
 }
 
@@ -2059,11 +2057,8 @@ pub fn run_source_with_loader_packs(
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let program = if experimental_modules {
-                    load_program(source, loader)?
-                } else {
-                    parse(source)?
-                };
+                let _ = experimental_modules; // graduated 0.15.0
+                let program = load_program(source, loader)?;
                 tango_semantics::check_with_packs(
                     &program,
                     experimental_modules,
@@ -2534,5 +2529,19 @@ mod tests {
                 .code,
             codes::USE_NOT_AT_TOP
         );
+    }
+
+    #[test]
+    fn text_and_modules_graduated_without_flags() {
+        let loader = |path: &str| match path {
+            "helpers.tc" => Some("public function double(x: Int) -> Int { x * 2 }".to_string()),
+            _ => None,
+        };
+        let mut host = RecordingHost::default();
+        let result = run_source_with_loader(
+            "use \"helpers.tc\"\ndefine name = \"Jason\"\nshow(\"Hi {name}: {double(21)}\")\nshow(join([], \",\"))",
+            &mut host, false, &loader);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines, vec!["Hi Jason: 42", ""]);
     }
 }
