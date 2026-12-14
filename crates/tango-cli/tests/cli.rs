@@ -28,37 +28,57 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
-fn run_prints_the_value_and_exits_zero() {
-    let path = temp_program("add", "2 + 3 + 4\n");
+fn run_shows_the_value_and_exits_zero() {
+    let path = temp_program("add", "show(2 + 3 + 4)\n");
     let output = tango(&["run", path.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(stdout(&output), "9\n");
 }
 
 #[test]
+fn first_real_program_runs_end_to_end() {
+    let path = temp_program(
+        "hello",
+        "define name = \"Jason\"\nchange score = 2 + 3 * 4\nshow(name)\nshow(score)\nscore = score + 1\nshow(score)\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "Jason\n14\n15\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
-    let path = temp_program("check-ok", "(2 + 3);");
+    let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert_eq!(stdout(&output), "");
 }
 
 #[test]
+fn check_catches_semantic_errors_without_running() {
+    let path = temp_program("check-define", "show(\"hi\")\ndefine pi = 3\npi = 4\n");
+    let output = tango(&["check", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error[TC202]"));
+    assert_eq!(stdout(&output), "", "check never runs the program");
+}
+
+#[test]
 fn malformed_program_reports_location_and_exits_one() {
-    let path = temp_program("bad", "2 & 3\n");
+    let path = temp_program("bad", "show(2 & 3)\n");
     let output = tango(&["run", path.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let err = stderr(&output);
     assert!(err.contains("error[TC001]"), "stderr was: {err}");
-    assert!(err.contains(":1:3"), "stderr was: {err}");
-    assert!(err.contains("2 & 3"), "stderr was: {err}");
+    assert!(err.contains(":1:8"), "stderr was: {err}");
+    assert!(err.contains("show(2 & 3)"), "stderr was: {err}");
     assert!(err.contains('^'), "stderr was: {err}");
     assert_eq!(stdout(&output), "");
 }
 
 #[test]
 fn overflow_exits_one_without_printing() {
-    let path = temp_program("overflow", "9223372036854775807 + 1");
+    let path = temp_program("overflow", "show(9223372036854775807 + 1)");
     let output = tango(&["run", path.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("error[TC101]"));
@@ -67,6 +87,8 @@ fn overflow_exits_one_without_printing() {
 
 #[test]
 fn missing_file_exits_two() {
+    let path = temp_program("unused", "");
+    let _ = fs::remove_file(&path);
     let output = tango(&["run", "no-such-file-12345.tc"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("cannot read"));
@@ -77,6 +99,7 @@ fn help_and_version_work() {
     let help = tango(&["--help"]);
     assert!(help.status.success());
     assert!(stdout(&help).contains("tango run <file.tc>"));
+    assert!(stdout(&help).contains("show(score)"));
 
     let version = tango(&["--version"]);
     assert!(version.status.success());
