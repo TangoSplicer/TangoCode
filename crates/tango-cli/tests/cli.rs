@@ -91,6 +91,17 @@ fn results_example_runs_end_to_end() {
 }
 
 #[test]
+fn calculator_example_runs_end_to_end() {
+    let path = temp_program(
+        "calculator",
+        "show(sin(degrees(90)))\nmatch power(2, 10) { success(r) => show(r) failure(p) => show(p) }\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "1.0\n1024.0\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
