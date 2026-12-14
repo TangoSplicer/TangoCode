@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Collections iteration 2 (0.9.0): maps with Result lookup,
+  keys/has/put, record patterns in match, structured errors
+  (Result<T, Problem>). v0.8.0 tagged at 64b12b7.
+
 - Experimental collections+records pack (0.8.0), ADR 0009
   accepted: lists, for each, checked indexing, records,
   length/append/contains behind `--experimental collections`
