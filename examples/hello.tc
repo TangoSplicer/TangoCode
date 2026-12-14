@@ -1,0 +1,6 @@
+define name = "Jason"
+change score = 2 + 3 * 4
+show(name)
+show(score)
+score = score + 1
+show(score)
