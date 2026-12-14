@@ -1,13 +1,13 @@
-# TangoCode specification — slice 2c grammar
+# TangoCode specification — slice 2d grammar
 
-Status: implemented and tested (Work order 2, slice 2c; slices 2a/2b device-verified, 2c pending device test at time of writing).
+Status: implemented and tested (Work order 2, slice 2d; slices 2a-2c device-verified, 2d pending device test).
 This describes only what exists today.
 
 ```text
 program    := (statement terminator*)*
 terminator := NEWLINE | ";"
-statement  := "define" NAME "=" expression
-            | "change" NAME "=" expression
+statement  := "define" NAME (":" type)? "=" expression
+            | "change" NAME (":" type)? "=" expression
             | NAME "=" expression          (assignment)
             | "if" expression block ("else" (block | if-statement))?
             | "while" expression block
@@ -16,7 +16,8 @@ statement  := "define" NAME "=" expression
             | "return" expression?
             | expression
 params     := NAME ":" type ("," NAME ":" type)*
-type       := "Int" | "Text" | "Bool" | "Unit" (return only)
+type       := "Int" | "Decimal" | "Float64" | "Text" | "Bool"
+            | "Unit" (return only)
 block      := "{" (statement terminator*)* "}"
 expression := or
 or         := and ("or" and)*
@@ -25,9 +26,9 @@ not        := "not" not | comparison
 comparison := additive (comp-op additive)?   (not chainable)
 comp-op    := "==" | "!=" | "<" | "<=" | ">" | ">="
 additive   := term (("+" | "-") term)*
-term       := unary ("*" unary)*
+term       := unary (("*" | "/" | "%") unary)*
 unary      := "-" unary | primary
-primary    := INTEGER | TEXT | "true" | "false" | NAME
+primary    := INTEGER | DECIMAL | TEXT | "true" | "false" | NAME
             | NAME "(" (expression ("," expression)*)? ")"
             | "(" expression ")"
 NAME       := [A-Za-z_][A-Za-z0-9_]*
@@ -59,11 +60,15 @@ TEXT       := '"' ... '"'   (escapes \n \t \" \\)
   themselves. Parameters are immutable and typed; the return
   type is written out. The final expression is the result;
   `return` exits early. Call depth limit 256 (TC103).
-- Division not yet; arrives with the numeric-types decision.
+- Numerics per ADR 0005: fractional literals are Decimal
+  (exact, 28 significant digits); `/` always Decimal, `%` Int
+  remainder; Int promotes to Decimal; Float64 explicit via
+  conversion, `pi`/`e` Float64 constants; division by zero
+  TC104, non-finite TC105, conversion failure TC106.
 - Reserved: define, change, show, if, else, while, and, or,
   not, break, continue, true, false, function, when, prepare,
   start, await, return, match. Unimplemented reserved words are
-  TC013. Diagnostics: syntax TC001–TC018, runtime TC101–TC103,
+  TC013. Diagnostics: syntax TC001–TC019, runtime TC101–TC106,
   semantics TC201–TC211. Checking precedes running.
 
 Not yet implemented: Result/match, modules,
