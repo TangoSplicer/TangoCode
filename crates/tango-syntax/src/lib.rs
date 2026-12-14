@@ -1,11 +1,13 @@
 //! Lexer, parser, AST and diagnostics for TangoCode.
 //!
-//! Slice 2a (Work order 2, first slice) implements statements:
-//! `define`/`change` bindings, assignment, `show(...)` output
-//! (ADR 0002), `Text` literals, integer arithmetic `+ - *` with
-//! precedence and unary minus, `#` comments, and newline statement
-//! endings (semicolons optional). Division waits for the
-//! numeric-types decision. Beginner-friendliness is decided by
+//! Slice 2a implemented statements: `define`/`change` bindings,
+//! assignment, `show(...)` output (ADR 0002), `Text` literals,
+//! integer arithmetic `+ - *`, `#` comments, newline statement
+//! endings. Slice 2b adds `Bool` (`true`/`false`), comparisons,
+//! word logic (`and`/`or`/`not`, short-circuiting), `if`/`else`,
+//! blocks with lexical scope, and `while` loops with
+//! `break`/`continue`. Division waits for the numeric-types
+//! decision. Beginner-friendliness is decided by
 //! Jason and Muse against the ADR 0002 principles; the vision is
 //! ADR 0003 (simple to mammoth, security/speed/beginner-friendly).
 //!
@@ -89,6 +91,9 @@ impl std::error::Error for Diagnostic {}
 /// - TC011 unknown escape in text literal
 /// - TC012 expected `(` after a name being called / expected `,`
 /// - TC013 reserved word not available yet
+/// - TC014 expected a block `{ ... }`
+/// - TC015 expected `}`
+/// - TC016 comparisons cannot be chained
 ///
 /// Semantics (TC2xx, raised by tango-semantics):
 /// - TC201 unknown name
@@ -97,9 +102,12 @@ impl std::error::Error for Diagnostic {}
 /// - TC204 type mismatch
 /// - TC205 `show` needs exactly one value
 /// - TC206 tried to call a value
+/// - TC207 `break`/`continue` outside a loop
+/// - TC208 condition is not Bool
 ///
 /// Runtime (TC1xx):
 /// - TC101 integer overflow
+/// - TC102 loop iteration limit reached
 pub mod codes {
     pub const UNEXPECTED_CHARACTER: &str = "TC001";
     pub const INTEGER_OUT_OF_RANGE: &str = "TC002";
@@ -114,13 +122,19 @@ pub mod codes {
     pub const UNKNOWN_ESCAPE: &str = "TC011";
     pub const EXPECTED_CALL_PAREN: &str = "TC012";
     pub const RESERVED_NOT_YET: &str = "TC013";
+    pub const EXPECTED_BLOCK: &str = "TC014";
+    pub const EXPECTED_CLOSE_BRACE: &str = "TC015";
+    pub const CHAINED_COMPARISON: &str = "TC016";
     pub const INTEGER_OVERFLOW: &str = "TC101";
+    pub const LOOP_LIMIT: &str = "TC102";
     pub const UNKNOWN_NAME: &str = "TC201";
     pub const CANNOT_CHANGE_DEFINE: &str = "TC202";
     pub const ALREADY_DEFINED: &str = "TC203";
     pub const TYPE_MISMATCH: &str = "TC204";
     pub const SHOW_ARITY: &str = "TC205";
     pub const CALLING_A_VALUE: &str = "TC206";
+    pub const BREAK_OUTSIDE_LOOP: &str = "TC207";
+    pub const CONDITION_NOT_BOOL: &str = "TC208";
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -128,8 +142,8 @@ pub mod codes {
 /// do not break when they arrive, and using one is a plain
 /// "not available yet" diagnostic rather than a confusing parse.
 pub const RESERVED_WORDS: &[&str] = &[
-    "define", "change", "show", "function", "if", "else", "when", "prepare", "start", "await",
-    "return", "match", "true", "false",
+    "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
+    "true", "false", "function", "when", "prepare", "start", "await", "return", "match",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,17 +154,34 @@ pub enum TokenKind {
     /// Decoded text literal contents.
     Text(String),
     Name(String),
+    Bool(bool),
     Define,
     Change,
     Show,
+    If,
+    Else,
+    While,
+    And,
+    Or,
+    Not,
+    Break,
+    Continue,
     /// A reserved word that is not implemented yet.
     Reserved(String),
     Plus,
     Minus,
     Star,
     Equals,
+    EqEq,
+    NotEq,
+    Less,
+    LessEq,
+    Greater,
+    GreaterEq,
     OpenParen,
     CloseParen,
+    OpenBrace,
+    CloseBrace,
     Comma,
     Semicolon,
     Newline,
@@ -217,6 +248,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "define" => TokenKind::Define,
                     "change" => TokenKind::Change,
                     "show" => TokenKind::Show,
+                    "if" => TokenKind::If,
+                    "else" => TokenKind::Else,
+                    "while" => TokenKind::While,
+                    "and" => TokenKind::And,
+                    "or" => TokenKind::Or,
+                    "not" => TokenKind::Not,
+                    "break" => TokenKind::Break,
+                    "continue" => TokenKind::Continue,
+                    "true" => TokenKind::Bool(true),
+                    "false" => TokenKind::Bool(false),
                     _ if RESERVED_WORDS.contains(&word) => TokenKind::Reserved(word.to_string()),
                     _ => TokenKind::Name(word.to_string()),
                 };
@@ -233,15 +274,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, i),
                 });
             }
-            b'+' | b'-' | b'*' | b'=' | b'(' | b')' | b',' | b';' => {
+            b'+' | b'-' | b'*' | b'(' | b')' | b'{' | b'}' | b',' | b';' => {
                 i += 1;
                 let kind = match bytes[start] {
                     b'+' => TokenKind::Plus,
                     b'-' => TokenKind::Minus,
                     b'*' => TokenKind::Star,
-                    b'=' => TokenKind::Equals,
                     b'(' => TokenKind::OpenParen,
                     b')' => TokenKind::CloseParen,
+                    b'{' => TokenKind::OpenBrace,
+                    b'}' => TokenKind::CloseBrace,
                     b',' => TokenKind::Comma,
                     _ => TokenKind::Semicolon,
                 };
@@ -250,9 +292,38 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, i),
                 });
             }
+            b'=' | b'!' | b'<' | b'>' => {
+                // Two-character operators first: == != <= >=
+                let two = i + 1 < bytes.len() && bytes[i + 1] == b'=';
+                let kind = match (bytes[start], two) {
+                    (b'=', true) => TokenKind::EqEq,
+                    (b'=', false) => TokenKind::Equals,
+                    (b'!', true) => TokenKind::NotEq,
+                    (b'<', true) => TokenKind::LessEq,
+                    (b'<', false) => TokenKind::Less,
+                    (b'>', true) => TokenKind::GreaterEq,
+                    (b'>', false) => TokenKind::Greater,
+                    _ => {
+                        return Err(Diagnostic::new(
+                            codes::UNEXPECTED_CHARACTER,
+                            "unexpected character `!` — use `not` for logic,                              or `!=` for not equal",
+                            Span::new(start, start + 1),
+                        ));
+                    }
+                };
+                i += if two { 2 } else { 1 };
+                tokens.push(Token {
+                    kind,
+                    span: Span::new(start, i),
+                });
+            }
             _ => {
                 let ch = source[i..].chars().next().unwrap_or('\u{fffd}');
-                let hint = if ch == '/' {
+                let hint = if ch == '&' || ch == '|' {
+                    format!(
+                        "unexpected character `{ch}` — TangoCode uses the words                          `and` and `or`"
+                    )
+                } else if ch == '/' {
                     "unexpected character `/` — division is not available yet; \
                      it arrives with the numeric types decision"
                         .to_string()
@@ -328,6 +399,20 @@ pub enum BinaryOp {
     Add,
     Subtract,
     Multiply,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Negate,
+    Not,
 }
 
 impl BinaryOp {
@@ -336,6 +421,14 @@ impl BinaryOp {
             BinaryOp::Add => "+",
             BinaryOp::Subtract => "-",
             BinaryOp::Multiply => "*",
+            BinaryOp::Equal => "==",
+            BinaryOp::NotEqual => "!=",
+            BinaryOp::Less => "<",
+            BinaryOp::LessOrEqual => "<=",
+            BinaryOp::Greater => ">",
+            BinaryOp::GreaterOrEqual => ">=",
+            BinaryOp::And => "and",
+            BinaryOp::Or => "or",
         }
     }
 }
@@ -350,6 +443,10 @@ pub enum Expr {
         value: String,
         span: Span,
     },
+    Bool {
+        value: bool,
+        span: Span,
+    },
     Name {
         name: String,
         span: Span,
@@ -361,7 +458,8 @@ pub enum Expr {
         /// Span of the operator, for diagnostics.
         span: Span,
     },
-    Negate {
+    Unary {
+        op: UnaryOp,
         inner: Box<Expr>,
         span: Span,
     },
@@ -383,7 +481,8 @@ impl Expr {
             | Expr::Text { span, .. }
             | Expr::Name { span, .. }
             | Expr::Binary { span, .. }
-            | Expr::Negate { span, .. }
+            | Expr::Bool { span, .. }
+            | Expr::Unary { span, .. }
             | Expr::Call { span, .. } => *span,
         }
     }
@@ -407,6 +506,22 @@ pub enum Stmt {
         value: Expr,
     },
     Expression(Expr),
+    If {
+        condition: Expr,
+        then_block: Vec<Stmt>,
+        else_block: Option<Vec<Stmt>>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -511,6 +626,25 @@ impl Parser {
                     value,
                 })
             }
+            Some(TokenKind::If) => self.parse_if(),
+            Some(TokenKind::While) => {
+                let keyword = self.advance().expect("peeked token exists");
+                let condition = self.parse_expression(0)?;
+                let body = self.parse_block("while")?;
+                Ok(Stmt::While {
+                    condition,
+                    body,
+                    span: keyword.span,
+                })
+            }
+            Some(TokenKind::Break) => {
+                let token = self.advance().expect("peeked token exists");
+                Ok(Stmt::Break { span: token.span })
+            }
+            Some(TokenKind::Continue) => {
+                let token = self.advance().expect("peeked token exists");
+                Ok(Stmt::Continue { span: token.span })
+            }
             Some(TokenKind::Reserved(word)) => {
                 let token = self.advance().expect("peeked token exists");
                 Err(Diagnostic::new(
@@ -541,6 +675,98 @@ impl Parser {
         }
     }
 
+    fn parse_if(&mut self) -> Result<Stmt, Diagnostic> {
+        self.advance(); // `if`
+        let condition = self.parse_expression(0)?;
+        let then_block = self.parse_block("if")?;
+        // `else` may sit on the next line, as beginners often
+        // write it there; look past newlines only if an `else`
+        // actually follows, otherwise leave them as terminators.
+        let saved = self.pos;
+        self.skip_newlines();
+        let else_block = if matches!(self.peek_kind(), Some(TokenKind::Else)) {
+            self.advance();
+            if matches!(self.peek_kind(), Some(TokenKind::If)) {
+                // `else if` chains as a nested if in the else block.
+                Some(vec![self.parse_if()?])
+            } else {
+                Some(self.parse_block("else")?)
+            }
+        } else {
+            self.pos = saved;
+            None
+        };
+        Ok(Stmt::If {
+            condition,
+            then_block,
+            else_block,
+        })
+    }
+
+    /// Parse `{ statements }`. The opening brace may be on the
+    /// same line or the next.
+    fn parse_block(&mut self, keyword: &str) -> Result<Vec<Stmt>, Diagnostic> {
+        self.skip_newlines();
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::OpenBrace,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    format!(
+                        "expected a block after `{keyword} ...`, like                          `{keyword} score > 10 {{ show(\"You win\") }}`"
+                    ),
+                    token.span,
+                ));
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    format!("expected a block `{{ ... }}` after `{keyword} ...`"),
+                    self.end_span(),
+                ));
+            }
+        }
+        let mut statements = Vec::new();
+        loop {
+            self.skip_terminators();
+            match self.peek_kind() {
+                Some(TokenKind::CloseBrace) => {
+                    self.advance();
+                    break;
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_CLOSE_BRACE,
+                        "expected `}` to close this block, but the program ended",
+                        self.end_span(),
+                    ));
+                }
+                _ => {
+                    statements.push(self.parse_statement()?);
+                    match self.peek_kind() {
+                        None
+                        | Some(TokenKind::Newline)
+                        | Some(TokenKind::Semicolon)
+                        | Some(TokenKind::CloseBrace) => {}
+                        Some(_) => {
+                            let token = self.peek().expect("peeked token exists").clone();
+                            return Err(Diagnostic::new(
+                                codes::EXPECTED_STATEMENT_END,
+                                "expected the end of the statement here — \
+                                 put each statement on its own line",
+                                token.span,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(statements)
+    }
+
     fn expect_name(&mut self, keyword: &str) -> Result<(String, Span), Diagnostic> {
         match self.advance() {
             Some(Token {
@@ -556,7 +782,19 @@ impl Parser {
                 span,
             )),
             Some(Token {
-                kind: TokenKind::Define | TokenKind::Change | TokenKind::Reserved(_),
+                kind:
+                    TokenKind::Define
+                    | TokenKind::Change
+                    | TokenKind::If
+                    | TokenKind::Else
+                    | TokenKind::While
+                    | TokenKind::And
+                    | TokenKind::Or
+                    | TokenKind::Not
+                    | TokenKind::Break
+                    | TokenKind::Continue
+                    | TokenKind::Bool(_)
+                    | TokenKind::Reserved(_),
                 span,
             }) => Err(Diagnostic::new(
                 codes::EXPECTED_NAME,
@@ -601,8 +839,112 @@ impl Parser {
         }
     }
 
-    /// expression := term ( ("+" | "-") term )* — left-associative.
+    /// expression := or
+    /// or         := and ("or" and)*
+    /// and        := not ("and" not)*
+    /// not        := "not" not | comparison
+    /// comparison := additive (comp-op additive)?  (not chainable)
+    /// additive   := term (("+" | "-") term)*
+    /// Word logic binds looser than comparisons, so
+    /// `score > 10 and lives > 0` reads as a beginner expects,
+    /// and `not score > 10` means `not (score > 10)`.
     fn parse_expression(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        self.parse_or(depth)
+    }
+
+    fn parse_or(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let mut left = self.parse_and(depth)?;
+        while matches!(self.peek_kind(), Some(TokenKind::Or)) {
+            let operator = self.advance().expect("peeked token exists");
+            self.skip_newlines();
+            let right = self.parse_and(depth)?;
+            left = Expr::Binary {
+                op: BinaryOp::Or,
+                left: Box::new(left),
+                right: Box::new(right),
+                span: operator.span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let mut left = self.parse_not(depth)?;
+        while matches!(self.peek_kind(), Some(TokenKind::And)) {
+            let operator = self.advance().expect("peeked token exists");
+            self.skip_newlines();
+            let right = self.parse_not(depth)?;
+            left = Expr::Binary {
+                op: BinaryOp::And,
+                left: Box::new(left),
+                right: Box::new(right),
+                span: operator.span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_not(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), Some(TokenKind::Not)) {
+            let operator = self.advance().expect("peeked token exists");
+            if depth >= MAX_NESTING {
+                return Err(Diagnostic::new(
+                    codes::TOO_DEEPLY_NESTED,
+                    format!("expression is nested more than {MAX_NESTING} levels deep"),
+                    operator.span,
+                ));
+            }
+            let inner = self.parse_not(depth + 1)?;
+            return Ok(Expr::Unary {
+                op: UnaryOp::Not,
+                inner: Box::new(inner),
+                span: operator.span,
+            });
+        }
+        self.parse_comparison(depth)
+    }
+
+    fn parse_comparison(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let left = self.parse_additive(depth)?;
+        let op = match self.peek_kind() {
+            Some(TokenKind::EqEq) => BinaryOp::Equal,
+            Some(TokenKind::NotEq) => BinaryOp::NotEqual,
+            Some(TokenKind::Less) => BinaryOp::Less,
+            Some(TokenKind::LessEq) => BinaryOp::LessOrEqual,
+            Some(TokenKind::Greater) => BinaryOp::Greater,
+            Some(TokenKind::GreaterEq) => BinaryOp::GreaterOrEqual,
+            _ => return Ok(left),
+        };
+        let operator = self.advance().expect("peeked token exists");
+        self.skip_newlines();
+        let right = self.parse_additive(depth)?;
+        // `1 < 2 < 3` does not mean what it looks like; say so
+        // and teach the `and` form instead of guessing.
+        if matches!(
+            self.peek_kind(),
+            Some(TokenKind::EqEq)
+                | Some(TokenKind::NotEq)
+                | Some(TokenKind::Less)
+                | Some(TokenKind::LessEq)
+                | Some(TokenKind::Greater)
+                | Some(TokenKind::GreaterEq)
+        ) {
+            let token = self.peek().expect("peeked token exists").clone();
+            return Err(Diagnostic::new(
+                codes::CHAINED_COMPARISON,
+                "comparisons cannot be chained — write them separately                  with `and`, like `x > 1 and x < 3`",
+                token.span,
+            ));
+        }
+        Ok(Expr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+            span: operator.span,
+        })
+    }
+
+    fn parse_additive(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
         let mut left = self.parse_term(depth)?;
         loop {
             let op = match self.peek_kind() {
@@ -651,7 +993,8 @@ impl Parser {
                 ));
             }
             let inner = self.parse_unary(depth + 1)?;
-            return Ok(Expr::Negate {
+            return Ok(Expr::Unary {
+                op: UnaryOp::Negate,
                 inner: Box::new(inner),
                 span: operator.span,
             });
@@ -676,6 +1019,10 @@ impl Parser {
                 kind: TokenKind::Text(value),
                 span,
             }) => Ok(Expr::Text { value, span }),
+            Some(Token {
+                kind: TokenKind::Bool(value),
+                span,
+            }) => Ok(Expr::Bool { value, span }),
             Some(Token {
                 kind: TokenKind::Name(name),
                 span,
@@ -924,7 +1271,7 @@ mod tests {
 
     #[test]
     fn reserved_words_are_plain_diagnostics() {
-        assert_eq!(err_code("if true"), codes::RESERVED_NOT_YET);
+        assert_eq!(err_code("when true"), codes::RESERVED_NOT_YET);
         assert_eq!(err_code("define if = 3"), codes::EXPECTED_NAME);
     }
 
@@ -963,6 +1310,74 @@ mod tests {
     fn empty_and_comment_only_programs_parse() {
         assert_eq!(parse("").unwrap().statements.len(), 0);
         assert_eq!(parse("# nothing yet\n").unwrap().statements.len(), 0);
+    }
+
+    #[test]
+    fn parses_if_else_and_else_if() {
+        let program = parse(
+            "change score = 14\nif score >= 10 {\n  show(\"You win\")\n} else if score >= 5 {\n  show(\"Close\")\n} else {\n  show(\"Keep going\")\n}\n",
+        )
+        .unwrap();
+        assert_eq!(program.statements.len(), 2);
+        assert!(matches!(program.statements[1], Stmt::If { .. }));
+    }
+
+    #[test]
+    fn parses_while_break_and_continue() {
+        let program =
+            parse("change count = 3\nwhile count > 0 {\n  count = count - 1\n  if count == 1 { continue }\n  show(count)\n}\n")
+                .unwrap();
+        assert!(matches!(program.statements[1], Stmt::While { .. }));
+        assert!(parse("while true { break }").is_ok());
+    }
+
+    #[test]
+    fn logic_words_bind_looser_than_comparisons() {
+        // `not score > 10 and lives > 0` is
+        // `(not (score > 10)) and (lives > 0)`.
+        let program = parse("show(not score > 10 and lives > 0)").unwrap();
+        match &program.statements[0] {
+            Stmt::Expression(Expr::Call { args, .. }) => match &args[0] {
+                Expr::Binary {
+                    op: BinaryOp::And,
+                    left,
+                    ..
+                } => assert!(matches!(
+                    **left,
+                    Expr::Unary {
+                        op: UnaryOp::Not,
+                        ..
+                    }
+                )),
+                other => panic!("expected And at top, got {other:?}"),
+            },
+            other => panic!("expected show call, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_chained_comparisons_with_teaching() {
+        let diagnostic = parse("show(1 < 2 < 3)").unwrap_err();
+        assert_eq!(diagnostic.code, codes::CHAINED_COMPARISON);
+        assert!(diagnostic.message.contains("and"));
+    }
+
+    #[test]
+    fn rejects_missing_block_and_close_brace() {
+        assert_eq!(err_code("if true show(1)"), codes::EXPECTED_BLOCK);
+        assert_eq!(
+            err_code("while true { show(1)"),
+            codes::EXPECTED_CLOSE_BRACE
+        );
+    }
+
+    #[test]
+    fn symbol_logic_teaches_word_logic() {
+        let diagnostic = parse("show(true && false)").unwrap_err();
+        assert_eq!(diagnostic.code, codes::UNEXPECTED_CHARACTER);
+        assert!(diagnostic.message.contains("and"));
+        let diagnostic = parse("show(!true)").unwrap_err();
+        assert!(diagnostic.message.contains("not"));
     }
 
     #[test]
