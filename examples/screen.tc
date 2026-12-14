@@ -1,0 +1,7 @@
+allow files
+use stdlib screen
+define body = screen.heading("Hello") + screen.paragraph("Made with TangoCode") + screen.button("Tap me")
+match write_file("screen.html", screen.page("My app", body)) {
+  success(message) => show(message)
+  failure(problem) => show(problem)
+}
