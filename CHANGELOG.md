@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.28.0 — Calculator face
+- apps/calculator/screen.tc keypad page in TangoCode. Bridge next.
+
 ## 0.27.0 — Shell CI proof
 - CI compiles shell/ (wry+tao) on Windows.
 
