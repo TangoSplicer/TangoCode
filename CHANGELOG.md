@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Collections GRADUATED to stable (0.11.0, ADR 0009): flag
+  still accepted, no longer required. Further hardening:
+  first/last/remove (Results), function list parameters.
+  Known limit: append clones, 10k appends ~4.9s locally —
+  benchmark/optimisation work, not a correctness issue.
+
+- Collections hardening (0.10.0): equality for lists/maps/
+  records, sort, replace (Result), empty list/map annotations,
+  hardening test battery. Still experimental. v0.9.0 tagged
+  at 2a40a35.
+
 - Collections iteration 2 (0.9.0): maps with Result lookup,
   keys/has/put, record patterns in match, structured errors
   (Result<T, Problem>). v0.8.0 tagged at 64b12b7.
