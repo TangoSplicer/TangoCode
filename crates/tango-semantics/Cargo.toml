@@ -1,0 +1,9 @@
+[package]
+name = "tango-semantics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Name resolution, mutability and type checking for TangoCode"
+
+[dependencies]
+tango-syntax = { path = "../tango-syntax" }
