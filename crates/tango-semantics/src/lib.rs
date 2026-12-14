@@ -905,15 +905,17 @@ fn type_of_match(
             };
             match &result_type {
                 None => result_type = Some(branch_type),
-                Some(want) if !accepts(want, &branch_type) => return Err(Diagnostic::new(
-                    codes::TYPE_MISMATCH,
-                    format!(
+                Some(want) if !accepts(want, &branch_type) => {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        format!(
                         "match branches must agree — this branch is {}, earlier branches are {}",
                         branch_type.name(),
                         want.name()
                     ),
-                    *span,
-                )),
+                        *span,
+                    ))
+                }
                 _ => {}
             }
         }
