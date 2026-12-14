@@ -33,6 +33,7 @@ pub enum Type {
     Result(Box<Type>, Box<Type>),
     Task(Box<Type>),
     Duration,
+    Function(Vec<Type>, Box<Type>),
 }
 
 impl PartialEq for Type {
@@ -43,6 +44,7 @@ impl PartialEq for Type {
             (Type::Map(a1, a2), Type::Map(b1, b2)) => a1 == b1 && a2 == b2,
             (Type::Result(a1, a2), Type::Result(b1, b2)) => a1 == b1 && a2 == b2,
             (Type::Task(a), Type::Task(b)) => a == b,
+            (Type::Function(p1, r1), Type::Function(p2, r2)) => p1 == p2 && r1 == r2,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -92,6 +94,7 @@ impl Type {
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
             Type::Task(inner) => format!("Task<{}>", inner.name()),
             Type::Duration => "Duration".to_string(),
+            Type::Function(_, result) => format!("a function giving {}", result.name()),
         }
     }
 }
@@ -1110,6 +1113,86 @@ fn type_of(
                     }
                 }
             }
+            Work::Visit(Expr::Closure {
+                params,
+                return_type,
+                body,
+                span,
+            }) => {
+                let mut inner_scope = scope.clone();
+                let mut param_scope: HashMap<String, Binding> = HashMap::new();
+                let mut param_types = Vec::new();
+                for param in params {
+                    validate_type_name(&param.ty, param.name_span)?;
+                    let ty = type_from_name(&param.ty);
+                    param_scope.insert(
+                        param.name.clone(),
+                        Binding {
+                            mutable: false,
+                            ty: ty.clone(),
+                            parameter: true,
+                        },
+                    );
+                    param_types.push(ty);
+                }
+                validate_type_name(return_type, *span)?;
+                let result_type = type_from_name(return_type);
+                inner_scope.push(param_scope);
+                let mut inner_functions = functions.clone();
+                let context = Context {
+                    loop_depth: 0,
+                    return_type: Some(result_type.clone()),
+                    top_level: false,
+                };
+                for (index, statement) in body.iter().enumerate() {
+                    if index + 1 == body.len()
+                        && matches!(statement, Stmt::Expression(_))
+                        && result_type != Type::Unit
+                    {
+                        continue;
+                    }
+                    check_statement(
+                        statement,
+                        &mut inner_scope,
+                        &mut inner_functions,
+                        context.clone(),
+                    )?;
+                }
+                check_function_result(
+                    "this function",
+                    body,
+                    &result_type,
+                    &inner_scope,
+                    &inner_functions,
+                    *span,
+                )?;
+                types.push(Type::Function(param_types, Box::new(result_type)));
+            }
+            Work::Visit(Expr::When { source, body, span }) => {
+                let valid = matches!(&**source, Expr::Call { name, args, .. } if matches!(name.as_str(), "every" | "after") && args.len() == 1);
+                if !valid {
+                    return Err(Diagnostic::new(codes::TASK_MISUSE, "write `when every(seconds(1)) { ... }` or `when after(seconds(5)) { ... }`", *span));
+                }
+                if let Expr::Call { args, .. } = &**source {
+                    let arg_type = type_of(&args[0], scope, functions, enclosing_return)?;
+                    if arg_type != Type::Duration {
+                        return Err(Diagnostic::new(
+                            codes::TYPE_MISMATCH,
+                            "events need a Duration, like `every(seconds(1))`",
+                            args[0].span(),
+                        ));
+                    }
+                }
+                let mut inner_scope = scope.clone();
+                let mut inner_functions = functions.clone();
+                let context = Context {
+                    loop_depth: 0,
+                    return_type: None,
+                    top_level: false,
+                };
+                check_block(body, &mut inner_scope, &mut inner_functions, context)?;
+                types.push(Type::Task(Box::new(Type::Unit)));
+            }
             Work::Visit(Expr::Prepare { value, span }) => {
                 require_async(*span)?;
                 if !matches!(**value, Expr::Call { .. }) {
@@ -1959,6 +2042,77 @@ fn type_of_call(
             ));
         }
         return Ok(Type::Text);
+    }
+    if matches!(name, "filter" | "map")
+        && args.len() == 2
+        && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        let list_type = type_of(&args[0], scope, functions, enclosing_return)?;
+        let Type::List(element) = list_type else {
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("`{name}` works on a list"),
+                args[0].span(),
+            ));
+        };
+        let fn_type = type_of(&args[1], scope, functions, enclosing_return)?;
+        let Type::Function(params, result) = fn_type else {
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("`{name}` needs a function, like `function(x: Int) -> Bool {{ x > 2 }}`"),
+                args[1].span(),
+            ));
+        };
+        if params.len() != 1 || !accepts(&params[0], &element) {
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("the function must take one {}", element.name()),
+                args[1].span(),
+            ));
+        }
+        if name == "filter" {
+            if *result != Type::Bool {
+                return Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    "`filter` needs a function giving true or false",
+                    args[1].span(),
+                ));
+            }
+            return Ok(Type::List(element));
+        }
+        return Ok(Type::List(result));
+    }
+    if let Some(binding) = scope.iter().rev().find_map(|inner| inner.get(name)) {
+        if let Type::Function(params, result) = &binding.ty {
+            if args.len() != params.len() {
+                return Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    format!(
+                        "`{name}` needs {} value(s), but this call has {}",
+                        params.len(),
+                        args.len()
+                    ),
+                    span,
+                ));
+            }
+            for (arg, expected) in args.iter().zip(params) {
+                let actual =
+                    type_of_expected(arg, Some(expected), scope, functions, enclosing_return)?;
+                if !accepts(expected, &actual) {
+                    return Err(Diagnostic::new(
+                        codes::WRONG_ARGUMENTS,
+                        format!(
+                            "`{name}` expects {}, but this value is {}",
+                            expected.name(),
+                            actual.name()
+                        ),
+                        arg.span(),
+                    ));
+                }
+            }
+            return Ok((**result).clone());
+        }
     }
     if scope.iter().any(|inner| inner.contains_key(name)) {
         return Err(Diagnostic::new(
