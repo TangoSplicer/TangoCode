@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use tango_syntax::{
-    codes, parse, BinaryOp, Diagnostic, Expr, Param, Program, Span, Stmt, TypeName, UnaryOp,
+    codes, parse, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt,
+    TypeName, UnaryOp,
 };
 
 /// Exact decimal: coefficient / 10^scale, at most 28
@@ -272,6 +273,8 @@ pub enum Value {
     Text(String),
     Bool(bool),
     Unit,
+    Success(Box<Value>),
+    Failure(Box<Value>),
 }
 
 impl fmt::Display for Value {
@@ -282,6 +285,8 @@ impl fmt::Display for Value {
             Value::Float(value) => write!(f, "{value:?}"),
             Value::Text(value) => write!(f, "{value}"),
             Value::Bool(value) => write!(f, "{value}"),
+            Value::Success(value) => write!(f, "success({value})"),
+            Value::Failure(value) => write!(f, "failure({value})"),
             Value::Unit => write!(f, "()"),
         }
     }
@@ -325,6 +330,19 @@ pub const MAX_LOOP_ITERATIONS: usize = 1_000_000;
 pub const MAX_CALL_DEPTH: usize = 256;
 
 type Scopes = Vec<HashMap<String, Value>>;
+
+/// Evaluation can stop with a diagnostic, or unwind via `try`
+/// returning a failure from the enclosing function (ADR 0007).
+enum EvalError {
+    Diagnostic(Diagnostic),
+    Return(Value),
+}
+
+impl From<Diagnostic> for EvalError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        EvalError::Diagnostic(diagnostic)
+    }
+}
 
 enum Flow {
     Normal,
@@ -393,9 +411,9 @@ impl<'a> Interpreter<'a> {
                 Some(def) => (
                     def.params
                         .iter()
-                        .map(|param| (param.name.clone(), param.ty))
+                        .map(|param| (param.name.clone(), param.ty.clone()))
                         .collect(),
-                    def.return_type,
+                    def.return_type.clone(),
                     def.body,
                 ),
                 None => {
@@ -417,7 +435,11 @@ impl<'a> Interpreter<'a> {
         for (index, statement) in body.iter().enumerate() {
             if index == last {
                 if let Stmt::Expression(expr) = statement {
-                    result = self.evaluate(expr, &scopes, host);
+                    result = match self.evaluate(expr, &mut scopes, host) {
+                        Ok(value) => Ok(value),
+                        Err(EvalError::Return(value)) => Ok(value),
+                        Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
+                    };
                     break;
                 }
             }
@@ -442,6 +464,12 @@ impl<'a> Interpreter<'a> {
 fn promote(value: Value, expected: TypeName) -> Value {
     match (value, expected) {
         (Value::Integer(int), TypeName::Decimal) => Value::Decimal(Decimal::from_int(int)),
+        (Value::Success(inner), TypeName::Result(ok, _)) => {
+            Value::Success(Box::new(promote(*inner, *ok)))
+        }
+        (Value::Failure(inner), TypeName::Result(_, err)) => {
+            Value::Failure(Box::new(promote(*inner, *err)))
+        }
         (value, _) => value,
     }
 }
@@ -493,9 +521,13 @@ impl<'a> Interpreter<'a> {
                 value,
                 ..
             } => {
-                let value = self.evaluate(value, scopes, host)?;
+                let value = match self.evaluate(value, scopes, host) {
+                    Ok(value) => value,
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(diagnostic)) => return Err(diagnostic),
+                };
                 let value = match annotation {
-                    Some(ty) => promote(value, *ty),
+                    Some(ty) => promote(value, ty.clone()),
                     None => value,
                 };
                 if top_level {
@@ -509,7 +541,11 @@ impl<'a> Interpreter<'a> {
                 Ok(Flow::Normal)
             }
             Stmt::Assign { name, value, .. } => {
-                let value = self.evaluate(value, scopes, host)?;
+                let value = match self.evaluate(value, scopes, host) {
+                    Ok(value) => value,
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(diagnostic)) => return Err(diagnostic),
+                };
                 let mut assigned = false;
                 for inner in scopes.iter_mut().rev() {
                     if let Some(existing) = inner.get(name) {
@@ -535,10 +571,11 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Flow::Normal)
             }
-            Stmt::Expression(expr) => {
-                self.evaluate(expr, scopes, host)?;
-                Ok(Flow::Normal)
-            }
+            Stmt::Expression(expr) => match self.evaluate(expr, scopes, host) {
+                Ok(_) => Ok(Flow::Normal),
+                Err(EvalError::Return(value)) => Ok(Flow::Return(value)),
+                Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
+            },
             Stmt::Function {
                 name,
                 params,
@@ -550,7 +587,7 @@ impl<'a> Interpreter<'a> {
                     name.clone(),
                     FunctionDef {
                         params,
-                        return_type: *return_type,
+                        return_type: return_type.clone(),
                         body,
                     },
                 );
@@ -558,7 +595,11 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::Return { value, .. } => {
                 let value = match value {
-                    Some(expr) => self.evaluate(expr, scopes, host)?,
+                    Some(expr) => match self.evaluate(expr, scopes, host) {
+                        Ok(value) => value,
+                        Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                        Err(EvalError::Diagnostic(diagnostic)) => return Err(diagnostic),
+                    },
                     None => Value::Unit,
                 };
                 Ok(Flow::Return(value))
@@ -568,7 +609,14 @@ impl<'a> Interpreter<'a> {
                 then_block,
                 else_block,
             } => {
-                if matches!(self.evaluate(condition, scopes, host)?, Value::Bool(true)) {
+                if matches!(
+                    self.evaluate(condition, scopes, host)
+                        .map_err(|e| match e {
+                            EvalError::Diagnostic(d) => d,
+                            EvalError::Return(_) => type_error(condition.span()),
+                        })?,
+                    Value::Bool(true)
+                ) {
                     self.execute_block(then_block, scopes, host)
                 } else if let Some(else_block) = else_block {
                     self.execute_block(else_block, scopes, host)
@@ -582,7 +630,14 @@ impl<'a> Interpreter<'a> {
                 span,
             } => {
                 let mut iterations = 0usize;
-                while matches!(self.evaluate(condition, scopes, host)?, Value::Bool(true)) {
+                while matches!(
+                    self.evaluate(condition, scopes, host)
+                        .map_err(|e| match e {
+                            EvalError::Diagnostic(d) => d,
+                            EvalError::Return(_) => type_error(condition.span()),
+                        })?,
+                    Value::Bool(true)
+                ) {
                     iterations += 1;
                     if iterations > MAX_LOOP_ITERATIONS {
                         return Err(Diagnostic::new(
@@ -615,10 +670,10 @@ impl<'a> Interpreter<'a> {
     /// even a bug produces a diagnostic instead of a crash.
     fn evaluate(
         &mut self,
-        expr: &Expr,
-        scopes: &Scopes,
+        expr: &'a Expr,
+        scopes: &mut Scopes,
         host: &mut dyn Host,
-    ) -> Result<Value, Diagnostic> {
+    ) -> Result<Value, EvalError> {
         enum Work<'a> {
             Visit(&'a Expr),
             Binary(BinaryOp, Span),
@@ -627,6 +682,9 @@ impl<'a> Interpreter<'a> {
             /// is on the stack; visit the right side only if needed.
             Logic(BinaryOp, &'a Expr, Span),
             Show,
+            Success,
+            Failure,
+            Try(Span),
             Convert(&'a str, Span),
             Call(&'a str, usize, Span),
         }
@@ -650,7 +708,8 @@ impl<'a> Interpreter<'a> {
                             codes::UNKNOWN_NAME,
                             format!("I don't know `{name}` yet"),
                             *span,
-                        ));
+                        )
+                        .into());
                     }
                 },
                 Work::Visit(Expr::Binary {
@@ -672,6 +731,58 @@ impl<'a> Interpreter<'a> {
                     stack.push(Work::Unary(*op, *span));
                     stack.push(Work::Visit(inner));
                 }
+                Work::Visit(Expr::Success { value, .. }) => {
+                    stack.push(Work::Success);
+                    stack.push(Work::Visit(value));
+                }
+                Work::Visit(Expr::Failure { value, .. }) => {
+                    stack.push(Work::Failure);
+                    stack.push(Work::Visit(value));
+                }
+                Work::Visit(Expr::Try { value, span }) => {
+                    stack.push(Work::Try(*span));
+                    stack.push(Work::Visit(value));
+                }
+                Work::Visit(Expr::Match {
+                    value, branches, ..
+                }) => {
+                    let matched = self.evaluate(value, scopes, host)?;
+                    let mut chosen = None;
+                    for branch in branches {
+                        let binding = match (&branch.pattern, &matched) {
+                            (Pattern::Success(name, _), Value::Success(inner)) => {
+                                Some((name.clone(), (**inner).clone()))
+                            }
+                            (Pattern::Failure(name, _), Value::Failure(inner)) => {
+                                Some((name.clone(), (**inner).clone()))
+                            }
+                            (Pattern::Wildcard(_), _) => None,
+                            _ => continue,
+                        };
+                        chosen = Some((branch, binding));
+                        break;
+                    }
+                    let Some((branch, binding)) = chosen else {
+                        return Err(type_error(value.span()).into());
+                    };
+                    let mut frame = HashMap::new();
+                    if let Some((name, inner)) = binding {
+                        frame.insert(name, inner);
+                    }
+                    scopes.push(frame);
+                    let result = match &branch.body {
+                        MatchBody::Expression(body) => self.evaluate(body, scopes, host),
+                        MatchBody::Block(statements) => {
+                            match self.execute_block(statements, scopes, host) {
+                                Ok(Flow::Return(value)) => Err(EvalError::Return(value)),
+                                Ok(_) => Ok(Value::Unit),
+                                Err(diagnostic) => Err(diagnostic.into()),
+                            }
+                        }
+                    };
+                    scopes.pop();
+                    values.push(result?);
+                }
                 Work::Visit(Expr::Call { name, args, span }) => {
                     if name == "show" && args.len() == 1 {
                         stack.push(Work::Show);
@@ -687,6 +798,22 @@ impl<'a> Interpreter<'a> {
                         for arg in args.iter().rev() {
                             stack.push(Work::Visit(arg));
                         }
+                    }
+                }
+                Work::Success => {
+                    let value = values.pop().expect("success value evaluated");
+                    values.push(Value::Success(Box::new(value)));
+                }
+                Work::Failure => {
+                    let value = values.pop().expect("failure value evaluated");
+                    values.push(Value::Failure(Box::new(value)));
+                }
+                Work::Try(span) => {
+                    let value = values.pop().expect("try value evaluated");
+                    match value {
+                        Value::Success(inner) => values.push(*inner),
+                        Value::Failure(_) => return Err(EvalError::Return(value)),
+                        _ => return Err(type_error(span).into()),
                     }
                 }
                 Work::Convert(name, span) => {
@@ -708,14 +835,14 @@ impl<'a> Interpreter<'a> {
                     match (op, inner) {
                         (UnaryOp::Negate, Value::Integer(value)) => match value.checked_neg() {
                             Some(negated) => values.push(Value::Integer(negated)),
-                            None => return Err(overflow(span)),
+                            None => return Err(overflow(span).into()),
                         },
                         (UnaryOp::Negate, Value::Decimal(value)) => values.push(Value::Decimal(
                             Decimal::new(-value.coefficient, value.scale),
                         )),
                         (UnaryOp::Negate, Value::Float(value)) => values.push(Value::Float(-value)),
                         (UnaryOp::Not, Value::Bool(value)) => values.push(Value::Bool(!value)),
-                        _ => return Err(type_error(span)),
+                        _ => return Err(type_error(span).into()),
                     }
                 }
                 Work::Logic(op, right, span) => {
@@ -726,7 +853,7 @@ impl<'a> Interpreter<'a> {
                         (BinaryOp::And, Value::Bool(true)) | (BinaryOp::Or, Value::Bool(false)) => {
                             stack.push(Work::Visit(right));
                         }
-                        _ => return Err(type_error(span)),
+                        _ => return Err(type_error(span).into()),
                     }
                 }
                 Work::Show => {
@@ -1220,6 +1347,15 @@ mod tests {
             result.expect_err("must fail").code,
             codes::CONVERSION_FAILED
         );
+    }
+
+    #[test]
+    fn result_match_and_try_run() {
+        let (result, lines) = run(
+            "function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {\n if bottom == 0 { return failure(\"Cannot divide by zero\") }\n success(top / bottom)\n}\nfunction double_divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {\n define answer = try divide(top, bottom)\n success(answer * 2)\n}\nmatch double_divide(7, 2) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}\nmatch double_divide(1, 0) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}",
+        );
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["7", "Cannot divide by zero"]);
     }
 
     #[test]
