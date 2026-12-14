@@ -168,6 +168,10 @@ pub mod codes {
     pub const MODULE_NOT_FOUND: &str = "TC219";
     pub const MODULE_CYCLE: &str = "TC220";
     pub const TEXT_EXPERIMENTAL: &str = "TC221";
+    pub const MODULE_NAME_CLASH: &str = "TC222";
+    pub const MODULE_TOP_LEVEL: &str = "TC223";
+    pub const USE_NOT_AT_TOP: &str = "TC224";
+    pub const MODULE_LIMIT: &str = "TC225";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
@@ -833,6 +837,26 @@ pub enum Stmt {
     Continue {
         span: Span,
     },
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Define { name_span, .. }
+            | Stmt::Change { name_span, .. }
+            | Stmt::Assign { name_span, .. }
+            | Stmt::ForEach { name_span, .. } => *name_span,
+            Stmt::Expression(expr) => expr.span(),
+            Stmt::If { condition, .. } => condition.span(),
+            Stmt::While { span, .. }
+            | Stmt::Function { span, .. }
+            | Stmt::Use { span, .. }
+            | Stmt::RecordDecl { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::Break { span }
+            | Stmt::Continue { span } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
