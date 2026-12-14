@@ -7,7 +7,7 @@ fn main() {
     let html = std::fs::read_to_string(&page).unwrap_or_else(|_| "<h1>TangoCode</h1>".into());
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new().with_title("TangoCode").build(&event_loop).unwrap();
-    let _webview = WebViewBuilder::new().with_html(html).build(&window).unwrap();
+    let _webview = WebViewBuilder::new(&window).with_html(html).build().unwrap();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
