@@ -378,6 +378,17 @@ fn check_statement(
             context,
         ),
         Stmt::Use { .. } => Ok(()), // modules graduated 0.15.0; loader merges
+        Stmt::Allow { capability, span } => {
+            if capability == "files" {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    codes::TASK_MISUSE,
+                    format!("I don't know how to allow `{capability}` yet — try `allow files`"),
+                    *span,
+                ))
+            }
+        }
         Stmt::ForEach {
             name,
             iterable,
@@ -1973,6 +1984,15 @@ fn type_of_call(
         "wait" => Some((vec![Type::Duration], Type::Unit)),
         "seconds" | "milliseconds" => Some((vec![Type::Decimal], Type::Duration)),
         "length" | "append" | "contains" => None, // handled below
+        "read_file" => Some((
+            vec![Type::Text],
+            Type::Result(Box::new(Type::Text), Box::new(Type::Text)),
+        )),
+        "write_file" | "append_file" => Some((
+            vec![Type::Text, Type::Text],
+            Type::Result(Box::new(Type::Text), Box::new(Type::Text)),
+        )),
+        "file_exists" => Some((vec![Type::Text], Type::Bool)),
         "ask" => Some((
             vec![Type::Text],
             Type::Result(Box::new(Type::Text), Box::new(Type::Text)),
