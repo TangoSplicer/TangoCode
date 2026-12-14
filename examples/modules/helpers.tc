@@ -1,0 +1,6 @@
+function secret(score: Int) -> Int {
+  score + 1
+}
+public function double(score: Int) -> Int {
+  secret(score) * 2
+}

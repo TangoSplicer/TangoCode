@@ -1,0 +1,2 @@
+use "helpers.tc"
+show(double(20))
