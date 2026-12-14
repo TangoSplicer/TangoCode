@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.23.0 — Benchmarks and append fix
+- tango benchmark; benchmarks/ suite; append 10k 2.20s -> 0.012s via shared lists + in-place growth.
+
 ## 0.22.0 — Stdlib namespaces
 - use stdlib text/maths/collections; text.shout(...) namespaced calls; stdlib embedded, works anywhere. Overloads parked.
 
