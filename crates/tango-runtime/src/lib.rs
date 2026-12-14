@@ -965,10 +965,24 @@ pub fn check_source(source: &str) -> Result<(), Diagnostic> {
 
 /// Parse, check and run a program (`tango run`). Output happens
 /// only through `show(...)`, via `host`.
-pub fn run_source(source: &str, host: &mut dyn Host) -> Result<(), Diagnostic> {
-    let program = parse(source)?;
-    tango_semantics::check(&program)?;
-    execute(&program, host)
+pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    // Run on a thread with a generous stack: the 256 call-depth
+    // limit must produce TC103, never a host stack overflow.
+    // Frame sizes grew with Decimal/Float64 values in slice 2d
+    // and overflowed default test-thread stacks on ARM64 and
+    // Windows (CI run #43).
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn_scoped(scope, move || {
+                let program = parse(source)?;
+                tango_semantics::check(&program)?;
+                execute(&program, host)
+            })
+            .expect("spawn interpreter thread")
+            .join()
+            .expect("interpreter thread panicked")
+    })
 }
 
 #[cfg(test)]
