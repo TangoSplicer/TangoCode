@@ -13,10 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # First Linux targets are both x86-64 and ARM64 (Jason,
-        # 13 December 2026). Termux on Android is tested separately
-        # on device; CI does not replace that.
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # Linux x86-64 + ARM64 (Jason, 13 December 2026) and
+        # Windows x86-64 first-class (ADR 0004, 14 December 2026).
+        # Termux on Android is tested separately on device; CI
+        # does not replace that.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -31,6 +32,7 @@ jobs:
       - name: Test
         run: cargo test --all-targets
       - name: Run the example
+        shell: bash
         run: |
           output="$(cargo run --quiet -- run examples/add.tc)"
           echo "examples/add.tc printed: $output"
