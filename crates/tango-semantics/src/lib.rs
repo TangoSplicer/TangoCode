@@ -98,6 +98,29 @@ struct FunctionSig {
 
 type Functions = HashMap<String, FunctionSig>;
 
+fn validate_type_name(name: &TypeName, span: Span) -> Result<(), Diagnostic> {
+    match name {
+        TypeName::Named(record) => {
+            let known = RECORDS.with(|records| records.borrow().contains_key(record));
+            if known {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    codes::EXPECTED_TYPE,
+                    format!("`{record}` is not a type TangoCode knows — declare it with `record {record} {{ ... }}` (experimental collections) or use Int, Decimal, Float64, Text, Bool, Angle"),
+                    span,
+                ))
+            }
+        }
+        TypeName::List(inner) => validate_type_name(inner, span),
+        TypeName::Result(a, b) => {
+            validate_type_name(a, span)?;
+            validate_type_name(b, span)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn type_from_name(name: &TypeName) -> Type {
     match name {
         TypeName::Int => Type::Int,
@@ -469,6 +492,10 @@ fn check_function(
     functions: &mut Functions,
     context: Context,
 ) -> Result<(), Diagnostic> {
+    for param in params {
+        validate_type_name(&param.ty, param.name_span)?;
+    }
+    validate_type_name(&return_type, span)?;
     if !context.top_level {
         return Err(Diagnostic::new(
             codes::RETURN_OUTSIDE_FUNCTION,
