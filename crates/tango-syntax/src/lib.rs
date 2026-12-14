@@ -167,6 +167,7 @@ pub mod codes {
     pub const MODULES_EXPERIMENTAL: &str = "TC218";
     pub const MODULE_NOT_FOUND: &str = "TC219";
     pub const MODULE_CYCLE: &str = "TC220";
+    pub const TEXT_EXPERIMENTAL: &str = "TC221";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
@@ -509,6 +510,22 @@ fn lex_text(source: &str, start: usize) -> Result<(String, usize), Diagnostic> {
                     ));
                 }
             },
+            '{' => {
+                if matches!(chars.clone().next(), Some((_, '{'))) {
+                    chars.next();
+                    text.push('{');
+                } else {
+                    text.push('\u{1}');
+                }
+            }
+            '}' => {
+                if matches!(chars.clone().next(), Some((_, '}'))) {
+                    chars.next();
+                    text.push('}');
+                } else {
+                    text.push('\u{2}');
+                }
+            }
             _ => text.push(ch),
         }
     }
@@ -576,6 +593,10 @@ pub enum Expr {
     },
     Text {
         value: String,
+        span: Span,
+    },
+    Interpolated {
+        parts: Vec<TextPart>,
         span: Span,
     },
     Bool {
@@ -649,12 +670,19 @@ pub enum Expr {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextPart {
+    Literal(String),
+    Value(Box<Expr>),
+}
+
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
             Expr::Integer { span, .. }
             | Expr::Decimal { span, .. }
             | Expr::Text { span, .. }
+            | Expr::Interpolated { span, .. }
             | Expr::Name { span, .. }
             | Expr::Binary { span, .. }
             | Expr::Bool { span, .. }
@@ -815,6 +843,68 @@ pub struct Program {
 /// Maximum expression nesting. Bounds parser recursion so malformed
 /// or hostile input cannot exhaust the stack.
 pub const MAX_NESTING: usize = 128;
+
+fn parse_interpolated(value: String, span: Span) -> Result<Expr, Diagnostic> {
+    if !value.contains('\u{1}') {
+        if value.contains('\u{2}') {
+            return Err(Diagnostic::new(
+                codes::UNCLOSED_TEXT,
+                "this text has a `}` without a matching `{` — write `}}` for a literal brace",
+                span,
+            ));
+        }
+        return Ok(Expr::Text { value, span });
+    }
+    let mut parts = Vec::new();
+    let mut rest = value.as_str();
+    loop {
+        match rest.find('\u{1}') {
+            None => {
+                if !rest.is_empty() {
+                    parts.push(TextPart::Literal(rest.replace('\u{2}', "}")));
+                }
+                break;
+            }
+            Some(open) => {
+                if open > 0 {
+                    parts.push(TextPart::Literal(rest[..open].to_string()));
+                }
+                let after = &rest[open + 1..];
+                let Some(close) = after.find('\u{2}') else {
+                    return Err(Diagnostic::new(codes::UNCLOSED_TEXT,
+                        "this text has a `{` without a matching `}` — write `{{` for a literal brace", span));
+                };
+                let inner = &after[..close];
+                if inner.trim().is_empty() {
+                    return Err(Diagnostic::new(
+                        codes::UNCLOSED_TEXT,
+                        "write a value inside the braces, like `\"Hello {name}\"`",
+                        span,
+                    ));
+                }
+                let tokens = lex(inner)?;
+                let mut parser = Parser {
+                    tokens,
+                    pos: 0,
+                    source_len: inner.len(),
+                };
+                parser.skip_newlines();
+                let expr = parser.parse_expression(0)?;
+                parser.skip_terminators();
+                if parser.peek().is_some() {
+                    return Err(Diagnostic::new(
+                        codes::UNCLOSED_TEXT,
+                        "write one value inside the braces, like `\"Hello {name}\"`",
+                        span,
+                    ));
+                }
+                parts.push(TextPart::Value(Box::new(expr)));
+                rest = &after[close + 1..];
+            }
+        }
+    }
+    Ok(Expr::Interpolated { parts, span })
+}
 
 struct Parser {
     tokens: Vec<Token>,
@@ -2095,7 +2185,7 @@ impl Parser {
             Some(Token {
                 kind: TokenKind::Text(value),
                 span,
-            }) => Ok(Expr::Text { value, span }),
+            }) => parse_interpolated(value, span),
             Some(Token {
                 kind: TokenKind::Bool(value),
                 span,
@@ -2614,5 +2704,12 @@ mod tests {
         let source = "show(2 +\n  &)";
         let diagnostic = parse(source).unwrap_err();
         assert_eq!(diagnostic.span.line_col(source), (2, 3));
+    }
+
+    #[test]
+    fn parses_interpolation() {
+        let program = parse("show(\"Hi {name} {{x}}\")").unwrap();
+        assert!(format!("{:?}", program).contains("Interpolated"));
+        assert!(parse("show(\"Hi {name\")").is_err());
     }
 }
