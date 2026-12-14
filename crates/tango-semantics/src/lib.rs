@@ -64,16 +64,9 @@ fn require_text(_span: Span) -> Result<(), Diagnostic> {
     let _ = EXPERIMENTAL_TEXT.with(|flag| flag.get());
     Ok(()) // graduated 0.15.0
 }
-fn require_async(span: Span) -> Result<(), Diagnostic> {
-    if EXPERIMENTAL_ASYNC.with(|flag| flag.get()) {
-        Ok(())
-    } else {
-        Err(Diagnostic::new(
-            codes::ASYNC_EXPERIMENTAL,
-            "tasks are experimental — run with `--experimental async` to try them",
-            span,
-        ))
-    }
+fn require_async(_span: Span) -> Result<(), Diagnostic> {
+    // Async graduated in 0.18.0; flag accepted, not required.
+    Ok(())
 }
 fn require_experimental(_span: Span) -> Result<(), Diagnostic> {
     // Collections graduated to stable in 0.11.0 (ADR 0009):
