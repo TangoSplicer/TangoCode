@@ -56,16 +56,9 @@ fn experimental() -> bool {
     EXPERIMENTAL_COLLECTIONS.with(|flag| flag.get())
 }
 
-fn require_text(span: Span) -> Result<(), Diagnostic> {
-    if EXPERIMENTAL_TEXT.with(|flag| flag.get()) {
-        Ok(())
-    } else {
-        Err(Diagnostic::new(
-            codes::TEXT_EXPERIMENTAL,
-            "text tools are experimental — run with `--experimental text` to try them",
-            span,
-        ))
-    }
+fn require_text(_span: Span) -> Result<(), Diagnostic> {
+    let _ = EXPERIMENTAL_TEXT.with(|flag| flag.get());
+    Ok(()) // graduated 0.15.0
 }
 fn require_experimental(_span: Span) -> Result<(), Diagnostic> {
     // Collections graduated to stable in 0.11.0 (ADR 0009):
@@ -366,17 +359,7 @@ fn check_statement(
             functions,
             context,
         ),
-        Stmt::Use { span, .. } => {
-            if experimental() {
-                Ok(())
-            } else {
-                Err(Diagnostic::new(
-                    codes::MODULES_EXPERIMENTAL,
-                    "modules are experimental — run with `--experimental modules` to try them",
-                    *span,
-                ))
-            }
-        }
+        Stmt::Use { .. } => Ok(()), // modules graduated 0.15.0; loader merges
         Stmt::ForEach {
             name,
             iterable,
@@ -1612,7 +1595,13 @@ fn type_of_call(
                 return Ok(Type::Bool);
             }
             ("join", 2) => {
-                let list = type_of(&args[0], scope, functions, enclosing_return)?;
+                let list = type_of_expected(
+                    &args[0],
+                    Some(&Type::List(Box::new(Type::Text))),
+                    scope,
+                    functions,
+                    enclosing_return,
+                )?;
                 if list != Type::List(Box::new(Type::Text)) {
                     return Err(Diagnostic::new(
                         codes::WRONG_ARGUMENTS,
@@ -2278,9 +2267,6 @@ mod tests {
             parse("define name = \"Jason\"\nshow(\"Hi {name}\")\nshow(split(\"a,b\", \",\"))")
                 .unwrap();
         assert!(check_with_packs(&program, false, true).is_ok());
-        assert_eq!(
-            check_with_packs(&program, false, false).unwrap_err().code,
-            codes::TEXT_EXPERIMENTAL
-        );
+        assert!(check_with_packs(&program, false, false).is_ok()); // graduated
     }
 }
