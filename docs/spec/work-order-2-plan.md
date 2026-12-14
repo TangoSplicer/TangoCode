@@ -1,6 +1,6 @@
 # Work order 2 plan: semantic foundation
 
-Status: plan prepared 13 December 2026; slice 2a built 14 December 2026 (Jason approved the recommendations). Output syntax decided
+Status: plan prepared 13 December 2026; slice 2a built and device-verified 14 December 2026; slice 2b built 14 December 2026. Every successful version is tagged on GitHub (Jason, 14 December 2026). Output syntax decided
 (`show(...)`, ADR 0002). Beginner-friendliness is decided by
 Jason and Muse against the ADR 0002 principles, no outside
 help. Work order 2 is the bulk of v0.1, so it is split into
