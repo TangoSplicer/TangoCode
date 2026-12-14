@@ -2282,7 +2282,9 @@ pub fn load_program(
                     merged.extend(module_statements);
                 }
                 other => {
-                    seen_other = true;
+                    if !matches!(other, Stmt::Allow { .. }) {
+                        seen_other = true;
+                    }
                     if is_module
                         && !matches!(other, Stmt::Function { .. } | Stmt::RecordDecl { .. })
                     {
