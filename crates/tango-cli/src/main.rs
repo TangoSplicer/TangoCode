@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         }
         [] => guided_menu(),
         [command] if command == "try" => try_scratchpad(),
+        [command] if command == "benchmark" => benchmark(),
         [command, name] if command == "new" => new_program(name),
         [command, code] if command == "explain" => explain(code),
         [command, word] if command == "help" => help_word(word),
@@ -383,5 +384,28 @@ fn help_word(word: &str) -> ExitCode {
         }
     };
     println!("{text}");
+    ExitCode::SUCCESS
+}
+
+fn benchmark() -> ExitCode {
+    let programs: [(&str, &str); 5] = [
+        ("startup (hello)", "show(\"hello\")"),
+        ("function calls fib(25)", "function fib(n: Int) -> Int {\n  if n < 2 { return n }\n  fib(n - 1) + fib(n - 2)\n}\nshow(fib(25))"),
+        ("loop 1,000,000", "change total = 0\nchange i = 0\nwhile i < 1000000 { total = total + i; i = i + 1 }\nshow(total)"),
+        ("text building 20,000", "change out = \"\"\nchange i = 0\nwhile i < 20000 { out = out + \"x\"; i = i + 1 }\nshow(length(out))"),
+        ("append 10,000", "change items: List<Int> = []\nchange i = 0\nwhile i < 10000 { items = append(items, i); i = i + 1 }\nshow(length(items))"),
+    ];
+    println!("TangoCode benchmark — lower is faster:");
+    for (name, source) in programs {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let mut host = CaptureHost(Vec::new());
+            let start = std::time::Instant::now();
+            let _ = run_source_with_loader_packs(source, &mut host, true, true, true, &|_| None);
+            times.push(start.elapsed());
+        }
+        times.sort();
+        println!("  {name}: {:.3}s", times[1].as_secs_f64());
+    }
     ExitCode::SUCCESS
 }
