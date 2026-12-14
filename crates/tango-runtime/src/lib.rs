@@ -419,12 +419,23 @@ pub trait Host {
     fn ask(&mut self, _prompt: &str) -> Option<String> {
         None
     }
+    /// File capability (ADR 0016): denied unless the host grants
+    /// it after the program declares `allow files` and the user agrees.
+    fn allow_files(&self) -> bool {
+        false
+    }
 }
 
 /// Host that writes to standard output (used by the CLI).
-pub struct StdoutHost;
+#[derive(Default)]
+pub struct StdoutHost {
+    pub allow_files: bool,
+}
 
 impl Host for StdoutHost {
+    fn allow_files(&self) -> bool {
+        self.allow_files
+    }
     fn print_line(&mut self, text: &str) {
         use std::io::Write;
         let _ = writeln!(std::io::stdout(), "{text}"); // broken pipe is not a crash
@@ -846,7 +857,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Ok(Flow::Normal)
             }
-            Stmt::RecordDecl { .. } | Stmt::Use { .. } => Ok(Flow::Normal),
+            Stmt::RecordDecl { .. } | Stmt::Use { .. } | Stmt::Allow { .. } => Ok(Flow::Normal),
             Stmt::Return { value, .. } => {
                 let value = match value {
                     Some(expr) => match self.evaluate(expr, scopes, host) {
@@ -1492,6 +1503,10 @@ fn is_builtin(name: &str) -> bool {
             | "wait"
             | "seconds"
             | "milliseconds"
+            | "read_file"
+            | "write_file"
+            | "append_file"
+            | "file_exists"
     )
 }
 
@@ -1602,6 +1617,44 @@ fn builtin<'e>(
             ),
             _ => return Err(type_error(span)),
         },
+        "read_file" | "write_file" | "append_file" | "file_exists" => {
+            if !host.lock().unwrap().allow_files() {
+                let message = "files are not allowed — add `allow files` at the top of the program and agree when asked";
+                if name == "file_exists" {
+                    return Ok(Value::Bool(false));
+                }
+                return Ok(failure(message));
+            }
+            let Value::Text(path) = &args[0] else {
+                return Err(type_error(span));
+            };
+            match name {
+                "file_exists" => Value::Bool(std::path::Path::new(path).exists()),
+                "read_file" => match std::fs::read_to_string(path) {
+                    Ok(text) => Value::Success(Box::new(Value::Text(text))),
+                    Err(error) => failure(&format!("could not read `{path}`: {error}")),
+                },
+                _ => {
+                    let Value::Text(text) = &args[1] else {
+                        return Err(type_error(span));
+                    };
+                    let result = if name == "write_file" {
+                        std::fs::write(path, text)
+                    } else {
+                        use std::io::Write;
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .and_then(|mut file| file.write_all(text.as_bytes()))
+                    };
+                    match result {
+                        Ok(()) => Value::Success(Box::new(Value::Text("saved".to_string()))),
+                        Err(error) => failure(&format!("could not save `{path}`: {error}")),
+                    }
+                }
+            }
+        }
         "ask" => {
             let Value::Text(prompt) = &args[0] else {
                 return Err(type_error(span));
