@@ -1111,6 +1111,11 @@ fn is_builtin(name: &str) -> bool {
             | "keys"
             | "has"
             | "put"
+            | "sort"
+            | "replace"
+            | "first"
+            | "last"
+            | "remove"
     )
 }
 
@@ -1256,6 +1261,63 @@ fn builtin(
             }
             _ => return Err(type_error(span)),
         },
+        "first" | "last" => match &args[0] {
+            Value::List(items) => {
+                let picked = if name == "first" {
+                    items.first()
+                } else {
+                    items.last()
+                };
+                match picked {
+                    Some(value) => Value::Success(Box::new(value.clone())),
+                    None => Value::Failure(Box::new(Value::Text("this list is empty".to_string()))),
+                }
+            }
+            _ => return Err(type_error(span)),
+        },
+        "remove" => match (&args[0], &args[1]) {
+            (Value::List(items), Value::Integer(at)) => {
+                if *at < 0 || *at as usize >= items.len() {
+                    Value::Failure(Box::new(Value::Text(format!(
+                        "index {at} is outside this list of {} item(s)",
+                        items.len()
+                    ))))
+                } else {
+                    let mut next = items.clone();
+                    next.remove(*at as usize);
+                    Value::Success(Box::new(Value::List(next)))
+                }
+            }
+            _ => return Err(type_error(span)),
+        },
+        "sort" => match &args[0] {
+            Value::List(items) => {
+                let mut sorted = items.clone();
+                sorted.sort_by(|a, b| match (a, b) {
+                    (Value::Integer(x), Value::Integer(y)) => x.cmp(y),
+                    (Value::Text(x), Value::Text(y)) => x.cmp(y),
+                    (Value::Decimal(x), Value::Decimal(y)) => x.compare(*y),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                Value::List(sorted)
+            }
+            _ => return Err(type_error(span)),
+        },
+        "replace" => match (&args[0], &args[1]) {
+            (Value::List(items), Value::Integer(at)) => {
+                if *at < 0 || *at as usize >= items.len() {
+                    Value::Failure(Box::new(Value::Text(format!(
+                        "index {at} is outside this list of {} item(s)",
+                        items.len()
+                    ))))
+                } else {
+                    let mut next = items.clone();
+                    next[*at as usize] = args[2].clone();
+                    Value::Success(Box::new(Value::List(next)))
+                }
+            }
+            _ => return Err(type_error(span)),
+        },
         "keys" => match &args[0] {
             Value::Map(entries) => Value::List(entries.iter().map(|(k, _)| k.clone()).collect()),
             _ => return Err(type_error(span)),
@@ -1364,6 +1426,15 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
             return Ok(Value::Bool(compare(op, left.cmp(right))));
         }
         (Value::Bool(left), Value::Bool(right)) => {
+            return match op {
+                BinaryOp::Equal => Ok(Value::Bool(left == right)),
+                BinaryOp::NotEqual => Ok(Value::Bool(left != right)),
+                _ => Err(type_error(span)),
+            };
+        }
+        (Value::List(_), Value::List(_))
+        | (Value::Map(_), Value::Map(_))
+        | (Value::Record(..), Value::Record(..)) => {
             return match op {
                 BinaryOp::Equal => Ok(Value::Bool(left == right)),
                 BinaryOp::NotEqual => Ok(Value::Bool(left != right)),
@@ -1840,6 +1911,45 @@ mod tests {
                 "[Jason]",
                 "true"
             ]
+        );
+    }
+
+    #[test]
+    fn collections_hardening_runs() {
+        let mut host = RecordingHost::default();
+        run_source_experimental(
+            "define xs = [3, 1, 2]\nshow(sort(xs))\nshow(xs)\nshow(xs == [3, 1, 2])\nshow(xs != [1, 2, 3])\nmatch replace(xs, 0, 99) { success(next) => show(next) failure(problem) => show(problem) }\nmatch replace(xs, 9, 99) { success(next) => show(next) failure(problem) => show(problem) }\ndefine ages = {\"Jason\": 36, \"Jason\": 37}\nshow(length(ages))\nfor each name in keys(ages) { show(name) }\ndefine empty: List<Text> = []\nshow(append(empty, \"first\"))",
+            &mut host,
+            true,
+        )
+        .expect("runs");
+        assert_eq!(
+            host.lines,
+            vec![
+                "[1, 2, 3]",
+                "[3, 1, 2]",
+                "true",
+                "true",
+                "[99, 1, 2]",
+                "index 9 is outside this list of 3 item(s)",
+                "1",
+                "Jason",
+                "[first]"
+            ]
+        );
+    }
+
+    #[test]
+    fn collections_graduation_runs_without_flag() {
+        let mut host = RecordingHost::default();
+        run_source(
+            "define xs = [10, 20, 30]\nmatch first(xs) { success(v) => show(v) failure(p) => show(p) }\nmatch last(xs) { success(v) => show(v) failure(p) => show(p) }\nmatch remove(xs, 1) { success(next) => show(next) failure(p) => show(p) }\ndefine empty: List<Int> = []\nmatch first(empty) { success(v) => show(v) failure(p) => show(p) }\nfunction total(values: List<Int>) -> Int { change sum = 0\nfor each v in values { sum = sum + v }\nsum }\nshow(total(xs))",
+            &mut host,
+        )
+        .expect("runs without flag");
+        assert_eq!(
+            host.lines,
+            vec!["10", "30", "[10, 30]", "this list is empty", "60"]
         );
     }
 
