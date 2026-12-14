@@ -18,6 +18,8 @@ use tango_syntax::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Decimal,
+    Float64,
     Text,
     Bool,
     /// The result of doing something (e.g. `show`) rather than
@@ -29,6 +31,8 @@ impl Type {
     pub fn name(&self) -> &'static str {
         match self {
             Type::Int => "Int",
+            Type::Decimal => "Decimal",
+            Type::Float64 => "Float64",
             Type::Text => "Text",
             Type::Bool => "Bool",
             Type::Unit => "Unit",
@@ -55,10 +59,18 @@ type Functions = HashMap<String, FunctionSig>;
 fn type_from_name(name: TypeName) -> Type {
     match name {
         TypeName::Int => Type::Int,
+        TypeName::Decimal => Type::Decimal,
+        TypeName::Float64 => Type::Float64,
         TypeName::Text => Type::Text,
         TypeName::Bool => Type::Bool,
         TypeName::Unit => Type::Unit,
     }
+}
+
+/// Int promotes to Decimal exactly (ADR 0005); nothing else
+/// mixes silently.
+fn accepts(expected: Type, actual: Type) -> bool {
+    expected == actual || (expected == Type::Decimal && actual == Type::Int)
 }
 
 /// Where checking is happening, for `break`/`return` rules.
@@ -140,13 +152,23 @@ fn check_statement(
         Stmt::Define {
             name,
             name_span,
+            annotation,
             value,
-        } => define_binding(name, *name_span, value, false, scope, functions),
+        } => define_binding(
+            name,
+            *name_span,
+            *annotation,
+            value,
+            false,
+            scope,
+            functions,
+        ),
         Stmt::Change {
             name,
             name_span,
+            annotation,
             value,
-        } => define_binding(name, *name_span, value, true, scope, functions),
+        } => define_binding(name, *name_span, *annotation, value, true, scope, functions),
         Stmt::Assign {
             name,
             name_span,
@@ -173,7 +195,7 @@ fn check_statement(
                 ));
             }
             let value_type = type_of(value, scope, functions)?;
-            if value_type != binding.ty {
+            if !accepts(binding.ty, value_type) {
                 return Err(Diagnostic::new(
                     codes::TYPE_MISMATCH,
                     format!(
@@ -234,7 +256,7 @@ fn check_statement(
                 )),
                 (Some(expr), _) => {
                     let actual = type_of(expr, scope, functions)?;
-                    if actual != expected {
+                    if !accepts(expected, actual) {
                         return Err(Diagnostic::new(
                             codes::RESULT_MISMATCH,
                             format!(
@@ -392,7 +414,7 @@ fn check_function_result(
     match body.last() {
         Some(Stmt::Expression(expr)) => {
             let actual = type_of(expr, scope, functions)?;
-            if actual != expected {
+            if !accepts(expected, actual) {
                 return Err(Diagnostic::new(
                     codes::RESULT_MISMATCH,
                     format!(
@@ -421,6 +443,7 @@ fn check_function_result(
 fn define_binding(
     name: &str,
     name_span: Span,
+    annotation: Option<TypeName>,
     value: &Expr,
     mutable: bool,
     scope: &mut Scopes,
@@ -443,7 +466,25 @@ fn define_binding(
             name_span,
         ));
     }
-    let ty = type_of(value, scope, functions)?;
+    let value_ty = type_of(value, scope, functions)?;
+    let ty = match annotation {
+        Some(annotated) => {
+            let annotated = type_from_name(annotated);
+            if !accepts(annotated, value_ty) {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "`{name}` is marked {}, but this value is {}",
+                        annotated.name(),
+                        value_ty.name()
+                    ),
+                    value.span(),
+                ));
+            }
+            annotated
+        }
+        None => value_ty,
+    };
     if ty == Type::Unit {
         return Err(Diagnostic::new(
             codes::TYPE_MISMATCH,
@@ -543,9 +584,17 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
     while let Some(work) = stack.pop() {
         match work {
             Work::Visit(Expr::Integer { .. }) => types.push(Type::Int),
+            Work::Visit(Expr::Decimal { .. }) => types.push(Type::Decimal),
             Work::Visit(Expr::Text { .. }) => types.push(Type::Text),
             Work::Visit(Expr::Bool { .. }) => types.push(Type::Bool),
             Work::Visit(Expr::Name { name, span }) => {
+                if !scope.iter().any(|s| s.contains_key(name))
+                    && !functions.contains_key(name)
+                    && (name == "pi" || name == "e")
+                {
+                    types.push(Type::Float64);
+                    continue;
+                }
                 if !scope.iter().any(|s| s.contains_key(name)) && functions.contains_key(name) {
                     return Err(Diagnostic::new(
                         codes::CALLING_A_VALUE,
@@ -583,10 +632,10 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
                 let inner = types.pop().expect("operand typed");
                 let (expected, result, message) = match op {
                     UnaryOp::Negate => (
-                        Type::Int,
-                        Type::Int,
+                        inner,
+                        inner,
                         format!(
-                            "cannot put `-` in front of {} — only Int can be negative",
+                            "cannot put `-` in front of {} — only numbers can be negative",
                             inner.name()
                         ),
                     ),
@@ -596,7 +645,11 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
                         format!("`not` needs true or false, but this is {}", inner.name()),
                     ),
                 };
-                if inner != expected {
+                let ok = match op {
+                    UnaryOp::Negate => matches!(inner, Type::Int | Type::Decimal | Type::Float64),
+                    UnaryOp::Not => inner == expected,
+                };
+                if !ok {
                     return Err(Diagnostic::new(codes::TYPE_MISMATCH, message, span));
                 }
                 types.push(result);
@@ -608,6 +661,61 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
 
 fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type, Diagnostic> {
     match (op, left, right) {
+        // Numerics (ADR 0005): Int/Decimal mix gives Decimal,
+        // division always Decimal, Float64 only with Float64.
+        (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply, Type::Decimal, Type::Decimal)
+        | (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply, Type::Decimal, Type::Int)
+        | (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply, Type::Int, Type::Decimal)
+        | (BinaryOp::Divide, Type::Int, Type::Int)
+        | (BinaryOp::Divide, Type::Decimal, Type::Decimal)
+        | (BinaryOp::Divide, Type::Decimal, Type::Int)
+        | (BinaryOp::Divide, Type::Int, Type::Decimal) => Ok(Type::Decimal),
+        (
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide,
+            Type::Float64,
+            Type::Float64,
+        ) => Ok(Type::Float64),
+        (BinaryOp::Remainder, Type::Int, Type::Int) => Ok(Type::Int),
+        (
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessOrEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterOrEqual,
+            Type::Decimal,
+            Type::Decimal,
+        )
+        | (
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessOrEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterOrEqual,
+            Type::Decimal,
+            Type::Int,
+        )
+        | (
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessOrEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterOrEqual,
+            Type::Int,
+            Type::Decimal,
+        )
+        | (
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessOrEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterOrEqual,
+            Type::Float64,
+            Type::Float64,
+        ) => Ok(Type::Bool),
         (BinaryOp::And | BinaryOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
         (BinaryOp::Equal | BinaryOp::NotEqual, Type::Int, Type::Int)
         | (BinaryOp::Equal | BinaryOp::NotEqual, Type::Text, Type::Text)
@@ -636,6 +744,8 @@ fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type
                     BinaryOp::Add => "add",
                     BinaryOp::Subtract => "subtract",
                     BinaryOp::Multiply => "multiply",
+                    BinaryOp::Divide => "divide",
+                    BinaryOp::Remainder => "take the remainder of",
                     BinaryOp::Equal | BinaryOp::NotEqual => "compare",
                     BinaryOp::Less
                     | BinaryOp::LessOrEqual
@@ -689,6 +799,37 @@ fn type_of_call(
         }
         return Ok(Type::Unit);
     }
+    if matches!(name, "Int" | "Decimal" | "Float64")
+        && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        if args.len() != 1 {
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!(
+                    "`{name}(...)` converts one value, like `{name}(score)` — this call has {}",
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let arg_type = type_of(&args[0], scope, functions)?;
+        if !matches!(arg_type, Type::Int | Type::Decimal | Type::Float64) {
+            return Err(Diagnostic::new(
+                codes::TYPE_MISMATCH,
+                format!(
+                    "cannot convert {} to {name} — only numbers convert",
+                    arg_type.name()
+                ),
+                args[0].span(),
+            ));
+        }
+        return Ok(match name {
+            "Int" => Type::Int,
+            "Decimal" => Type::Decimal,
+            _ => Type::Float64,
+        });
+    }
     if scope.iter().any(|inner| inner.contains_key(name)) {
         return Err(Diagnostic::new(
             codes::CALLING_A_VALUE,
@@ -719,7 +860,7 @@ fn type_of_call(
         }
         for (arg, (param, expected)) in args.iter().zip(&sig.params) {
             let actual = type_of(arg, scope, functions)?;
-            if actual != *expected {
+            if !accepts(*expected, actual) {
                 return Err(Diagnostic::new(
                     codes::WRONG_ARGUMENTS,
                     format!(
@@ -960,6 +1101,20 @@ mod tests {
             err("function f(x: Int) -> Int { x = 2\n x }").code,
             codes::CANNOT_CHANGE_DEFINE
         );
+    }
+
+    #[test]
+    fn numerics_typecheck_per_adr_0005() {
+        assert!(check_source("show(0.1 + 0.2)").is_ok());
+        assert!(check_source("show(7 / 2)").is_ok());
+        assert!(check_source("show(7 % 2)").is_ok());
+        assert!(check_source("show(1 + 0.5)").is_ok());
+        assert!(check_source("show(Float64(1) + pi)").is_ok());
+        assert!(check_source("define price: Decimal = 2\nshow(price)").is_ok());
+        assert_eq!(err("show(0.1 + Float64(1))").code, codes::TYPE_MISMATCH);
+        assert_eq!(err("show(1.5 % 1)").code, codes::TYPE_MISMATCH);
+        assert_eq!(err("define x: Int = 1.5").code, codes::TYPE_MISMATCH);
+        assert_eq!(err("show(Int(\"text\"))").code, codes::TYPE_MISMATCH);
     }
 
     #[test]
