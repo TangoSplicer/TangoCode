@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.27.0 — Shell CI proof
+- CI compiles shell/ (wry+tao) on Windows.
+
 ## 0.26.0 — Screen words and shell scaffold
 - ADR 0017 wry+tao. use stdlib screen; page/heading/paragraph/button. shell/ separate crate.
 
