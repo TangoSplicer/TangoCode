@@ -634,6 +634,7 @@ pub enum TypeName {
     Text,
     Bool,
     Unit,
+    Angle,
     Result(Box<TypeName>, Box<TypeName>),
 }
 
@@ -646,6 +647,7 @@ impl TypeName {
             TypeName::Text => "Text".to_string(),
             TypeName::Bool => "Bool".to_string(),
             TypeName::Unit => "Unit".to_string(),
+            TypeName::Angle => "Angle".to_string(),
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
@@ -1052,6 +1054,7 @@ impl Parser {
                 "Float64" => Ok(TypeName::Float64),
                 "Text" => Ok(TypeName::Text),
                 "Bool" => Ok(TypeName::Bool),
+                "Angle" => Ok(TypeName::Angle),
                 "Unit" if allow_unit => Ok(TypeName::Unit),
                 "Unit" => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
