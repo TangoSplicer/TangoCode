@@ -306,7 +306,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     _ => {
                         return Err(Diagnostic::new(
                             codes::UNEXPECTED_CHARACTER,
-                            "unexpected character `!` — use `not` for logic,                              or `!=` for not equal",
+                            "unexpected character `!` — use `not` for logic, or `!=` for not equal",
                             Span::new(start, start + 1),
                         ));
                     }
@@ -320,9 +320,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             _ => {
                 let ch = source[i..].chars().next().unwrap_or('\u{fffd}');
                 let hint = if ch == '&' || ch == '|' {
-                    format!(
-                        "unexpected character `{ch}` — TangoCode uses the words                          `and` and `or`"
-                    )
+                    format!("unexpected character `{ch}` — TangoCode uses the words `and` and `or`")
                 } else if ch == '/' {
                     "unexpected character `/` — division is not available yet; \
                      it arrives with the numeric types decision"
@@ -716,7 +714,7 @@ impl Parser {
                 return Err(Diagnostic::new(
                     codes::EXPECTED_BLOCK,
                     format!(
-                        "expected a block after `{keyword} ...`, like                          `{keyword} score > 10 {{ show(\"You win\") }}`"
+                        "expected a block after `{keyword} ...`, like `{keyword} score > 10 {{ show(\"You win\") }}`"
                     ),
                     token.span,
                 ));
@@ -932,7 +930,7 @@ impl Parser {
             let token = self.peek().expect("peeked token exists").clone();
             return Err(Diagnostic::new(
                 codes::CHAINED_COMPARISON,
-                "comparisons cannot be chained — write them separately                  with `and`, like `x > 1 and x < 3`",
+                "comparisons cannot be chained — write them separately with `and`, like `x > 1 and x < 3`",
                 token.span,
             ));
         }
@@ -1315,7 +1313,7 @@ mod tests {
     #[test]
     fn parses_if_else_and_else_if() {
         let program = parse(
-            "change score = 14\nif score >= 10 {\n  show(\"You win\")\n} else if score >= 5 {\n  show(\"Close\")\n} else {\n  show(\"Keep going\")\n}\n",
+            "change score = 14\nif score >= 10 {\n show(\"You win\")\n} else if score >= 5 {\n show(\"Close\")\n} else {\n show(\"Keep going\")\n}\n",
         )
         .unwrap();
         assert_eq!(program.statements.len(), 2);
@@ -1325,7 +1323,7 @@ mod tests {
     #[test]
     fn parses_while_break_and_continue() {
         let program =
-            parse("change count = 3\nwhile count > 0 {\n  count = count - 1\n  if count == 1 { continue }\n  show(count)\n}\n")
+            parse("change count = 3\nwhile count > 0 {\n count = count - 1\n if count == 1 { continue }\n show(count)\n}\n")
                 .unwrap();
         assert!(matches!(program.statements[1], Stmt::While { .. }));
         assert!(parse("while true { break }").is_ok());
