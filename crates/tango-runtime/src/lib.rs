@@ -1655,52 +1655,104 @@ pub fn load_program(
     source: &str,
     loader: &dyn Fn(&str) -> Option<String>,
 ) -> Result<tango_syntax::Program, Diagnostic> {
+    fn resolve(dir: &str, path: &str) -> String {
+        let joined = if dir.is_empty() || path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("{dir}/{path}")
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for part in joined.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        parts.join("/")
+    }
+    // Returns merged statements plus this file's own public names.
+    // Transitive publics are renamed by the importer, so a module
+    // never silently re-exports what it merely uses.
     fn load(
         source: &str,
+        dir: &str,
+        is_module: bool,
         loader: &dyn Fn(&str) -> Option<String>,
         stack: &mut Vec<String>,
+        loaded: &mut Vec<String>,
         counter: &mut usize,
-    ) -> Result<Vec<Stmt>, Diagnostic> {
+    ) -> Result<(Vec<Stmt>, Vec<String>), Diagnostic> {
         let program = parse(source)?;
         let mut merged = Vec::new();
+        let mut own_public = Vec::new();
+        let mut seen_other = false;
         for statement in program.statements {
             match statement {
                 Stmt::Use { path, span } => {
-                    if stack.contains(&path) {
+                    if seen_other {
+                        return Err(Diagnostic::new(
+                            codes::USE_NOT_AT_TOP,
+                            "put `use` lines at the top of the file, before anything else",
+                            span,
+                        ));
+                    }
+                    let resolved = resolve(dir, &path);
+                    if stack.contains(&resolved) {
                         return Err(Diagnostic::new(
                             codes::MODULE_CYCLE,
                             format!(
-                                "modules use each other in a circle: {} -> {path}",
+                                "modules use each other in a circle: {} -> {resolved}",
                                 stack.join(" -> ")
                             ),
                             span,
                         ));
                     }
-                    let Some(module_source) = loader(&path) else {
+                    if loaded.contains(&resolved) {
+                        continue; // diamond: already merged once
+                    }
+                    if loaded.len() >= 100 || stack.len() >= 32 {
                         return Err(Diagnostic::new(
-                            codes::MODULE_NOT_FOUND,
-                            format!("I cannot find the module `{path}` — check the file name and that it sits beside your program"),
+                            codes::MODULE_LIMIT,
+                            "too many modules — a program may use at most 100 module files",
                             span,
                         ));
+                    }
+                    let Some(module_source) = loader(&resolved) else {
+                        return Err(Diagnostic::new(codes::MODULE_NOT_FOUND,
+                            format!("I cannot find the module `{path}` — check the file name and that it sits beside the file that uses it"), span));
                     };
-                    stack.push(path.clone());
-                    let mut module_statements = load(&module_source, loader, stack, counter)?;
+                    loaded.push(resolved.clone());
+                    let module_dir = resolved
+                        .rsplit_once('/')
+                        .map(|(d, _)| d.to_string())
+                        .unwrap_or_default();
+                    stack.push(resolved);
+                    let (mut module_statements, module_public) = load(
+                        &module_source,
+                        &module_dir,
+                        true,
+                        loader,
+                        stack,
+                        loaded,
+                        counter,
+                    )?;
                     stack.pop();
                     *counter += 1;
                     let prefix = format!("module{}$", counter);
+                    // Rename everything except the used module's own
+                    // publics: its privates and anything it merely
+                    // used from elsewhere stay hidden.
                     let private: Vec<String> = module_statements
                         .iter()
                         .filter_map(|stmt| match stmt {
-                            Stmt::Function {
-                                public: false,
-                                name,
-                                ..
-                            } => Some(name.clone()),
-                            Stmt::RecordDecl {
-                                public: false,
-                                name,
-                                ..
-                            } => Some(name.clone()),
+                            Stmt::Function { name, .. } | Stmt::RecordDecl { name, .. }
+                                if !module_public.contains(name) =>
+                            {
+                                Some(name.clone())
+                            }
                             _ => None,
                         })
                         .collect();
@@ -1709,16 +1761,60 @@ pub fn load_program(
                     }
                     merged.extend(module_statements);
                 }
-                other => merged.push(other),
+                other => {
+                    seen_other = true;
+                    if is_module
+                        && !matches!(other, Stmt::Function { .. } | Stmt::RecordDecl { .. })
+                    {
+                        return Err(Diagnostic::new(codes::MODULE_TOP_LEVEL,
+                            "a module file may only contain `use`, `function` and `record` — move this into your main program",
+                            other.span()));
+                    }
+                    match &other {
+                        Stmt::Function {
+                            public: true, name, ..
+                        }
+                        | Stmt::RecordDecl {
+                            public: true, name, ..
+                        } => own_public.push(name.clone()),
+                        _ => {}
+                    }
+                    merged.push(other);
+                }
             }
         }
-        Ok(merged)
+        Ok((merged, own_public))
     }
     let mut stack = Vec::new();
+    let mut loaded = Vec::new();
     let mut counter = 0;
-    Ok(tango_syntax::Program {
-        statements: load(source, loader, &mut stack, &mut counter)?,
-    })
+    let (statements, _) = load(
+        source,
+        "",
+        false,
+        loader,
+        &mut stack,
+        &mut loaded,
+        &mut counter,
+    )?;
+    // Public name clashes get a plain diagnostic, not a confusing
+    // duplicate-definition from merged code the user never wrote.
+    let mut seen: Vec<String> = Vec::new();
+    for stmt in &statements {
+        let (name, span) = match stmt {
+            Stmt::Function { name, span, .. } | Stmt::RecordDecl { name, span, .. } => (name, span),
+            _ => continue,
+        };
+        if name.contains('$') {
+            continue;
+        }
+        if seen.contains(name) {
+            return Err(Diagnostic::new(codes::MODULE_NAME_CLASH,
+                format!("`{name}` is defined more than once across your program and its modules — rename one of them"), *span));
+        }
+        seen.push(name.clone());
+    }
+    Ok(tango_syntax::Program { statements })
 }
 
 fn rename_name(name: &mut String, private: &[String], prefix: &str) {
@@ -1821,9 +1917,8 @@ fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
             body,
             ..
         } => {
-            if !*public {
-                rename_name(name, private, prefix);
-            }
+            let _ = public;
+            rename_name(name, private, prefix);
             for param in params {
                 rename_type(&mut param.ty, private, prefix);
             }
@@ -1838,9 +1933,8 @@ fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
             fields,
             ..
         } => {
-            if !*public {
-                rename_name(name, private, prefix);
-            }
+            let _ = public;
+            rename_name(name, private, prefix);
             for field in fields {
                 rename_type(&mut field.ty, private, prefix);
             }
@@ -2374,5 +2468,71 @@ mod tests {
             &mut host, false, true, &|_| None);
         assert!(result.is_ok());
         assert_eq!(host.lines, vec!["Hi Jason, 3", "a-b"]);
+    }
+
+    #[test]
+    fn modules_super_hardening() {
+        let loader = |path: &str| match path {
+            "a.tc" => Some(
+                "use \"sub/b.tc\"\npublic function via_a(x: Int) -> Int { from_b(x) + 1 }"
+                    .to_string(),
+            ),
+            "sub/b.tc" => {
+                Some("use \"c.tc\"\npublic function from_b(x: Int) -> Int { deep(x) }".to_string())
+            }
+            "sub/c.tc" => Some("public function deep(x: Int) -> Int { x * 2 }".to_string()),
+            "clash.tc" => Some("public function via_a(x: Int) -> Int { x }".to_string()),
+            "toplevel.tc" => Some("show(1)\npublic function f(x: Int) -> Int { x }".to_string()),
+            _ => None,
+        };
+        // Nested relative paths resolve beside the importing file;
+        // transitive publics are not re-exported.
+        let mut host = RecordingHost::default();
+        assert!(
+            run_source_with_loader("use \"a.tc\"\nshow(via_a(20))", &mut host, true, &loader)
+                .is_ok()
+        );
+        assert_eq!(host.lines, vec!["41"]);
+        let mut host = RecordingHost::default();
+        assert!(
+            run_source_with_loader("use \"a.tc\"\nshow(from_b(1))", &mut host, true, &loader)
+                .is_err()
+        );
+        let mut host = RecordingHost::default();
+        assert!(
+            run_source_with_loader("use \"a.tc\"\nshow(deep(1))", &mut host, true, &loader)
+                .is_err()
+        );
+        // Diamond / duplicate use merges once.
+        let mut host = RecordingHost::default();
+        assert!(run_source_with_loader(
+            "use \"a.tc\"\nuse \"a.tc\"\nshow(via_a(1))",
+            &mut host,
+            true,
+            &loader
+        )
+        .is_ok());
+        // Clash, top-level, use-not-at-top diagnostics.
+        let mut host = RecordingHost::default();
+        assert_eq!(
+            run_source_with_loader("use \"a.tc\"\nuse \"clash.tc\"", &mut host, true, &loader)
+                .unwrap_err()
+                .code,
+            codes::MODULE_NAME_CLASH
+        );
+        let mut host = RecordingHost::default();
+        assert_eq!(
+            run_source_with_loader("use \"toplevel.tc\"", &mut host, true, &loader)
+                .unwrap_err()
+                .code,
+            codes::MODULE_TOP_LEVEL
+        );
+        let mut host = RecordingHost::default();
+        assert_eq!(
+            run_source_with_loader("show(1)\nuse \"a.tc\"", &mut host, true, &loader)
+                .unwrap_err()
+                .code,
+            codes::USE_NOT_AT_TOP
+        );
     }
 }
