@@ -701,7 +701,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Flow::Normal)
             }
-            Stmt::RecordDecl { .. } => Ok(Flow::Normal),
+            Stmt::RecordDecl { .. } | Stmt::Use { .. } => Ok(Flow::Normal),
             Stmt::Return { value, .. } => {
                 let value = match value {
                     Some(expr) => match self.evaluate(expr, scopes, host) {
@@ -1572,6 +1572,246 @@ fn type_error(span: Span) -> Diagnostic {
     )
 }
 
+/// Load `use "file.tc"` modules (ADR 0010, experimental).
+/// `loader` returns a module's source by path. Private module
+/// functions/records are renamed internally so importing code
+/// cannot call them; `public` ones keep their names.
+pub fn load_program(
+    source: &str,
+    loader: &dyn Fn(&str) -> Option<String>,
+) -> Result<tango_syntax::Program, Diagnostic> {
+    fn load(
+        source: &str,
+        loader: &dyn Fn(&str) -> Option<String>,
+        stack: &mut Vec<String>,
+        counter: &mut usize,
+    ) -> Result<Vec<Stmt>, Diagnostic> {
+        let program = parse(source)?;
+        let mut merged = Vec::new();
+        for statement in program.statements {
+            match statement {
+                Stmt::Use { path, span } => {
+                    if stack.contains(&path) {
+                        return Err(Diagnostic::new(
+                            codes::MODULE_CYCLE,
+                            format!(
+                                "modules use each other in a circle: {} -> {path}",
+                                stack.join(" -> ")
+                            ),
+                            span,
+                        ));
+                    }
+                    let Some(module_source) = loader(&path) else {
+                        return Err(Diagnostic::new(
+                            codes::MODULE_NOT_FOUND,
+                            format!("I cannot find the module `{path}` — check the file name and that it sits beside your program"),
+                            span,
+                        ));
+                    };
+                    stack.push(path.clone());
+                    let mut module_statements = load(&module_source, loader, stack, counter)?;
+                    stack.pop();
+                    *counter += 1;
+                    let prefix = format!("module{}$", counter);
+                    let private: Vec<String> = module_statements
+                        .iter()
+                        .filter_map(|stmt| match stmt {
+                            Stmt::Function {
+                                public: false,
+                                name,
+                                ..
+                            } => Some(name.clone()),
+                            Stmt::RecordDecl {
+                                public: false,
+                                name,
+                                ..
+                            } => Some(name.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    for stmt in &mut module_statements {
+                        rename_private(stmt, &private, &prefix);
+                    }
+                    merged.extend(module_statements);
+                }
+                other => merged.push(other),
+            }
+        }
+        Ok(merged)
+    }
+    let mut stack = Vec::new();
+    let mut counter = 0;
+    Ok(tango_syntax::Program {
+        statements: load(source, loader, &mut stack, &mut counter)?,
+    })
+}
+
+fn rename_name(name: &mut String, private: &[String], prefix: &str) {
+    if private.contains(name) {
+        *name = format!("{prefix}{name}");
+    }
+}
+
+fn rename_type(ty: &mut tango_syntax::TypeName, private: &[String], prefix: &str) {
+    match ty {
+        tango_syntax::TypeName::Named(name) => rename_name(name, private, prefix),
+        tango_syntax::TypeName::List(inner) => rename_type(inner, private, prefix),
+        tango_syntax::TypeName::Map(key, value) => {
+            rename_type(key, private, prefix);
+            rename_type(value, private, prefix);
+        }
+        tango_syntax::TypeName::Result(ok, err) => {
+            rename_type(ok, private, prefix);
+            rename_type(err, private, prefix);
+        }
+        _ => {}
+    }
+}
+
+fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
+    match expr {
+        Expr::Call { name, args, .. } => {
+            rename_name(name, private, prefix);
+            for arg in args {
+                rename_expr(arg, private, prefix);
+            }
+        }
+        Expr::RecordValue { name, fields, .. } => {
+            rename_name(name, private, prefix);
+            for (_, value) in fields {
+                rename_expr(value, private, prefix);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            rename_expr(left, private, prefix);
+            rename_expr(right, private, prefix);
+        }
+        Expr::Unary { inner, .. } => rename_expr(inner, private, prefix),
+        Expr::Try { value, .. } => rename_expr(value, private, prefix),
+        Expr::List { items, .. } => {
+            for item in items {
+                rename_expr(item, private, prefix);
+            }
+        }
+        Expr::Map { entries, .. } => {
+            for (key, value) in entries {
+                rename_expr(key, private, prefix);
+                rename_expr(value, private, prefix);
+            }
+        }
+        Expr::Index { target, index, .. } => {
+            rename_expr(target, private, prefix);
+            rename_expr(index, private, prefix);
+        }
+        Expr::Property { target, .. } => rename_expr(target, private, prefix),
+        Expr::Success { value, .. } | Expr::Failure { value, .. } => {
+            rename_expr(value, private, prefix)
+        }
+        Expr::Match {
+            value, branches, ..
+        } => {
+            rename_expr(value, private, prefix);
+            for branch in branches {
+                if let Pattern::Record { name, .. } = &mut branch.pattern {
+                    rename_name(name, private, prefix);
+                }
+                match &mut branch.body {
+                    MatchBody::Expression(body) => rename_expr(body, private, prefix),
+                    MatchBody::Block(statements) => {
+                        for stmt in statements {
+                            rename_private(stmt, private, prefix);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
+    match stmt {
+        Stmt::Function {
+            public,
+            name,
+            params,
+            return_type,
+            body,
+            ..
+        } => {
+            if !*public {
+                rename_name(name, private, prefix);
+            }
+            for param in params {
+                rename_type(&mut param.ty, private, prefix);
+            }
+            rename_type(return_type, private, prefix);
+            for inner in body {
+                rename_private(inner, private, prefix);
+            }
+        }
+        Stmt::RecordDecl {
+            public,
+            name,
+            fields,
+            ..
+        } => {
+            if !*public {
+                rename_name(name, private, prefix);
+            }
+            for field in fields {
+                rename_type(&mut field.ty, private, prefix);
+            }
+        }
+        Stmt::Define {
+            annotation, value, ..
+        }
+        | Stmt::Change {
+            annotation, value, ..
+        } => {
+            if let Some(ty) = annotation {
+                rename_type(ty, private, prefix);
+            }
+            rename_expr(value, private, prefix);
+        }
+        Stmt::Assign { value, .. } => rename_expr(value, private, prefix),
+        Stmt::Expression(expr) => rename_expr(expr, private, prefix),
+        Stmt::If {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            rename_expr(condition, private, prefix);
+            for inner in then_block {
+                rename_private(inner, private, prefix);
+            }
+            if let Some(block) = else_block {
+                for inner in block {
+                    rename_private(inner, private, prefix);
+                }
+            }
+        }
+        Stmt::While {
+            condition, body, ..
+        } => {
+            rename_expr(condition, private, prefix);
+            for inner in body {
+                rename_private(inner, private, prefix);
+            }
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            rename_expr(iterable, private, prefix);
+            for inner in body {
+                rename_private(inner, private, prefix);
+            }
+        }
+        Stmt::Return {
+            value: Some(value), ..
+        } => rename_expr(value, private, prefix),
+        _ => {}
+    }
+}
+
 /// Parse and check a program without running it (`tango check`).
 pub fn check_source(source: &str) -> Result<(), Diagnostic> {
     check_source_experimental(source, false)
@@ -1579,10 +1819,22 @@ pub fn check_source(source: &str) -> Result<(), Diagnostic> {
 
 pub fn check_source_experimental(
     source: &str,
-    experimental_collections: bool,
+    experimental_modules: bool,
 ) -> Result<(), Diagnostic> {
-    let program = parse(source)?;
-    tango_semantics::check_with_experimental(&program, experimental_collections)
+    check_source_with_loader(source, experimental_modules, &|_| None)
+}
+
+pub fn check_source_with_loader(
+    source: &str,
+    experimental_modules: bool,
+    loader: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Diagnostic> {
+    let program = if experimental_modules {
+        load_program(source, loader)?
+    } else {
+        parse(source)?
+    };
+    tango_semantics::check_with_experimental(&program, experimental_modules)
 }
 
 /// Parse, check and run a program (`tango run`). Output happens
@@ -1594,7 +1846,16 @@ pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diag
 pub fn run_source_experimental(
     source: &str,
     host: &mut (dyn Host + Send),
-    experimental_collections: bool,
+    experimental_modules: bool,
+) -> Result<(), Diagnostic> {
+    run_source_with_loader(source, host, experimental_modules, &|_| None)
+}
+
+pub fn run_source_with_loader(
+    source: &str,
+    host: &mut (dyn Host + Send),
+    experimental_modules: bool,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
@@ -1605,8 +1866,12 @@ pub fn run_source_experimental(
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let program = parse(source)?;
-                tango_semantics::check_with_experimental(&program, experimental_collections)?;
+                let program = if experimental_modules {
+                    load_program(source, loader)?
+                } else {
+                    parse(source)?
+                };
+                tango_semantics::check_with_experimental(&program, experimental_modules)?;
                 execute(&program, host)
             })
             .expect("spawn interpreter thread")
@@ -1951,6 +2216,44 @@ mod tests {
             host.lines,
             vec!["10", "30", "[10, 30]", "this list is empty", "60"]
         );
+    }
+
+    #[test]
+    fn modules_public_and_private() {
+        let loader = |path: &str| {
+            match path {
+            "helpers.tc" => Some(
+                "function secret(score: Int) -> Int { score + 1 }\npublic function double(score: Int) -> Int { secret(score) * 2 }"
+                    .to_string(),
+            ),
+            _ => None,
+        }
+        };
+        let mut host = RecordingHost::default();
+        run_source_with_loader(
+            "use \"helpers.tc\"\nshow(double(20))",
+            &mut host,
+            true,
+            &loader,
+        )
+        .expect("runs");
+        assert_eq!(host.lines, vec!["42"]);
+        let mut host = RecordingHost::default();
+        let denied = run_source_with_loader(
+            "use \"helpers.tc\"\nshow(secret(1))",
+            &mut host,
+            true,
+            &loader,
+        );
+        assert!(denied.is_err(), "private must not be callable");
+        let mut host = RecordingHost::default();
+        let cycle_loader = |path: &str| match path {
+            "a.tc" => Some("use \"b.tc\"".to_string()),
+            "b.tc" => Some("use \"a.tc\"".to_string()),
+            _ => None,
+        };
+        let cycle = run_source_with_loader("use \"a.tc\"", &mut host, true, &cycle_loader);
+        assert_eq!(cycle.expect_err("cycle").code, codes::MODULE_CYCLE);
     }
 
     #[test]
