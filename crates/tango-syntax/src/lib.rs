@@ -1054,6 +1054,28 @@ impl Parser {
         match self.peek_kind().cloned() {
             Some(TokenKind::Use) => {
                 let keyword = self.advance().expect("peeked");
+                if matches!(self.peek_kind(), Some(TokenKind::Name(name)) if name == "stdlib") {
+                    self.advance();
+                    return match self.advance() {
+                        Some(Token {
+                            kind: TokenKind::Name(module),
+                            ..
+                        }) => Ok(Stmt::Use {
+                            path: format!("stdlib:{module}"),
+                            span: keyword.span,
+                        }),
+                        Some(token) => Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the standard library module like `use stdlib text`",
+                            token.span,
+                        )),
+                        None => Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the standard library module like `use stdlib text`",
+                            self.end_span(),
+                        )),
+                    };
+                }
                 match self.advance() {
                     Some(Token {
                         kind: TokenKind::Text(path),
@@ -2461,7 +2483,26 @@ impl Parser {
                 kind: TokenKind::Name(name),
                 span,
             }) => {
-                if matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
+                let namespaced = matches!(self.peek_kind(), Some(TokenKind::Dot))
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::Name(_))
+                    )
+                    && matches!(
+                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        Some(TokenKind::OpenParen)
+                    );
+                if namespaced {
+                    self.advance(); // dot
+                    let Some(Token {
+                        kind: TokenKind::Name(member),
+                        ..
+                    }) = self.advance()
+                    else {
+                        unreachable!()
+                    };
+                    self.parse_call(format!("{name}.{member}"), span, depth)
+                } else if matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
                     self.parse_call(name, span, depth)
                 } else {
                     Ok(Expr::Name { name, span })
