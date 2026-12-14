@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn block_scope_and_shadowing() {
         assert!(
-            check_source("define x = 1\nif true {\n  define x = 2\n  show(x)\n}\nshow(x)").is_ok()
+            check_source("define x = 1\nif true {\n define x = 2\n show(x)\n}\nshow(x)").is_ok()
         );
         assert_eq!(
             err("if true { define y = 2 }\nshow(y)").code,
