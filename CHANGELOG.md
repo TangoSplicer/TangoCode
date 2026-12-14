@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.19.0 — Friendly CLI (ADR 0014)
+- Guided menu, new, run finds main.tc, try scratchpad, watch, fix, explain, help <word>, typo suggestions.
+
 ## 0.18.0 — Async graduated
 - prepare/start/stop/await/wait stable; --experimental async accepted, not required.
 
