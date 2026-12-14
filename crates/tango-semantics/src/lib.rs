@@ -31,6 +31,8 @@ pub enum Type {
     Map(Box<Type>, Box<Type>),
     Record(String, Vec<(String, Type)>),
     Result(Box<Type>, Box<Type>),
+    Task(Box<Type>),
+    Duration,
 }
 
 impl PartialEq for Type {
@@ -40,6 +42,7 @@ impl PartialEq for Type {
             (Type::List(a), Type::List(b)) => a == b,
             (Type::Map(a1, a2), Type::Map(b1, b2)) => a1 == b1 && a2 == b2,
             (Type::Result(a1, a2), Type::Result(b1, b2)) => a1 == b1 && a2 == b2,
+            (Type::Task(a), Type::Task(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -48,6 +51,7 @@ impl PartialEq for Type {
 thread_local! {
     static EXPERIMENTAL_COLLECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EXPERIMENTAL_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static EXPERIMENTAL_ASYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RECORDS: std::cell::RefCell<std::collections::HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -59,6 +63,17 @@ fn experimental() -> bool {
 fn require_text(_span: Span) -> Result<(), Diagnostic> {
     let _ = EXPERIMENTAL_TEXT.with(|flag| flag.get());
     Ok(()) // graduated 0.15.0
+}
+fn require_async(span: Span) -> Result<(), Diagnostic> {
+    if EXPERIMENTAL_ASYNC.with(|flag| flag.get()) {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(
+            codes::ASYNC_EXPERIMENTAL,
+            "tasks are experimental — run with `--experimental async` to try them",
+            span,
+        ))
+    }
 }
 fn require_experimental(_span: Span) -> Result<(), Diagnostic> {
     // Collections graduated to stable in 0.11.0 (ADR 0009):
@@ -82,6 +97,8 @@ impl Type {
             Type::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             Type::Record(name, _) => name.clone(),
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
+            Type::Task(inner) => format!("Task<{}>", inner.name()),
+            Type::Duration => "Duration".to_string(),
         }
     }
 }
@@ -125,6 +142,7 @@ fn validate_type_name(name: &TypeName, span: Span) -> Result<(), Diagnostic> {
             validate_type_name(a, span)?;
             validate_type_name(b, span)
         }
+        TypeName::Task(inner) => validate_type_name(inner, span),
         _ => Ok(()),
     }
 }
@@ -151,6 +169,8 @@ fn type_from_name(name: &TypeName) -> Type {
         TypeName::Result(ok, err) => {
             Type::Result(Box::new(type_from_name(ok)), Box::new(type_from_name(err)))
         }
+        TypeName::Task(inner) => Type::Task(Box::new(type_from_name(inner))),
+        TypeName::Duration => Type::Duration,
     }
 }
 
@@ -184,15 +204,17 @@ pub fn check_with_experimental(
     program: &Program,
     experimental_collections: bool,
 ) -> Result<(), Diagnostic> {
-    check_with_packs(program, experimental_collections, false)
+    check_with_packs(program, experimental_collections, false, false)
 }
 pub fn check_with_packs(
     program: &Program,
     experimental_collections: bool,
     experimental_text: bool,
+    experimental_async: bool,
 ) -> Result<(), Diagnostic> {
     EXPERIMENTAL_COLLECTIONS.with(|flag| flag.set(experimental_collections));
     EXPERIMENTAL_TEXT.with(|flag| flag.set(experimental_text));
+    EXPERIMENTAL_ASYNC.with(|flag| flag.set(experimental_async));
     RECORDS.with(|records| records.borrow_mut().clear());
     let mut scopes: Scopes = vec![HashMap::new()];
     let mut functions: Functions = HashMap::new();
@@ -1095,6 +1117,44 @@ fn type_of(
                     }
                 }
             }
+            Work::Visit(Expr::Prepare { value, span }) => {
+                require_async(*span)?;
+                if !matches!(**value, Expr::Call { .. }) {
+                    return Err(Diagnostic::new(
+                        codes::TASK_MISUSE,
+                        "`prepare` takes a function call, like `prepare boil_kettle()`",
+                        *span,
+                    ));
+                }
+                let inner = type_of(value, scope, functions, enclosing_return)?;
+                types.push(Type::Task(Box::new(inner)));
+            }
+            Work::Visit(Expr::Start { value, span }) | Work::Visit(Expr::Stop { value, span }) => {
+                require_async(*span)?;
+                let inner = type_of(value, scope, functions, enclosing_return)?;
+                if !matches!(inner, Type::Task(_)) {
+                    return Err(Diagnostic::new(
+                        codes::TASK_MISUSE,
+                        format!("this is {}, not a task — prepare one first", inner.name()),
+                        *span,
+                    ));
+                }
+                types.push(Type::Unit);
+            }
+            Work::Visit(Expr::Await { value, span }) => {
+                require_async(*span)?;
+                let inner = type_of(value, scope, functions, enclosing_return)?;
+                match inner {
+                    Type::Task(result) => types.push(Type::Result(result, Box::new(Type::Text))),
+                    other => {
+                        return Err(Diagnostic::new(
+                            codes::TASK_MISUSE,
+                            format!("`await` waits for a task, but this is {}", other.name()),
+                            *span,
+                        ))
+                    }
+                }
+            }
             Work::Visit(Expr::Interpolated { parts, span }) => {
                 require_text(*span)?;
                 for part in parts {
@@ -1516,6 +1576,13 @@ fn type_of_call(
                 args[0].span(),
             ));
         }
+        if matches!(arg_type, Type::Task(_)) {
+            return Err(Diagnostic::new(
+                codes::TASK_MISUSE,
+                "a task cannot be shown — `await` it and show the result",
+                args[0].span(),
+            ));
+        }
         if arg_type == Type::Unit {
             return Err(Diagnostic::new(
                 codes::TYPE_MISMATCH,
@@ -1821,6 +1888,8 @@ fn type_of_call(
         "degrees" | "radians" => Some((vec![Type::Float64], Type::Angle)),
         "in_degrees" | "in_radians" => Some((vec![Type::Angle], Type::Float64)),
         "percent" => Some((vec![Type::Decimal], Type::Decimal)),
+        "wait" => Some((vec![Type::Duration], Type::Unit)),
+        "seconds" | "milliseconds" => Some((vec![Type::Decimal], Type::Duration)),
         "length" | "append" | "contains" => None, // handled below
         "ask" => Some((
             vec![Type::Text],
@@ -2266,7 +2335,7 @@ mod tests {
         let program =
             parse("define name = \"Jason\"\nshow(\"Hi {name}\")\nshow(split(\"a,b\", \",\"))")
                 .unwrap();
-        assert!(check_with_packs(&program, false, true).is_ok());
-        assert!(check_with_packs(&program, false, false).is_ok()); // graduated
+        assert!(check_with_packs(&program, false, true, false).is_ok());
+        assert!(check_with_packs(&program, false, false, false).is_ok()); // graduated
     }
 }
