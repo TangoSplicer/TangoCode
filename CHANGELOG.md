@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.25.0 — Plain-words CLI and build
+- tango version / tango help / trying <pack> plain words (old -- forms still accepted). tango build for linux|windows|android.
+
 ## 0.24.0 — Notes proof app
 - apps/notes in TangoCode: allow files, stdlib namespaces, ask loop, persistence. Fix: allow before use lines.
 
