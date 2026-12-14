@@ -12,10 +12,11 @@
 
 use std::collections::HashMap;
 use tango_syntax::{
-    codes, BinaryOp, Diagnostic, Expr, Param, Program, Span, Stmt, TypeName, UnaryOp,
+    codes, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt, TypeName,
+    UnaryOp,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int,
     Decimal,
@@ -25,22 +26,24 @@ pub enum Type {
     /// The result of doing something (e.g. `show`) rather than
     /// producing a value. It cannot be stored or calculated with.
     Unit,
+    Result(Box<Type>, Box<Type>),
 }
 
 impl Type {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Type::Int => "Int",
-            Type::Decimal => "Decimal",
-            Type::Float64 => "Float64",
-            Type::Text => "Text",
-            Type::Bool => "Bool",
-            Type::Unit => "Unit",
+            Type::Int => "Int".to_string(),
+            Type::Decimal => "Decimal".to_string(),
+            Type::Float64 => "Float64".to_string(),
+            Type::Text => "Text".to_string(),
+            Type::Bool => "Bool".to_string(),
+            Type::Unit => "Unit".to_string(),
+            Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Binding {
     mutable: bool,
     ty: Type,
@@ -56,7 +59,7 @@ struct FunctionSig {
 
 type Functions = HashMap<String, FunctionSig>;
 
-fn type_from_name(name: TypeName) -> Type {
+fn type_from_name(name: &TypeName) -> Type {
     match name {
         TypeName::Int => Type::Int,
         TypeName::Decimal => Type::Decimal,
@@ -64,17 +67,20 @@ fn type_from_name(name: TypeName) -> Type {
         TypeName::Text => Type::Text,
         TypeName::Bool => Type::Bool,
         TypeName::Unit => Type::Unit,
+        TypeName::Result(ok, err) => {
+            Type::Result(Box::new(type_from_name(ok)), Box::new(type_from_name(err)))
+        }
     }
 }
 
 /// Int promotes to Decimal exactly (ADR 0005); nothing else
 /// mixes silently.
-fn accepts(expected: Type, actual: Type) -> bool {
-    expected == actual || (expected == Type::Decimal && actual == Type::Int)
+fn accepts(expected: &Type, actual: &Type) -> bool {
+    expected == actual || (*expected == Type::Decimal && *actual == Type::Int)
 }
 
 /// Where checking is happening, for `break`/`return` rules.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Context {
     loop_depth: usize,
     /// Declared result type of the enclosing function, if any.
@@ -98,7 +104,7 @@ pub fn check(program: &Program) -> Result<(), Diagnostic> {
         top_level: true,
     };
     for statement in &program.statements {
-        check_statement(statement, &mut scopes, &mut functions, context)?;
+        check_statement(statement, &mut scopes, &mut functions, context.clone())?;
     }
     Ok(())
 }
@@ -116,7 +122,7 @@ fn check_block(
     };
     let mut result = Ok(());
     for statement in statements {
-        result = check_statement(statement, scopes, functions, inner);
+        result = check_statement(statement, scopes, functions, inner.clone());
         if result.is_err() {
             break;
         }
@@ -131,7 +137,7 @@ fn check_condition(
     functions: &Functions,
     keyword: &str,
 ) -> Result<(), Diagnostic> {
-    let ty = type_of(condition, scopes, functions)?;
+    let ty = type_of(condition, scopes, functions, None)?;
     if ty != Type::Bool {
         return Err(Diagnostic::new(
             codes::CONDITION_NOT_BOOL,
@@ -157,18 +163,28 @@ fn check_statement(
         } => define_binding(
             name,
             *name_span,
-            *annotation,
+            annotation.clone(),
             value,
             false,
             scope,
             functions,
+            context.return_type.as_ref(),
         ),
         Stmt::Change {
             name,
             name_span,
             annotation,
             value,
-        } => define_binding(name, *name_span, *annotation, value, true, scope, functions),
+        } => define_binding(
+            name,
+            *name_span,
+            annotation.clone(),
+            value,
+            true,
+            scope,
+            functions,
+            context.return_type.as_ref(),
+        ),
         Stmt::Assign {
             name,
             name_span,
@@ -194,8 +210,14 @@ fn check_statement(
                     *name_span,
                 ));
             }
-            let value_type = type_of(value, scope, functions)?;
-            if !accepts(binding.ty, value_type) {
+            let value_type = type_of_expected(
+                value,
+                Some(&binding.ty),
+                scope,
+                functions,
+                context.return_type.as_ref(),
+            )?;
+            if !accepts(&binding.ty, &value_type) {
                 return Err(Diagnostic::new(
                     codes::TYPE_MISMATCH,
                     format!(
@@ -210,7 +232,14 @@ fn check_statement(
             Ok(())
         }
         Stmt::Expression(expr) => {
-            type_of(expr, scope, functions)?;
+            let ty = type_of(expr, scope, functions, context.return_type.as_ref())?;
+            if matches!(ty, Type::Result(..)) {
+                return Err(Diagnostic::new(
+                    codes::RESULT_DROPPED,
+                    "this Result is being ignored — handle both cases with `match`, or pass the failure on with `try` inside a Result function",
+                    expr.span(),
+                ));
+            }
             Ok(())
         }
         Stmt::Function {
@@ -224,7 +253,7 @@ fn check_statement(
             name,
             *name_span,
             params,
-            *return_type,
+            return_type.clone(),
             body,
             *span,
             scope,
@@ -239,7 +268,7 @@ fn check_statement(
                     *span,
                 ));
             };
-            match (value, expected) {
+            match (value, &expected) {
                 (None, Type::Unit) => Ok(()),
                 (None, _) => Err(Diagnostic::new(
                     codes::RESULT_MISMATCH,
@@ -255,8 +284,9 @@ fn check_statement(
                     *span,
                 )),
                 (Some(expr), _) => {
-                    let actual = type_of(expr, scope, functions)?;
-                    if !accepts(expected, actual) {
+                    let actual =
+                        type_of_expected(expr, Some(&expected), scope, functions, Some(&expected))?;
+                    if !accepts(&expected, &actual) {
                         return Err(Diagnostic::new(
                             codes::RESULT_MISMATCH,
                             format!(
@@ -277,9 +307,9 @@ fn check_statement(
             else_block,
         } => {
             check_condition(condition, scope, functions, "if")?;
-            check_block(then_block, scope, functions, context)?;
+            check_block(then_block, scope, functions, context.clone())?;
             if let Some(else_block) = else_block {
-                check_block(else_block, scope, functions, context)?;
+                check_block(else_block, scope, functions, context.clone())?;
             }
             Ok(())
         }
@@ -359,18 +389,18 @@ fn check_function(
                 param.name_span,
             ));
         }
-        let ty = type_from_name(param.ty);
+        let ty = type_from_name(&param.ty);
         param_scope.insert(
             param.name.clone(),
             Binding {
                 mutable: false,
-                ty,
+                ty: ty.clone(),
                 parameter: true,
             },
         );
         sig_params.push((param.name.clone(), ty));
     }
-    let result_type = type_from_name(return_type);
+    let result_type = type_from_name(&return_type);
     // Register before checking the body so the function can
     // call itself. Earlier functions are callable; later ones
     // are not yet known, like names.
@@ -378,24 +408,33 @@ fn check_function(
         name.to_string(),
         FunctionSig {
             params: sig_params,
-            return_type: result_type,
+            return_type: result_type.clone(),
         },
     );
     scope.push(param_scope);
     let body_context = Context {
         loop_depth: 0,
-        return_type: Some(result_type),
+        return_type: Some(result_type.clone()),
         top_level: false,
     };
     let mut result = Ok(());
-    for statement in body {
-        result = check_statement(statement, scope, functions, body_context);
+    for (index, statement) in body.iter().enumerate() {
+        // The final expression is the result; it is checked
+        // with the expected type below, so a bare success(...)
+        // or a Result call there is not "dropped".
+        if index + 1 == body.len()
+            && matches!(statement, Stmt::Expression(_))
+            && result_type != Type::Unit
+        {
+            continue;
+        }
+        result = check_statement(statement, scope, functions, body_context.clone());
         if result.is_err() {
             break;
         }
     }
     if result.is_ok() {
-        result = check_function_result(name, body, result_type, scope, functions, span);
+        result = check_function_result(name, body, &result_type, scope, functions, span);
     }
     scope.pop();
     result
@@ -404,7 +443,7 @@ fn check_function(
 fn check_function_result(
     name: &str,
     body: &[Stmt],
-    expected: Type,
+    expected: &Type,
     scope: &Scopes,
     functions: &Functions,
     span: Span,
@@ -413,8 +452,8 @@ fn check_function_result(
     // supply it. Unit functions need neither.
     match body.last() {
         Some(Stmt::Expression(expr)) => {
-            let actual = type_of(expr, scope, functions)?;
-            if !accepts(expected, actual) {
+            let actual = type_of_expected(expr, Some(expected), scope, functions, Some(expected))?;
+            if !accepts(expected, &actual) {
                 return Err(Diagnostic::new(
                     codes::RESULT_MISMATCH,
                     format!(
@@ -428,7 +467,7 @@ fn check_function_result(
             Ok(())
         }
         Some(Stmt::Return { .. }) => Ok(()),
-        _ if expected == Type::Unit => Ok(()),
+        _ if *expected == Type::Unit => Ok(()),
         _ => Err(Diagnostic::new(
             codes::RESULT_MISMATCH,
             format!(
@@ -440,6 +479,7 @@ fn check_function_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn define_binding(
     name: &str,
     name_span: Span,
@@ -448,6 +488,7 @@ fn define_binding(
     mutable: bool,
     scope: &mut Scopes,
     functions: &Functions,
+    enclosing_return: Option<&Type>,
 ) -> Result<(), Diagnostic> {
     if functions.contains_key(name) && scope.len() == 1 {
         return Err(Diagnostic::new(
@@ -466,11 +507,17 @@ fn define_binding(
             name_span,
         ));
     }
-    let value_ty = type_of(value, scope, functions)?;
-    let ty = match annotation {
+    let annotated_ty = annotation.as_ref().map(type_from_name);
+    let value_ty = type_of_expected(
+        value,
+        annotated_ty.as_ref(),
+        scope,
+        functions,
+        enclosing_return,
+    )?;
+    let ty = match annotated_ty {
         Some(annotated) => {
-            let annotated = type_from_name(annotated);
-            if !accepts(annotated, value_ty) {
+            if !accepts(&annotated, &value_ty) {
                 return Err(Diagnostic::new(
                     codes::TYPE_MISMATCH,
                     format!(
@@ -515,7 +562,7 @@ fn lookup(
 ) -> Result<Binding, Diagnostic> {
     for inner in scope.iter().rev() {
         if let Some(binding) = inner.get(name) {
-            return Ok(*binding);
+            return Ok(binding.clone());
         }
     }
     let mut message = if for_assignment {
@@ -569,10 +616,175 @@ fn edit_distance(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
+/// Type of an expression where the expected type is known.
+/// `success`/`failure` need that context (ADR 0007 rule 3).
+fn type_of_expected(
+    expr: &Expr,
+    expected: Option<&Type>,
+    scope: &Scopes,
+    functions: &Functions,
+    enclosing_return: Option<&Type>,
+) -> Result<Type, Diagnostic> {
+    match expr {
+        Expr::Success { value, span } | Expr::Failure { value, span } => {
+            let is_success = matches!(expr, Expr::Success { .. });
+            let Some(Type::Result(ok, err)) = expected else {
+                return Err(Diagnostic::new(
+                    codes::RESULT_NEEDS_CONTEXT,
+                    format!(
+                        "`{}` needs to know the full Result type — annotate it, like `define answer: Result<Int, Text> = {}(...)`, or return it from a function declared to return a Result",
+                        if is_success { "success" } else { "failure" },
+                        if is_success { "success" } else { "failure" }
+                    ),
+                    *span,
+                ));
+            };
+            let inner_expected = if is_success { ok } else { err };
+            let inner = type_of_expected(
+                value,
+                Some(inner_expected),
+                scope,
+                functions,
+                enclosing_return,
+            )?;
+            if !accepts(inner_expected, &inner) {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "this {} value is {}, but {} expects {}",
+                        if is_success { "success" } else { "failure" },
+                        inner.name(),
+                        expected.expect("checked").name(),
+                        inner_expected.name()
+                    ),
+                    value.span(),
+                ));
+            }
+            Ok(expected.expect("checked").clone())
+        }
+        Expr::Match { .. } => type_of_match(expr, expected, scope, functions, enclosing_return),
+        _ => type_of(expr, scope, functions, enclosing_return),
+    }
+}
+
+fn type_of_match(
+    expr: &Expr,
+    expected: Option<&Type>,
+    scope: &Scopes,
+    functions: &Functions,
+    enclosing_return: Option<&Type>,
+) -> Result<Type, Diagnostic> {
+    let Expr::Match {
+        value,
+        branches,
+        span,
+    } = expr
+    else {
+        unreachable!()
+    };
+    let value_type = type_of(value, scope, functions, enclosing_return)?;
+    let Type::Result(ok, err) = &value_type else {
+        return Err(Diagnostic::new(
+            codes::MATCH_NOT_RESULT,
+            format!(
+                "`match` handles a Result, but this is {} — match the result of a function that can fail",
+                value_type.name()
+            ),
+            value.span(),
+        ));
+    };
+    let has_success = branches
+        .iter()
+        .any(|b| matches!(b.pattern, Pattern::Success(..) | Pattern::Wildcard(_)));
+    let has_failure = branches
+        .iter()
+        .any(|b| matches!(b.pattern, Pattern::Failure(..) | Pattern::Wildcard(_)));
+    if !has_success || !has_failure {
+        let missing = if !has_success { "success" } else { "failure" };
+        return Err(Diagnostic::new(
+            codes::MATCH_NOT_EXHAUSTIVE,
+            format!(
+                "this match forgets the `{missing}` case — add a `{missing}(...) => ...` branch so every outcome is handled"
+            ),
+            *span,
+        ));
+    }
+    let mut result_type: Option<Type> = expected.cloned();
+    for branch in branches {
+        let mut inner_scope = scope.clone();
+        let binding = match &branch.pattern {
+            Pattern::Success(name, _) => Some((name.clone(), (**ok).clone())),
+            Pattern::Failure(name, _) => Some((name.clone(), (**err).clone())),
+            Pattern::Wildcard(_) => None,
+        };
+        let mut frame = HashMap::new();
+        if let Some((name, ty)) = binding {
+            frame.insert(
+                name,
+                Binding {
+                    mutable: false,
+                    ty,
+                    parameter: false,
+                },
+            );
+        }
+        inner_scope.push(frame);
+        let branch_type = match &branch.body {
+            MatchBody::Expression(body) => type_of_expected(
+                body,
+                result_type.as_ref(),
+                &inner_scope,
+                functions,
+                enclosing_return,
+            )?,
+            MatchBody::Block(statements) => {
+                let mut mutable_scope = inner_scope.clone();
+                let mut mutable_functions = functions.clone();
+                check_block(
+                    statements,
+                    &mut mutable_scope,
+                    &mut mutable_functions,
+                    Context {
+                        loop_depth: 0,
+                        return_type: enclosing_return.cloned(),
+                        top_level: false,
+                    },
+                )?;
+                Type::Unit
+            }
+        };
+        match &result_type {
+            None => result_type = Some(branch_type),
+            Some(want) => {
+                if !accepts(want, &branch_type) && branch_type != Type::Unit {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        format!(
+                            "match branches must give the same type — this one gives {}, earlier branches give {}",
+                            branch_type.name(),
+                            want.name()
+                        ),
+                        expr.span(),
+                    ));
+                }
+                if *want == Type::Unit && branch_type != Type::Unit {
+                    result_type = Some(branch_type);
+                }
+            }
+        }
+    }
+    Ok(result_type.unwrap_or(Type::Unit))
+}
+
 /// Type of an expression. Iterative over binary operators so a
 /// long expression cannot overflow the stack; nesting is already
 /// bounded by the parser.
-fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, Diagnostic> {
+fn type_of(
+    expr: &Expr,
+    scope: &Scopes,
+    functions: &Functions,
+    enclosing_return: Option<&Type>,
+) -> Result<Type, Diagnostic> {
     enum Work<'a> {
         Visit(&'a Expr),
         Binary(BinaryOp, Span),
@@ -583,6 +795,49 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
     let mut types: Vec<Type> = Vec::new();
     while let Some(work) = stack.pop() {
         match work {
+            Work::Visit(expr @ (Expr::Success { .. } | Expr::Failure { .. })) => types.push(
+                type_of_expected(expr, None, scope, functions, enclosing_return)?,
+            ),
+            Work::Visit(expr @ Expr::Match { .. }) => types.push(type_of_match(
+                expr,
+                None,
+                scope,
+                functions,
+                enclosing_return,
+            )?),
+            Work::Visit(Expr::Try { value, span }) => {
+                let operand = type_of(value, scope, functions, enclosing_return)?;
+                let Type::Result(ok, err) = &operand else {
+                    return Err(Diagnostic::new(
+                        codes::TRY_MISPLACED,
+                        format!("`try` unwraps a Result, but this is {}", operand.name()),
+                        *span,
+                    ));
+                };
+                match enclosing_return {
+                    Some(Type::Result(_, enclosing_err)) if enclosing_err == err => {
+                        types.push((**ok).clone())
+                    }
+                    Some(Type::Result(_, enclosing_err)) => {
+                        return Err(Diagnostic::new(
+                            codes::TRY_MISPLACED,
+                            format!(
+                                "`try` here can fail with {}, but this function returns failures of {} — the error types must match",
+                                err.name(),
+                                enclosing_err.name()
+                            ),
+                            *span,
+                        ))
+                    }
+                    _ => {
+                        return Err(Diagnostic::new(
+                            codes::TRY_MISPLACED,
+                            "`try` only works inside a function that returns a Result — elsewhere, handle both cases with `match`",
+                            *span,
+                        ))
+                    }
+                }
+            }
             Work::Visit(Expr::Integer { .. }) => types.push(Type::Int),
             Work::Visit(Expr::Decimal { .. }) => types.push(Type::Decimal),
             Work::Visit(Expr::Text { .. }) => types.push(Type::Text),
@@ -621,7 +876,14 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
                 stack.push(Work::Visit(inner));
             }
             Work::Visit(Expr::Call { name, args, span }) => {
-                types.push(type_of_call(name, args, *span, scope, functions)?);
+                types.push(type_of_call(
+                    name,
+                    args,
+                    *span,
+                    scope,
+                    functions,
+                    enclosing_return,
+                )?);
             }
             Work::Binary(op, span) => {
                 let right = types.pop().expect("right operand typed");
@@ -632,8 +894,8 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
                 let inner = types.pop().expect("operand typed");
                 let (expected, result, message) = match op {
                     UnaryOp::Negate => (
-                        inner,
-                        inner,
+                        inner.clone(),
+                        inner.clone(),
                         format!(
                             "cannot put `-` in front of {} — only numbers can be negative",
                             inner.name()
@@ -660,7 +922,7 @@ fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, D
 }
 
 fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type, Diagnostic> {
-    match (op, left, right) {
+    match (op, left.clone(), right.clone()) {
         // Numerics (ADR 0005): Int/Decimal mix gives Decimal,
         // division always Decimal, Float64 only with Float64.
         (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply, Type::Decimal, Type::Decimal)
@@ -775,6 +1037,7 @@ fn type_of_call(
     span: Span,
     scope: &Scopes,
     functions: &Functions,
+    enclosing_return: Option<&Type>,
 ) -> Result<Type, Diagnostic> {
     if name == "show" {
         if args.len() != 1 {
@@ -788,7 +1051,14 @@ fn type_of_call(
                 span,
             ));
         }
-        let arg_type = type_of(&args[0], scope, functions)?;
+        let arg_type = type_of(&args[0], scope, functions, enclosing_return)?;
+        if matches!(arg_type, Type::Result(..)) {
+            return Err(Diagnostic::new(
+                codes::RESULT_DROPPED,
+                "a Result cannot be shown directly — handle both cases with `match` and show the value inside",
+                args[0].span(),
+            ));
+        }
         if arg_type == Type::Unit {
             return Err(Diagnostic::new(
                 codes::TYPE_MISMATCH,
@@ -813,7 +1083,7 @@ fn type_of_call(
                 span,
             ));
         }
-        let arg_type = type_of(&args[0], scope, functions)?;
+        let arg_type = type_of(&args[0], scope, functions, enclosing_return)?;
         if !matches!(arg_type, Type::Int | Type::Decimal | Type::Float64) {
             return Err(Diagnostic::new(
                 codes::TYPE_MISMATCH,
@@ -859,8 +1129,8 @@ fn type_of_call(
             ));
         }
         for (arg, (param, expected)) in args.iter().zip(&sig.params) {
-            let actual = type_of(arg, scope, functions)?;
-            if !accepts(*expected, actual) {
+            let actual = type_of_expected(arg, Some(expected), scope, functions, enclosing_return)?;
+            if !accepts(expected, &actual) {
                 return Err(Diagnostic::new(
                     codes::WRONG_ARGUMENTS,
                     format!(
@@ -872,7 +1142,7 @@ fn type_of_call(
                 ));
             }
         }
-        return Ok(sig.return_type);
+        return Ok(sig.return_type.clone());
     }
     lookup(name, span, scope, functions, false).map(|binding| binding.ty)
 }
@@ -1115,6 +1385,32 @@ mod tests {
         assert_eq!(err("show(1.5 % 1)").code, codes::TYPE_MISMATCH);
         assert_eq!(err("define x: Int = 1.5").code, codes::TYPE_MISMATCH);
         assert_eq!(err("show(Int(\"text\"))").code, codes::TYPE_MISMATCH);
+    }
+
+    #[test]
+    fn result_match_and_try_check() {
+        let ok = "function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {\n if bottom == 0 { return failure(\"no\") }\n success(top / bottom)\n}\nmatch divide(7, 2) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}";
+        assert!(check_source(ok).is_ok());
+        assert_eq!(
+            err("function f() -> Result<Int, Text> { success(1) }\nshow(f())").code,
+            codes::RESULT_DROPPED
+        );
+        assert_eq!(
+            err("function f() -> Result<Int, Text> { success(1) }\nf()").code,
+            codes::RESULT_DROPPED
+        );
+        assert_eq!(
+            err("function f() -> Result<Int, Text> { success(1) }\nmatch f() { success(x) => show(x) }").code,
+            codes::MATCH_NOT_EXHAUSTIVE
+        );
+        assert_eq!(
+            err("define x = success(1)").code,
+            codes::RESULT_NEEDS_CONTEXT
+        );
+        assert_eq!(
+            err("function f() -> Result<Int, Text> { success(1) }\nshow(try f())").code,
+            codes::TRY_MISPLACED
+        );
     }
 
     #[test]
