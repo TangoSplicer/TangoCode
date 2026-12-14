@@ -80,6 +80,17 @@ fn numerics_example_runs_end_to_end() {
 }
 
 #[test]
+fn results_example_runs_end_to_end() {
+    let path = temp_program(
+        "results",
+        "function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {\n if bottom == 0 { return failure(\"Cannot divide by zero\") }\n success(top / bottom)\n}\nmatch divide(7, 2) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}\nmatch divide(1, 0) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "3.5\nCannot divide by zero\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
