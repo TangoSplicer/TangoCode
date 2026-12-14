@@ -16,3 +16,31 @@ show(length(scores))
 show(scores[2])
 show(contains(scores, 20))
 show(scores)
+
+# Iteration 2: maps, record patterns, structured errors
+record Problem {
+  message: Text
+  code: Int
+}
+function lookup(ages: Map<Text, Int>, name: Text) -> Result<Int, Problem> {
+  match ages[name] {
+    success(age) => success(age)
+    failure(problem) => failure(Problem { message: problem, code: 404 })
+  }
+}
+define ages = {"Jason": 36, "Jen": 35}
+match lookup(ages, "Jason") {
+  success(age) => show(age)
+  failure(problem) => show(problem.message)
+}
+match lookup(ages, "Nobody") {
+  success(age) => show(age)
+  failure(problem) => match problem {
+    Problem { message: m, code: c } => show(m + " (" + text(c) + ")")
+  }
+}
+match people[0] {
+  Person { name: n, age: a } => show(n + " matched at " + text(a))
+}
+show(keys(ages))
+show(has(ages, "Jen"))
