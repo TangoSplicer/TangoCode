@@ -102,6 +102,29 @@ fn calculator_example_runs_end_to_end() {
 }
 
 #[test]
+fn collections_need_experimental_flag() {
+    let path = temp_program(
+        "collections",
+        "define scores = [1, 2, 3]\nshow(scores[1])\n",
+    );
+    let denied = tango(&["run", path.to_str().unwrap()]);
+    assert!(!denied.status.success());
+    assert!(
+        stderr(&denied).contains("TC217"),
+        "stderr: {}",
+        stderr(&denied)
+    );
+    let allowed = tango(&[
+        "run",
+        "--experimental",
+        "collections",
+        path.to_str().unwrap(),
+    ]);
+    assert!(allowed.status.success(), "stderr: {}", stderr(&allowed));
+    assert_eq!(stdout(&allowed), "2\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
@@ -153,7 +176,7 @@ fn missing_file_exits_two() {
 fn help_and_version_work() {
     let help = tango(&["--help"]);
     assert!(help.status.success());
-    assert!(stdout(&help).contains("tango run <file.tc>"));
+    assert!(stdout(&help).contains("tango run [--experimental collections] <file.tc>"));
     assert!(stdout(&help).contains("show(score)"));
 
     let version = tango(&["--version"]);

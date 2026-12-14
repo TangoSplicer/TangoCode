@@ -14,15 +14,15 @@
 use std::env;
 use std::fs;
 use std::process::ExitCode;
-use tango_runtime::{check_source, run_source, StdoutHost};
+use tango_runtime::{check_source_experimental, run_source_experimental, StdoutHost};
 use tango_syntax::Diagnostic;
 
 const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run <file.tc>    Run a TangoCode program
-  tango check <file.tc>  Check a program without running it
+  tango run [--experimental collections] <file.tc>    Run a TangoCode program
+  tango check [--experimental collections] <file.tc>  Check a program without running it
   tango --help           Show this help
   tango --version        Show the version
 
@@ -44,7 +44,16 @@ fn main() -> ExitCode {
             println!("tango {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        [command, path] if command == "run" || command == "check" => run_command(command, path),
+        [command, path] if command == "run" || command == "check" => {
+            run_command(command, path, false)
+        }
+        [command, flag, pack, path]
+            if (command == "run" || command == "check")
+                && flag == "--experimental"
+                && pack == "collections" =>
+        {
+            run_command(command, path, true)
+        }
         _ => {
             eprint!("{USAGE}");
             ExitCode::from(2)
@@ -52,7 +61,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_command(command: &str, path: &str) -> ExitCode {
+fn run_command(command: &str, path: &str, experimental: bool) -> ExitCode {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
@@ -63,9 +72,9 @@ fn run_command(command: &str, path: &str) -> ExitCode {
 
     let result = if command == "run" {
         let mut host = StdoutHost;
-        run_source(&source, &mut host)
+        run_source_experimental(&source, &mut host, experimental)
     } else {
-        check_source(&source)
+        check_source_experimental(&source, experimental)
     };
 
     match result {
