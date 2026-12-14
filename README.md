@@ -6,11 +6,13 @@ Android applications. Development is Termux-first; the compiler and runtime are
 written in Rust; the interpreter comes first, a bytecode engine later,
 native compilation only if measurements justify it.
 
-> **Status: early development, Work order 2 slice 2a.** What exists
+> **Status: early development, Work order 2 slice 2b.** What exists
 > today is a small executable slice, not the language described in the
 > design guide: statements, `define`/`change` bindings, assignment,
-> `show(...)` output, `Text`, and checked integer arithmetic
-> (`+ - *`). Everything else — `function`, `if`/`when`, async tasks,
+> `show(...)` output, `Text`, checked integer arithmetic (`+ - *`),
+> `Bool`, comparisons, word logic (`and`/`or`/`not`), `if`/`else`,
+> blocks and `while` loops. Everything else — `function`, `when`,
+> async tasks,
 > the scientific calculator — is designed but **not yet implemented**.
 > Do not rely on this for anything real yet.
 
@@ -37,7 +39,9 @@ score = score + 1
 show(score)
 ```
 
-Output is `show(...)` (ADR 0002). Beginner-friendliness is decided
+Output is `show(...)` (ADR 0002). Every successful version is
+tagged on GitHub (`v0.1.0`, `v0.2.0`, …) once it is CI-green on
+Linux/Windows and device-verified in Termux. Beginner-friendliness is decided
 by Jason and Muse against stated principles, with no outside help;
 the vision — simple to mammoth, calculator to game design, keeping
 security, speed and beginner-friendliness — is ADR 0003, and Windows

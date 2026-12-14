@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Work order 2 slice 2b (0.3.0): `Bool` (`true`/`false`),
+  comparisons (`== != < <= > >=`, not chainable), word logic
+  `and`/`or`/`not` with short-circuiting, `if`/`else`/`else if`,
+  blocks with lexical scope and shadowing, `while` loops with
+  `break`/`continue` and a 1,000,000-iteration limit (TC102).
+  Conditions must be Bool (TC208); `break`/`continue` outside a
+  loop is TC207. Tagging policy: every successful version is
+  tagged (`v0.1.0`, `v0.2.0` backfilled 14 December 2026).
+
 - Work order 2 slice 2a (0.2.0): statements with newline endings
   (semicolons optional), `define`/`change` bindings, assignment,
   `show(...)` output (ADR 0002), `Text` literals with escapes and
