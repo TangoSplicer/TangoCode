@@ -1,0 +1,10 @@
+[package]
+name = "tango-shell"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+# Separate from workspace: needs platform web-view libraries.
+[workspace]
+[dependencies]
+wry = "0.44"
+tao = "0.32"
