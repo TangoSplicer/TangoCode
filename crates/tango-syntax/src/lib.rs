@@ -158,6 +158,11 @@ pub mod codes {
     pub const RETURN_OUTSIDE_FUNCTION: &str = "TC209";
     pub const RESULT_MISMATCH: &str = "TC210";
     pub const WRONG_ARGUMENTS: &str = "TC211";
+    pub const RESULT_NEEDS_CONTEXT: &str = "TC212";
+    pub const MATCH_NOT_RESULT: &str = "TC213";
+    pub const MATCH_NOT_EXHAUSTIVE: &str = "TC214";
+    pub const RESULT_DROPPED: &str = "TC215";
+    pub const TRY_MISPLACED: &str = "TC216";
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -166,7 +171,8 @@ pub mod codes {
 /// "not available yet" diagnostic rather than a confusing parse.
 pub const RESERVED_WORDS: &[&str] = &[
     "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
-    "true", "false", "function", "when", "prepare", "start", "await", "return", "match",
+    "true", "false", "function", "when", "prepare", "start", "await", "return", "match", "try",
+    "success", "failure",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,11 +198,14 @@ pub enum TokenKind {
     Break,
     Continue,
     Function,
+    Match,
+    Try,
     Return,
     Colon,
     Arrow,
     Slash,
     Percent,
+    FatArrow,
     /// A reserved word that is not implemented yet.
     Reserved(String),
     Plus,
@@ -330,6 +339,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "break" => TokenKind::Break,
                     "continue" => TokenKind::Continue,
                     "function" => TokenKind::Function,
+                    "match" => TokenKind::Match,
+                    "try" => TokenKind::Try,
                     "return" => TokenKind::Return,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
@@ -386,6 +397,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             b'=' | b'!' | b'<' | b'>' => {
                 // Two-character operators first: == != <= >=
+                if bytes[start] == b'=' && i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                    tokens.push(Token {
+                        kind: TokenKind::FatArrow,
+                        span: Span::new(start, start + 2),
+                    });
+                    i += 2;
+                    continue;
+                }
                 let two = i + 1 < bytes.len() && bytes[i + 1] == b'=';
                 let kind = match (bytes[start], two) {
                     (b'=', true) => TokenKind::EqEq,
@@ -563,6 +582,23 @@ pub enum Expr {
     /// semantics reports other calls plainly. Parsing calls
     /// generally now means function syntax (slice 2c) does not
     /// change how call sites are written.
+    Success {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Failure {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Try {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Match {
+        value: Box<Expr>,
+        branches: Vec<MatchBranch>,
+        span: Span,
+    },
     Call {
         name: String,
         args: Vec<Expr>,
@@ -580,13 +616,17 @@ impl Expr {
             | Expr::Binary { span, .. }
             | Expr::Bool { span, .. }
             | Expr::Unary { span, .. }
+            | Expr::Success { span, .. }
+            | Expr::Failure { span, .. }
+            | Expr::Try { span, .. }
+            | Expr::Match { span, .. }
             | Expr::Call { span, .. } => *span,
         }
     }
 }
 
 /// A type written in source, e.g. a parameter or return type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeName {
     Int,
     Decimal,
@@ -594,19 +634,40 @@ pub enum TypeName {
     Text,
     Bool,
     Unit,
+    Result(Box<TypeName>, Box<TypeName>),
 }
 
 impl TypeName {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            TypeName::Int => "Int",
-            TypeName::Decimal => "Decimal",
-            TypeName::Float64 => "Float64",
-            TypeName::Text => "Text",
-            TypeName::Bool => "Bool",
-            TypeName::Unit => "Unit",
+            TypeName::Int => "Int".to_string(),
+            TypeName::Decimal => "Decimal".to_string(),
+            TypeName::Float64 => "Float64".to_string(),
+            TypeName::Text => "Text".to_string(),
+            TypeName::Bool => "Bool".to_string(),
+            TypeName::Unit => "Unit".to_string(),
+            TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pattern {
+    Success(String, Span),
+    Failure(String, Span),
+    Wildcard(Span),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MatchBody {
+    Expression(Expr),
+    Block(Vec<Stmt>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchBranch {
+    pub pattern: Pattern,
+    pub body: MatchBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -684,6 +745,13 @@ struct Parser {
 impl Parser {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
+    }
+
+    fn peek_span(&self) -> Span {
+        self.tokens
+            .get(self.pos)
+            .map(|token| token.span)
+            .unwrap_or_else(|| self.end_span())
     }
 
     fn peek_kind(&self) -> Option<&TokenKind> {
@@ -816,6 +884,9 @@ impl Parser {
                 let token = self.advance().expect("peeked token exists");
                 Ok(Stmt::Continue { span: token.span })
             }
+            Some(TokenKind::Reserved(word)) if word == "success" || word == "failure" => {
+                Ok(Stmt::Expression(self.parse_expression(0)?))
+            }
             Some(TokenKind::Reserved(word)) => {
                 let token = self.advance().expect("peeked token exists");
                 Err(Diagnostic::new(
@@ -947,6 +1018,35 @@ impl Parser {
                 kind: TokenKind::Name(word),
                 span,
             }) => match word.as_str() {
+                "Result" => {
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "write the Result types like `Result<Decimal, Text>`",
+                            span,
+                        ));
+                    }
+                    self.advance();
+                    let ok = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "write the Result types like `Result<Decimal, Text>` — success type, comma, failure type",
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    let err = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "close the Result type with `>`, like `Result<Decimal, Text>`",
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    Ok(TypeName::Result(Box::new(ok), Box::new(err)))
+                }
                 "Int" => Ok(TypeName::Int),
                 "Decimal" => Ok(TypeName::Decimal),
                 "Float64" => Ok(TypeName::Float64),
@@ -1302,6 +1402,14 @@ impl Parser {
     }
 
     fn parse_unary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), Some(TokenKind::Try)) {
+            let operator = self.advance().expect("peeked token exists");
+            let inner = self.parse_unary(depth + 1)?;
+            return Ok(Expr::Try {
+                value: Box::new(inner),
+                span: operator.span,
+            });
+        }
         if matches!(self.peek_kind(), Some(TokenKind::Minus)) {
             let operator = self.advance().expect("peeked token exists");
             if depth >= MAX_NESTING {
@@ -1321,7 +1429,197 @@ impl Parser {
         self.parse_primary(depth)
     }
 
+    fn parse_match(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let keyword = self.advance().expect("match peeked");
+        let value = self.parse_expression(depth + 1)?;
+        self.skip_newlines();
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::OpenBrace,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    "expected `{ ... }` with the match branches",
+                    token.span,
+                ))
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    "expected `{ ... }` with the match branches",
+                    self.end_span(),
+                ))
+            }
+        }
+        let mut branches = Vec::new();
+        loop {
+            self.skip_terminators();
+            match self.peek_kind() {
+                Some(TokenKind::CloseBrace) => {
+                    self.advance();
+                    break;
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_CLOSE_BRACE,
+                        "expected `}` to close the match",
+                        self.end_span(),
+                    ))
+                }
+                _ => {}
+            }
+            let pattern = self.parse_pattern()?;
+            self.skip_newlines();
+            match self.advance() {
+                Some(Token {
+                    kind: TokenKind::FatArrow,
+                    ..
+                }) => {}
+                Some(token) => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_ARROW,
+                        "expected `=>` after the pattern, like `success(answer) => show(answer)`",
+                        token.span,
+                    ))
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_ARROW,
+                        "expected `=>` after the pattern",
+                        self.end_span(),
+                    ))
+                }
+            }
+            self.skip_newlines();
+            let body = if matches!(self.peek_kind(), Some(TokenKind::OpenBrace)) {
+                MatchBody::Block(self.parse_block("match")?)
+            } else {
+                MatchBody::Expression(self.parse_expression(depth + 1)?)
+            };
+            branches.push(MatchBranch { pattern, body });
+        }
+        Ok(Expr::Match {
+            value: Box::new(value),
+            branches,
+            span: keyword.span,
+        })
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::Name(name),
+                span,
+            }) if name == "_" => Ok(Pattern::Wildcard(span)),
+            Some(Token {
+                kind: TokenKind::Reserved(word),
+                span,
+            }) if word == "success" || word == "failure" => {
+                if !matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_CALL_PAREN,
+                        format!("write the pattern like `{word}(answer)`"),
+                        span,
+                    ));
+                }
+                self.advance();
+                let (name, name_span) = self.expect_name("match")?;
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::CloseParen,
+                        ..
+                    }) => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            "expected `)` to close the pattern",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            "expected `)` to close the pattern",
+                            self.end_span(),
+                        ))
+                    }
+                }
+                Ok(if word == "success" {
+                    Pattern::Success(name, name_span)
+                } else {
+                    Pattern::Failure(name, name_span)
+                })
+            }
+            Some(token) => Err(Diagnostic::new(
+                codes::EXPECTED_NAME,
+                "a match branch starts with `success(name)`, `failure(name)` or `_`",
+                token.span,
+            )),
+            None => Err(Diagnostic::new(
+                codes::EXPECTED_NAME,
+                "a match branch starts with `success(name)`, `failure(name)` or `_`",
+                self.end_span(),
+            )),
+        }
+    }
+
     fn parse_primary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        if matches!(self.peek_kind(), Some(TokenKind::Match)) {
+            return self.parse_match(depth);
+        }
+        if let Some(Token {
+            kind: TokenKind::Reserved(word),
+            span,
+        }) = self.peek().cloned()
+        {
+            if word == "success" || word == "failure" {
+                self.advance();
+                if !matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_CALL_PAREN,
+                        format!("write `{word}(value)` with brackets"),
+                        span,
+                    ));
+                }
+                self.advance();
+                self.skip_newlines();
+                let value = self.parse_expression(depth + 1)?;
+                self.skip_newlines();
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::CloseParen,
+                        ..
+                    }) => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            format!("expected `)` to close `{word}(...)`"),
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_CLOSE_PAREN,
+                            format!("expected `)` to close `{word}(...)`"),
+                            self.end_span(),
+                        ))
+                    }
+                }
+                return Ok(if word == "success" {
+                    Expr::Success {
+                        value: Box::new(value),
+                        span,
+                    }
+                } else {
+                    Expr::Failure {
+                        value: Box::new(value),
+                        span,
+                    }
+                });
+            }
+        }
         match self.advance() {
             Some(Token {
                 kind: TokenKind::Integer(text),
@@ -1803,6 +2101,15 @@ mod tests {
         assert_eq!(program.statements.len(), 4);
         assert_eq!(err_code("show(1.)"), codes::MALFORMED_NUMBER);
         assert_eq!(err_code("show(1.5e)"), codes::MALFORMED_NUMBER);
+    }
+
+    #[test]
+    fn parses_result_match_and_try() {
+        let program = parse(
+            "function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {\n if bottom == 0 { return failure(\"no\") }\n success(top / bottom)\n}\nmatch divide(7, 2) {\n success(answer) => show(answer)\n failure(problem) => show(problem)\n}",
+        )
+        .expect("should parse");
+        assert_eq!(program.statements.len(), 2);
     }
 
     #[test]
