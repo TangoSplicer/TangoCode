@@ -164,6 +164,9 @@ pub mod codes {
     pub const RESULT_DROPPED: &str = "TC215";
     pub const TRY_MISPLACED: &str = "TC216";
     pub const EXPERIMENTAL_REQUIRED: &str = "TC217";
+    pub const MODULES_EXPERIMENTAL: &str = "TC218";
+    pub const MODULE_NOT_FOUND: &str = "TC219";
+    pub const MODULE_CYCLE: &str = "TC220";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
@@ -174,7 +177,7 @@ pub mod codes {
 pub const RESERVED_WORDS: &[&str] = &[
     "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
     "true", "false", "function", "when", "prepare", "start", "await", "return", "match", "try",
-    "success", "failure", "for", "record",
+    "success", "failure", "for", "record", "use", "public",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +207,8 @@ pub enum TokenKind {
     Try,
     For,
     Record,
+    Use,
+    Public,
     Return,
     Colon,
     Arrow,
@@ -350,6 +355,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "try" => TokenKind::Try,
                     "for" => TokenKind::For,
                     "record" => TokenKind::Record,
+                    "use" => TokenKind::Use,
+                    "public" => TokenKind::Public,
                     "return" => TokenKind::Return,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
@@ -762,11 +769,16 @@ pub enum Stmt {
         span: Span,
     },
     Function {
+        public: bool,
         name: String,
         name_span: Span,
         params: Vec<Param>,
         return_type: TypeName,
         body: Vec<Stmt>,
+        span: Span,
+    },
+    Use {
+        path: String,
         span: Span,
     },
     ForEach {
@@ -777,6 +789,7 @@ pub enum Stmt {
         span: Span,
     },
     RecordDecl {
+        public: bool,
         name: String,
         name_span: Span,
         fields: Vec<Param>,
@@ -881,6 +894,40 @@ impl Parser {
 
     fn parse_statement(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek_kind().cloned() {
+            Some(TokenKind::Use) => {
+                let keyword = self.advance().expect("peeked");
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Text(path),
+                        ..
+                    }) => Ok(Stmt::Use {
+                        path,
+                        span: keyword.span,
+                    }),
+                    Some(token) => Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the module like `use \"helpers.tc\"`",
+                        token.span,
+                    )),
+                    None => Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the module like `use \"helpers.tc\"`",
+                        self.end_span(),
+                    )),
+                }
+            }
+            Some(TokenKind::Public) => {
+                self.advance();
+                match self.peek_kind().cloned() {
+                    Some(TokenKind::Function) => self.parse_function(true),
+                    Some(TokenKind::Record) => self.parse_record(true),
+                    _ => Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "`public` goes before a function or record, like `public function double(...)`",
+                        self.peek_span(),
+                    )),
+                }
+            }
             Some(TokenKind::For) => {
                 let keyword = self.advance().expect("peeked");
                 // `for each item in scores { ... }`
@@ -935,63 +982,7 @@ impl Parser {
                     span: keyword.span,
                 })
             }
-            Some(TokenKind::Record) => {
-                let keyword = self.advance().expect("peeked");
-                let (name, name_span) = self.expect_name("record")?;
-                self.skip_newlines();
-                match self.advance() {
-                    Some(Token {
-                        kind: TokenKind::OpenBrace,
-                        ..
-                    }) => {}
-                    Some(token) => {
-                        return Err(Diagnostic::new(
-                            codes::EXPECTED_BLOCK,
-                            "write the record like `record Person { name: Text }`",
-                            token.span,
-                        ))
-                    }
-                    None => {
-                        return Err(Diagnostic::new(
-                            codes::EXPECTED_BLOCK,
-                            "write the record like `record Person { name: Text }`",
-                            self.end_span(),
-                        ))
-                    }
-                }
-                let mut fields = Vec::new();
-                loop {
-                    self.skip_terminators();
-                    if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
-                        self.advance();
-                        break;
-                    }
-                    let (field, field_span) = self.expect_name("record")?;
-                    if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
-                        return Err(Diagnostic::new(
-                            codes::EXPECTED_TYPE,
-                            format!("write the field type like `{field}: Text`"),
-                            self.peek_span(),
-                        ));
-                    }
-                    self.advance();
-                    let ty = self.parse_type_name(false)?;
-                    fields.push(Param {
-                        name: field,
-                        name_span: field_span,
-                        ty,
-                    });
-                    if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
-                        self.advance();
-                    }
-                }
-                Ok(Stmt::RecordDecl {
-                    name,
-                    name_span,
-                    fields,
-                    span: keyword.span,
-                })
-            }
+            Some(TokenKind::Record) => self.parse_record(false),
             Some(TokenKind::Define) => {
                 self.advance();
                 let (name, name_span) = self.expect_name("define")?;
@@ -1039,7 +1030,7 @@ impl Parser {
                     span: keyword.span,
                 })
             }
-            Some(TokenKind::Function) => self.parse_function(),
+            Some(TokenKind::Function) => self.parse_function(false),
             Some(TokenKind::Return) => {
                 let token = self.advance().expect("peeked token exists");
                 let value = match self.peek_kind() {
@@ -1095,7 +1086,66 @@ impl Parser {
         }
     }
 
-    fn parse_function(&mut self) -> Result<Stmt, Diagnostic> {
+    fn parse_record(&mut self, public: bool) -> Result<Stmt, Diagnostic> {
+        let keyword = self.advance().expect("peeked");
+        let (name, name_span) = self.expect_name("record")?;
+        self.skip_newlines();
+        match self.advance() {
+            Some(Token {
+                kind: TokenKind::OpenBrace,
+                ..
+            }) => {}
+            Some(token) => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    "write the record like `record Person { name: Text }`",
+                    token.span,
+                ))
+            }
+            None => {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_BLOCK,
+                    "write the record like `record Person { name: Text }`",
+                    self.end_span(),
+                ))
+            }
+        }
+        let mut fields = Vec::new();
+        loop {
+            self.skip_terminators();
+            if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
+                self.advance();
+                break;
+            }
+            let (field, field_span) = self.expect_name("record")?;
+            if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                return Err(Diagnostic::new(
+                    codes::EXPECTED_TYPE,
+                    format!("write the field type like `{field}: Text`"),
+                    self.peek_span(),
+                ));
+            }
+            self.advance();
+            let ty = self.parse_type_name(false)?;
+            fields.push(Param {
+                name: field,
+                name_span: field_span,
+                ty,
+            });
+            if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                self.advance();
+            }
+        }
+        Ok(Stmt::RecordDecl {
+            public,
+            name,
+            name_span,
+            fields,
+            span: keyword.span,
+        })
+    }
+
+    fn parse_function(&mut self, public: bool) -> Result<Stmt, Diagnostic> {
         let keyword = self.advance().expect("peeked token exists");
         let (name, name_span) = self.expect_name("function")?;
         match self.advance() {
@@ -1181,6 +1231,7 @@ impl Parser {
         let return_type = self.parse_type_name(true)?;
         let body = self.parse_block("function")?;
         Ok(Stmt::Function {
+            public,
             name,
             name_span,
             params,
@@ -2471,6 +2522,7 @@ mod tests {
                 .expect("should parse");
         match &program.statements[0] {
             Stmt::Function {
+                public: false,
                 name,
                 params,
                 return_type,
@@ -2546,6 +2598,14 @@ mod tests {
             "define ages = {\"Jason\": 36}\nmatch person { Person { name: n } => show(n) _ => show(\"unknown\") }",
         )
         .expect("should parse");
+        assert_eq!(program.statements.len(), 2);
+    }
+
+    #[test]
+    fn parses_use_and_public() {
+        let program =
+            parse("use \"helpers.tc\"\npublic function double(score: Int) -> Int { score * 2 }")
+                .expect("should parse");
         assert_eq!(program.statements.len(), 2);
     }
 
