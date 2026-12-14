@@ -1,5 +1,9 @@
 # Changelog
 
+
+## 0.13.0 — Text pack (experimental, ADR 0011)
+- `--experimental text` (repeatable): interpolation `"Hello {name}"`, `{{`/`}}` literal braces, split/join/trim/upper/lower/starts_with/ends_with/contains/replace on Text, parse_int. TC221 without flag.
+
 ## Unreleased
 
 - Modules pack (0.12.0, ADR 0010, experimental): `use "x.tc"`,
