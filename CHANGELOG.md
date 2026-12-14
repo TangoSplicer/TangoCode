@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.18.0 — Async graduated
+- prepare/start/stop/await/wait stable; --experimental async accepted, not required.
+
 ## 0.17.0 — Async super-hardening
 - wait/seconds/milliseconds gated TC226; Duration display in seconds; probes: stop-before-start, double-start, task fault, shared globals, exit-stop, 50 parallel tasks.
 
