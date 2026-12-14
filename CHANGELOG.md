@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.20.0 — Closures and when events
+- function values with capture, map/filter, when every/after with stop.
+
 ## 0.19.0 — Friendly CLI (ADR 0014)
 - Guided menu, new, run finds main.tc, try scratchpad, watch, fix, explain, help <word>, typo suggestions.
 
