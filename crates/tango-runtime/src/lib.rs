@@ -305,7 +305,7 @@ pub enum Value {
     /// An angle, stored as radians (ADR 0008). Constructed only
     /// via degrees()/radians(), so no hidden mode exists.
     Angle(f64),
-    List(Vec<Value>),
+    List(Arc<Vec<Value>>),
     Record(String, Vec<(String, Value)>),
     Map(Vec<(Value, Value)>),
     Duration(u64),
@@ -793,6 +793,55 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 Ok(Flow::Normal)
             }
             Stmt::Assign { name, value, .. } => {
+                // Fast path: `items = append(items, x)` where nothing
+                // else shares the list — grow it in place instead of
+                // copying every time (benchmark fix, 0.23.0).
+                if let Expr::Call {
+                    name: call_name,
+                    args,
+                    ..
+                } = value
+                {
+                    if call_name == "append" && args.len() == 2 {
+                        if let Expr::Name { name: arg_name, .. } = &args[0] {
+                            if arg_name == name {
+                                let item = match self.evaluate(&args[1], scopes, host) {
+                                    Ok(item) => item,
+                                    Err(EvalError::Return(value)) => {
+                                        return Ok(Flow::Return(value))
+                                    }
+                                    Err(EvalError::Diagnostic(diagnostic)) => {
+                                        return Err(diagnostic)
+                                    }
+                                };
+                                let mut done = false;
+                                for inner in scopes.iter_mut().rev() {
+                                    if let Some(Value::List(list)) = inner.get_mut(name) {
+                                        if let Some(vec) = Arc::get_mut(list) {
+                                            vec.push(item.clone());
+                                            done = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                                if !done {
+                                    let mut globals = self.globals.lock().unwrap();
+                                    if let Some(Value::List(list)) = globals.get_mut(name) {
+                                        if let Some(vec) = Arc::get_mut(list) {
+                                            vec.push(item);
+                                            done = true;
+                                        }
+                                    }
+                                }
+                                if done {
+                                    return Ok(Flow::Normal);
+                                }
+                                // Shared with an alias: fall through to
+                                // the copying path so aliases never change.
+                            }
+                        }
+                    }
+                }
                 let value = match self.evaluate(value, scopes, host) {
                     Ok(value) => value,
                     Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
@@ -845,7 +894,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 let Value::List(items) = iterable else {
                     return Err(type_error(*span));
                 };
-                for item in items {
+                for item in items.iter().cloned() {
                     scopes.push(HashMap::from([(name.clone(), item)]));
                     let result = self.execute_block(body, scopes, host);
                     scopes.pop();
@@ -1276,7 +1325,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     for item in items {
                         values_list.push(self.evaluate(item, scopes, host)?);
                     }
-                    values.push(Value::List(values_list));
+                    values.push(Value::List(Arc::new(values_list)));
                 }
                 Work::Visit(Expr::Index {
                     target,
@@ -1390,7 +1439,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             return Err(type_error(span).into());
                         };
                         let mut out = Vec::new();
-                        for item in items {
+                        for item in items.iter().cloned() {
                             let result =
                                 self.call_closure(&closure, vec![item.clone()], span, host)?;
                             if name == "map" {
@@ -1399,7 +1448,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                 out.push(item);
                             }
                         }
-                        Value::List(out)
+                        Value::List(Arc::new(out))
                     } else if let Some(closure) = scopes
                         .iter()
                         .rev()
@@ -1726,11 +1775,10 @@ fn builtin<'e>(
             Value::Text(text) => Value::Integer(text.chars().count() as i64),
             _ => return Err(type_error(span)),
         },
-        "append" => match &args[0] {
-            Value::List(items) => {
-                let mut next = items.clone();
-                next.push(args[1].clone());
-                Value::List(next)
+        "append" => match args[0].clone() {
+            Value::List(mut items) => {
+                Arc::make_mut(&mut items).push(args[1].clone());
+                Value::List(items)
             }
             _ => return Err(type_error(span)),
         },
@@ -1756,23 +1804,23 @@ fn builtin<'e>(
                         items.len()
                     ))))
                 } else {
-                    let mut next = items.clone();
+                    let mut next = (**items).clone();
                     next.remove(*at as usize);
-                    Value::Success(Box::new(Value::List(next)))
+                    Value::Success(Box::new(Value::List(Arc::new(next))))
                 }
             }
             _ => return Err(type_error(span)),
         },
         "sort" => match &args[0] {
             Value::List(items) => {
-                let mut sorted = items.clone();
+                let mut sorted = (**items).clone();
                 sorted.sort_by(|a, b| match (a, b) {
                     (Value::Integer(x), Value::Integer(y)) => x.cmp(y),
                     (Value::Text(x), Value::Text(y)) => x.cmp(y),
                     (Value::Decimal(x), Value::Decimal(y)) => x.compare(*y),
                     _ => std::cmp::Ordering::Equal,
                 });
-                Value::List(sorted)
+                Value::List(Arc::new(sorted))
             }
             _ => return Err(type_error(span)),
         },
@@ -1792,15 +1840,17 @@ fn builtin<'e>(
                         items.len()
                     ))))
                 } else {
-                    let mut next = items.clone();
+                    let mut next = (**items).clone();
                     next[*at as usize] = args[2].clone();
-                    Value::Success(Box::new(Value::List(next)))
+                    Value::Success(Box::new(Value::List(Arc::new(next))))
                 }
             }
             _ => return Err(type_error(span)),
         },
         "keys" => match &args[0] {
-            Value::Map(entries) => Value::List(entries.iter().map(|(k, _)| k.clone()).collect()),
+            Value::Map(entries) => {
+                Value::List(Arc::new(entries.iter().map(|(k, _)| k.clone()).collect()))
+            }
             _ => return Err(type_error(span)),
         },
         "has" => match &args[0] {
@@ -1820,13 +1870,13 @@ fn builtin<'e>(
             _ => return Err(type_error(span)),
         },
         "split" => match (&args[0], &args[1]) {
-            (Value::Text(text), Value::Text(sep)) => Value::List(if sep.is_empty() {
+            (Value::Text(text), Value::Text(sep)) => Value::List(Arc::new(if sep.is_empty() {
                 text.chars().map(|c| Value::Text(c.to_string())).collect()
             } else {
                 text.split(sep.as_str())
                     .map(|p| Value::Text(p.to_string()))
                     .collect()
-            }),
+            })),
             _ => return Err(type_error(span)),
         },
         "join" => match (&args[0], &args[1]) {
