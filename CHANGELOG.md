@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Calculator engine (0.7.0), ADR 0008 accepted: Angle type
+  with degrees/radians, maths built-ins with failure Results,
+  ask/parse_decimal/text, advanced calculator written in
+  TangoCode at apps/calculator/calculator.tc. v0.6.0 tagged
+  at a6bc36b after device verification.
+
 - Work order 2 slice 2e (0.6.0), ADR 0007 accepted:
   `Result<T, E>`, `success`/`failure`, exhaustive `match`
   with `=>`, `try` propagation, dropped-Result errors
