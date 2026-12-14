@@ -1870,6 +1870,12 @@ fn type_of_call(
             span,
         ));
     }
+    if matches!(name, "wait" | "seconds" | "milliseconds")
+        && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        require_async(span)?;
+    }
     let builtin: Option<(Vec<Type>, Type)> = match name {
         "power" => Some((
             vec![Type::Float64, Type::Float64],
