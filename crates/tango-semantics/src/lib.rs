@@ -28,6 +28,7 @@ pub enum Type {
     Unit,
     Angle,
     List(Box<Type>),
+    Map(Box<Type>, Box<Type>),
     Record(String, Vec<(String, Type)>),
     Result(Box<Type>, Box<Type>),
 }
@@ -37,6 +38,7 @@ impl PartialEq for Type {
         match (self, other) {
             (Type::Record(a, _), Type::Record(b, _)) => a == b,
             (Type::List(a), Type::List(b)) => a == b,
+            (Type::Map(a1, a2), Type::Map(b1, b2)) => a1 == b1 && a2 == b2,
             (Type::Result(a1, a2), Type::Result(b1, b2)) => a1 == b1 && a2 == b2,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
@@ -76,6 +78,7 @@ impl Type {
             Type::Unit => "Unit".to_string(),
             Type::Angle => "Angle".to_string(),
             Type::List(inner) => format!("List<{}>", inner.name()),
+            Type::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             Type::Record(name, _) => name.clone(),
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
@@ -113,6 +116,10 @@ fn validate_type_name(name: &TypeName, span: Span) -> Result<(), Diagnostic> {
             }
         }
         TypeName::List(inner) => validate_type_name(inner, span),
+        TypeName::Map(key, value) => {
+            validate_type_name(key, span)?;
+            validate_type_name(value, span)
+        }
         TypeName::Result(a, b) => {
             validate_type_name(a, span)?;
             validate_type_name(b, span)
@@ -131,6 +138,10 @@ fn type_from_name(name: &TypeName) -> Type {
         TypeName::Unit => Type::Unit,
         TypeName::Angle => Type::Angle,
         TypeName::List(inner) => Type::List(Box::new(type_from_name(inner))),
+        TypeName::Map(key, value) => Type::Map(
+            Box::new(type_from_name(key)),
+            Box::new(type_from_name(value)),
+        ),
         TypeName::Named(name) => {
             let fields =
                 RECORDS.with(|records| records.borrow().get(name).cloned().unwrap_or_default());
@@ -817,11 +828,102 @@ fn type_of_match(
         unreachable!()
     };
     let value_type = type_of(value, scope, functions, enclosing_return)?;
+    if let Type::Record(record_name, fields) = &value_type {
+        require_experimental(*span)?;
+        let covered = branches.iter().any(|b| {
+            matches!(&b.pattern, Pattern::Record { name, .. } if name == record_name)
+                || matches!(b.pattern, Pattern::Wildcard(_))
+        });
+        if !covered {
+            return Err(Diagnostic::new(
+                codes::MATCH_NOT_EXHAUSTIVE,
+                format!("this match forgets the `{record_name}` case — add a `{record_name} {{ ... }} => ...` branch"),
+                *span,
+            ));
+        }
+        let mut result_type: Option<Type> = expected.cloned();
+        for branch in branches {
+            let mut inner_scope = scope.clone();
+            let mut frame = HashMap::new();
+            if let Pattern::Record {
+                name,
+                fields: pattern_fields,
+                span: pattern_span,
+            } = &branch.pattern
+            {
+                if name != record_name {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        format!("this value is `{record_name}`, but the pattern is `{name}`"),
+                        *pattern_span,
+                    ));
+                }
+                for (field, binding) in pattern_fields {
+                    match fields.iter().find(|(n, _)| n == field) {
+                        Some((_, ty)) => {
+                            frame.insert(
+                                binding.clone(),
+                                Binding {
+                                    mutable: false,
+                                    ty: ty.clone(),
+                                    parameter: false,
+                                },
+                            );
+                        }
+                        None => {
+                            return Err(Diagnostic::new(
+                                codes::UNKNOWN_NAME,
+                                format!("`{record_name}` has no field `{field}`"),
+                                *pattern_span,
+                            ))
+                        }
+                    }
+                }
+            }
+            inner_scope.push(frame);
+            let branch_type = match &branch.body {
+                MatchBody::Expression(body) => type_of_expected(
+                    body,
+                    result_type.as_ref(),
+                    &inner_scope,
+                    functions,
+                    enclosing_return,
+                )?,
+                MatchBody::Block(statements) => {
+                    check_block(
+                        statements,
+                        &mut inner_scope.clone(),
+                        &mut functions.clone(),
+                        Context {
+                            top_level: false,
+                            loop_depth: 0,
+                            return_type: enclosing_return.cloned(),
+                        },
+                    )?;
+                    Type::Unit
+                }
+            };
+            match &result_type {
+                None => result_type = Some(branch_type),
+                Some(want) if !accepts(want, &branch_type) => return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "match branches must agree — this branch is {}, earlier branches are {}",
+                        branch_type.name(),
+                        want.name()
+                    ),
+                    *span,
+                )),
+                _ => {}
+            }
+        }
+        return Ok(result_type.unwrap_or(Type::Unit));
+    }
     let Type::Result(ok, err) = &value_type else {
         return Err(Diagnostic::new(
             codes::MATCH_NOT_RESULT,
             format!(
-                "`match` handles a Result, but this is {} — match the result of a function that can fail",
+                "`match` handles a Result or a record, but this is {} — match the result of a function that can fail",
                 value_type.name()
             ),
             value.span(),
@@ -849,7 +951,7 @@ fn type_of_match(
         let binding = match &branch.pattern {
             Pattern::Success(name, _) => Some((name.clone(), (**ok).clone())),
             Pattern::Failure(name, _) => Some((name.clone(), (**err).clone())),
-            Pattern::Wildcard(_) => None,
+            Pattern::Wildcard(_) | Pattern::Record { .. } => None,
         };
         let mut frame = HashMap::new();
         if let Some((name, ty)) = binding {
@@ -995,6 +1097,40 @@ fn type_of(
                 }
                 types.push(Type::List(Box::new(element.unwrap_or(Type::Int))));
             }
+            Work::Visit(Expr::Map { entries, span }) => {
+                require_experimental(*span)?;
+                let mut key_type: Option<Type> = None;
+                let mut value_type: Option<Type> = None;
+                for (key, value) in entries {
+                    let kt = type_of(key, scope, functions, enclosing_return)?;
+                    if kt != Type::Text && kt != Type::Int {
+                        return Err(Diagnostic::new(
+                            codes::TYPE_MISMATCH,
+                            "map keys must be Text or Int",
+                            key.span(),
+                        ));
+                    }
+                    let vt = type_of(value, scope, functions, enclosing_return)?;
+                    match (&key_type, &value_type) {
+                        (None, None) => {
+                            key_type = Some(kt);
+                            value_type = Some(vt);
+                        }
+                        (Some(want_k), Some(want_v)) if kt != *want_k || !accepts(want_v, &vt) => {
+                            return Err(Diagnostic::new(
+                                codes::TYPE_MISMATCH,
+                                "every map entry must have the same key and value types",
+                                key.span(),
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+                types.push(Type::Map(
+                    Box::new(key_type.unwrap_or(Type::Text)),
+                    Box::new(value_type.unwrap_or(Type::Int)),
+                ));
+            }
             Work::Visit(Expr::Index {
                 target,
                 index,
@@ -1003,19 +1139,38 @@ fn type_of(
                 require_experimental(*span)?;
                 let target_type = type_of(target, scope, functions, enclosing_return)?;
                 let index_type = type_of(index, scope, functions, enclosing_return)?;
-                if index_type != Type::Int {
-                    return Err(Diagnostic::new(
-                        codes::TYPE_MISMATCH,
-                        "a list index must be an Int, like `scores[0]`",
-                        index.span(),
-                    ));
-                }
                 match target_type {
-                    Type::List(element) => types.push(*element),
+                    Type::List(element) => {
+                        if index_type != Type::Int {
+                            return Err(Diagnostic::new(
+                                codes::TYPE_MISMATCH,
+                                "a list index must be an Int, like `scores[0]`",
+                                index.span(),
+                            ));
+                        }
+                        types.push(*element)
+                    }
+                    Type::Map(key, value) => {
+                        if index_type != *key {
+                            return Err(Diagnostic::new(
+                                codes::TYPE_MISMATCH,
+                                format!(
+                                    "this map is keyed by {}, like `ages[\"Jason\"]`",
+                                    key.name()
+                                ),
+                                index.span(),
+                            ));
+                        }
+                        // A missing key is a failure value, never a crash.
+                        types.push(Type::Result(value, Box::new(Type::Text)));
+                    }
                     other => {
                         return Err(Diagnostic::new(
                             codes::TYPE_MISMATCH,
-                            format!("only a list can be indexed, but this is {}", other.name()),
+                            format!(
+                                "only a list or map can be indexed, but this is {}",
+                                other.name()
+                            ),
                             target.span(),
                         ))
                     }
@@ -1357,14 +1512,59 @@ fn type_of_call(
     }
     // Calculator built-ins (ADR 0008). Plain words; domain
     // errors are failure Results, never crashes.
-    if matches!(name, "length" | "append" | "contains")
-        && !scope.iter().any(|inner| inner.contains_key(name))
+    if matches!(
+        name,
+        "length" | "append" | "contains" | "keys" | "has" | "put"
+    ) && !scope.iter().any(|inner| inner.contains_key(name))
         && !functions.contains_key(name)
     {
         require_experimental(span)?;
+        if name == "keys" && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::Map(key, _) = actual {
+                return Ok(Type::List(key));
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`keys` lists the keys of a map",
+                args[0].span(),
+            ));
+        }
+        if (name == "has" || name == "put") && args.len() >= 2 {
+            let map_type = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::Map(key, value) = &map_type {
+                let actual_key = type_of(&args[1], scope, functions, enclosing_return)?;
+                if actual_key != **key {
+                    return Err(Diagnostic::new(
+                        codes::WRONG_ARGUMENTS,
+                        format!("this map is keyed by {}", key.name()),
+                        args[1].span(),
+                    ));
+                }
+                if name == "has" && args.len() == 2 {
+                    return Ok(Type::Bool);
+                }
+                if name == "put" && args.len() == 3 {
+                    let actual_value = type_of(&args[2], scope, functions, enclosing_return)?;
+                    if !accepts(value, &actual_value) {
+                        return Err(Diagnostic::new(
+                            codes::WRONG_ARGUMENTS,
+                            format!("this map holds {}", value.name()),
+                            args[2].span(),
+                        ));
+                    }
+                    return Ok(map_type);
+                }
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("`{name}` works on a map — check the values given"),
+                span,
+            ));
+        }
         if name == "length" && args.len() == 1 {
             let actual = type_of(&args[0], scope, functions, enclosing_return)?;
-            if matches!(actual, Type::List(_)) || actual == Type::Text {
+            if matches!(actual, Type::List(_) | Type::Map(..)) || actual == Type::Text {
                 return Ok(Type::Int);
             }
             return Err(Diagnostic::new(
