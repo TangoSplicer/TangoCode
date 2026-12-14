@@ -1,0 +1,18 @@
+# Experimental collections + records (ADR 0009)
+# Run: tango run --experimental collections examples/collections.tc
+record Person {
+  name: Text
+  age: Int
+}
+define people = [
+  Person { name: "Jason", age: 36 },
+  Person { name: "Jen", age: 35 }
+]
+for each person in people {
+  show(person.name + " is " + text(person.age))
+}
+define scores = append([10, 20], 30)
+show(length(scores))
+show(scores[2])
+show(contains(scores, 20))
+show(scores)
