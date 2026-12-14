@@ -225,6 +225,31 @@ impl Decimal {
         }
     }
 
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (negative, rest) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text.strip_prefix('+').unwrap_or(text)),
+        };
+        let (whole, fraction) = match rest.split_once('.') {
+            Some((whole, fraction)) => (whole, fraction),
+            None => (rest, ""),
+        };
+        if whole.is_empty() && fraction.is_empty() {
+            return None;
+        }
+        if !whole.chars().all(|c| c.is_ascii_digit())
+            || !fraction.chars().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        let digits = format!("{whole}{fraction}");
+        let coefficient: i128 = digits.parse().ok()?;
+        Some(Self::new(
+            if negative { -coefficient } else { coefficient },
+            fraction.len() as i32,
+        ))
+    }
+
     pub fn to_f64(self) -> f64 {
         self.coefficient as f64 / 10f64.powi(self.scale)
     }
@@ -275,6 +300,9 @@ pub enum Value {
     Unit,
     Success(Box<Value>),
     Failure(Box<Value>),
+    /// An angle, stored as radians (ADR 0008). Constructed only
+    /// via degrees()/radians(), so no hidden mode exists.
+    Angle(f64),
 }
 
 impl fmt::Display for Value {
@@ -287,6 +315,7 @@ impl fmt::Display for Value {
             Value::Bool(value) => write!(f, "{value}"),
             Value::Success(value) => write!(f, "success({value})"),
             Value::Failure(value) => write!(f, "failure({value})"),
+            Value::Angle(radians) => write!(f, "{:?} degrees", radians.to_degrees()),
             Value::Unit => write!(f, "()"),
         }
     }
@@ -297,6 +326,11 @@ impl fmt::Display for Value {
 /// each addition needs its own design decision and tests.
 pub trait Host {
     fn print_line(&mut self, text: &str);
+    /// First input capability (ADR 0008): ask the user a
+    /// question, get one line back. None means input ended.
+    fn ask(&mut self, _prompt: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Host that writes to standard output (used by the CLI).
@@ -306,17 +340,31 @@ impl Host for StdoutHost {
     fn print_line(&mut self, text: &str) {
         println!("{text}");
     }
+    fn ask(&mut self, prompt: &str) -> Option<String> {
+        use std::io::Write;
+        print!("{prompt}");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
+        }
+    }
 }
 
 /// Host that records lines instead of printing (used in tests).
 #[derive(Debug, Default)]
 pub struct RecordingHost {
     pub lines: Vec<String>,
+    pub answers: std::collections::VecDeque<String>,
 }
 
 impl Host for RecordingHost {
     fn print_line(&mut self, text: &str) {
         self.lines.push(text.to_string());
+    }
+    fn ask(&mut self, _prompt: &str) -> Option<String> {
+        self.answers.pop_front()
     }
 }
 
@@ -686,6 +734,7 @@ impl<'a> Interpreter<'a> {
             Failure,
             Try(Span),
             Convert(&'a str, Span),
+            Builtin(&'a str, usize, Span),
             Call(&'a str, usize, Span),
         }
 
@@ -787,6 +836,11 @@ impl<'a> Interpreter<'a> {
                     if name == "show" && args.len() == 1 {
                         stack.push(Work::Show);
                         stack.push(Work::Visit(&args[0]));
+                    } else if is_builtin(name) && !self.functions.contains_key(name) {
+                        stack.push(Work::Builtin(name, args.len(), *span));
+                        for arg in args.iter().rev() {
+                            stack.push(Work::Visit(arg));
+                        }
                     } else if matches!(name.as_str(), "Int" | "Decimal" | "Float64")
                         && args.len() == 1
                         && !self.functions.contains_key(name)
@@ -815,6 +869,10 @@ impl<'a> Interpreter<'a> {
                         Value::Failure(_) => return Err(EvalError::Return(value)),
                         _ => return Err(type_error(span).into()),
                     }
+                }
+                Work::Builtin(name, arg_count, span) => {
+                    let args: Vec<Value> = values.split_off(values.len() - arg_count);
+                    values.push(builtin(name, args, span, host)?);
                 }
                 Work::Convert(name, span) => {
                     let value = values.pop().expect("converted value evaluated");
@@ -865,6 +923,166 @@ impl<'a> Interpreter<'a> {
         }
         Ok(values.pop().expect("one value remains"))
     }
+}
+
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "power"
+            | "square_root"
+            | "log10"
+            | "ln"
+            | "exp"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "round"
+            | "floor"
+            | "absolute"
+            | "degrees"
+            | "radians"
+            | "in_degrees"
+            | "in_radians"
+            | "percent"
+            | "ask"
+            | "parse_decimal"
+            | "text"
+    )
+}
+
+fn as_float(value: &Value) -> Option<f64> {
+    match value {
+        Value::Float(v) => Some(*v),
+        Value::Integer(v) => Some(*v as f64),
+        Value::Decimal(v) => Some(v.to_f64()),
+        _ => None,
+    }
+}
+
+fn success_float(value: f64, problem: &str) -> Value {
+    if value.is_finite() {
+        Value::Success(Box::new(Value::Float(value)))
+    } else {
+        Value::Failure(Box::new(Value::Text(problem.to_string())))
+    }
+}
+
+fn builtin(
+    name: &str,
+    args: Vec<Value>,
+    span: Span,
+    host: &mut dyn Host,
+) -> Result<Value, Diagnostic> {
+    let float = |index: usize| as_float(&args[index]).unwrap_or(f64::NAN);
+    let failure = |message: &str| Value::Failure(Box::new(Value::Text(message.to_string())));
+    Ok(match name {
+        "power" => success_float(float(0).powf(float(1)), "that power has no real answer"),
+        "square_root" => {
+            if float(0) < 0.0 {
+                failure("cannot take the square root of a negative number")
+            } else {
+                success_float(float(0).sqrt(), "that square root has no real answer")
+            }
+        }
+        "log10" => {
+            if float(0) <= 0.0 {
+                failure("log10 needs a number above zero")
+            } else {
+                success_float(float(0).log10(), "that log10 has no real answer")
+            }
+        }
+        "ln" => {
+            if float(0) <= 0.0 {
+                failure("ln needs a number above zero")
+            } else {
+                success_float(float(0).ln(), "that ln has no real answer")
+            }
+        }
+        "exp" => success_float(float(0).exp(), "that exp is too large"),
+        "sin" | "cos" | "tan" => {
+            let Value::Angle(radians) = args[0] else {
+                return Err(type_error(span));
+            };
+            let value = match name {
+                "sin" => radians.sin(),
+                "cos" => radians.cos(),
+                _ => radians.tan(),
+            };
+            if value.is_finite() {
+                Value::Float(value)
+            } else {
+                return Err(Diagnostic::new(
+                    codes::NON_FINITE,
+                    "that trig result is not a finite number",
+                    span,
+                ));
+            }
+        }
+        "asin" | "acos" | "atan" => {
+            let value = match name {
+                "asin" => float(0).asin(),
+                "acos" => float(0).acos(),
+                _ => float(0).atan(),
+            };
+            if value.is_finite() {
+                Value::Success(Box::new(Value::Angle(value)))
+            } else {
+                failure("that inverse trig input is outside its range")
+            }
+        }
+        "round" => Value::Float(float(0).round()),
+        "floor" => Value::Float(float(0).floor()),
+        "absolute" => Value::Float(float(0).abs()),
+        "degrees" => Value::Angle(float(0).to_radians()),
+        "radians" => Value::Angle(float(0)),
+        "in_degrees" | "in_radians" => {
+            let Value::Angle(radians) = args[0] else {
+                return Err(type_error(span));
+            };
+            Value::Float(if name == "in_degrees" {
+                radians.to_degrees()
+            } else {
+                radians
+            })
+        }
+        "percent" => match &args[0] {
+            Value::Decimal(value) => {
+                Value::Decimal(value.divide(Decimal::from_int(100)).unwrap_or(*value))
+            }
+            Value::Integer(value) => Value::Decimal(
+                Decimal::from_int(*value)
+                    .divide(Decimal::from_int(100))
+                    .unwrap_or(Decimal::from_int(0)),
+            ),
+            _ => return Err(type_error(span)),
+        },
+        "ask" => {
+            let Value::Text(prompt) = &args[0] else {
+                return Err(type_error(span));
+            };
+            match host.ask(prompt) {
+                Some(answer) => Value::Success(Box::new(Value::Text(answer))),
+                None => failure("input ended"),
+            }
+        }
+        "parse_decimal" => {
+            let Value::Text(text) = &args[0] else {
+                return Err(type_error(span));
+            };
+            match text.trim().parse::<f64>() {
+                Ok(value) if value.is_finite() => match Decimal::from_text(text.trim()) {
+                    Some(decimal) => Value::Success(Box::new(Value::Decimal(decimal))),
+                    None => failure("that is not a number I can read"),
+                },
+                _ => failure("that is not a number I can read"),
+            }
+        }
+        "text" => Value::Text(args[0].to_string()),
+        _ => return Err(type_error(span)),
+    })
 }
 
 fn convert(name: &str, value: Value, span: Span) -> Result<Value, Diagnostic> {
@@ -1356,6 +1574,26 @@ mod tests {
         );
         assert!(result.is_ok());
         assert_eq!(lines, vec!["7", "Cannot divide by zero"]);
+    }
+
+    #[test]
+    fn calculator_builtins_and_ask_run() {
+        let mut host = RecordingHost::default();
+        host.answers.push_back("7".to_string());
+        let program = parse(
+            "match ask(\"Number: \") { success(answer) => match parse_decimal(answer) { success(n) => show(n / 2) failure(p) => show(p) } failure(p) => show(p) }\nshow(sin(degrees(90)))\nmatch square_root(-1) { success(r) => show(r) failure(p) => show(p) }",
+        )
+        .expect("parses");
+        tango_semantics::check(&program).expect("checks");
+        execute(&program, &mut host).expect("runs");
+        assert_eq!(
+            host.lines,
+            vec![
+                "3.5",
+                "1.0",
+                "cannot take the square root of a negative number"
+            ]
+        );
     }
 
     #[test]
