@@ -1,0 +1,12 @@
+change score = 14
+if score >= 10 {
+  show("You win")
+} else {
+  show("Keep going")
+}
+change count = 3
+while count > 0 {
+  show(count)
+  count = count - 1
+}
+show("Done")
