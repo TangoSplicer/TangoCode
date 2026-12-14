@@ -11,7 +11,9 @@
 //! what is wrong, and what to do instead.
 
 use std::collections::HashMap;
-use tango_syntax::{codes, BinaryOp, Diagnostic, Expr, Program, Span, Stmt, UnaryOp};
+use tango_syntax::{
+    codes, BinaryOp, Diagnostic, Expr, Param, Program, Span, Stmt, TypeName, UnaryOp,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
@@ -38,6 +40,34 @@ impl Type {
 struct Binding {
     mutable: bool,
     ty: Type,
+    /// True for function parameters, for a plainer diagnostic.
+    parameter: bool,
+}
+
+#[derive(Debug, Clone)]
+struct FunctionSig {
+    params: Vec<(String, Type)>,
+    return_type: Type,
+}
+
+type Functions = HashMap<String, FunctionSig>;
+
+fn type_from_name(name: TypeName) -> Type {
+    match name {
+        TypeName::Int => Type::Int,
+        TypeName::Text => Type::Text,
+        TypeName::Bool => Type::Bool,
+        TypeName::Unit => Type::Unit,
+    }
+}
+
+/// Where checking is happening, for `break`/`return` rules.
+#[derive(Debug, Clone, Copy)]
+struct Context {
+    loop_depth: usize,
+    /// Declared result type of the enclosing function, if any.
+    return_type: Option<Type>,
+    top_level: bool,
 }
 
 /// Check a parsed program. Returns the first problem found, in
@@ -49,8 +79,14 @@ type Scopes = Vec<HashMap<String, Binding>>;
 
 pub fn check(program: &Program) -> Result<(), Diagnostic> {
     let mut scopes: Scopes = vec![HashMap::new()];
+    let mut functions: Functions = HashMap::new();
+    let context = Context {
+        loop_depth: 0,
+        return_type: None,
+        top_level: true,
+    };
     for statement in &program.statements {
-        check_statement(statement, &mut scopes, 0)?;
+        check_statement(statement, &mut scopes, &mut functions, context)?;
     }
     Ok(())
 }
@@ -58,12 +94,17 @@ pub fn check(program: &Program) -> Result<(), Diagnostic> {
 fn check_block(
     statements: &[Stmt],
     scopes: &mut Scopes,
-    loop_depth: usize,
+    functions: &mut Functions,
+    context: Context,
 ) -> Result<(), Diagnostic> {
     scopes.push(HashMap::new());
+    let inner = Context {
+        top_level: false,
+        ..context
+    };
     let mut result = Ok(());
     for statement in statements {
-        result = check_statement(statement, scopes, loop_depth);
+        result = check_statement(statement, scopes, functions, inner);
         if result.is_err() {
             break;
         }
@@ -72,8 +113,13 @@ fn check_block(
     result
 }
 
-fn check_condition(condition: &Expr, scopes: &Scopes, keyword: &str) -> Result<(), Diagnostic> {
-    let ty = type_of(condition, scopes)?;
+fn check_condition(
+    condition: &Expr,
+    scopes: &Scopes,
+    functions: &Functions,
+    keyword: &str,
+) -> Result<(), Diagnostic> {
+    let ty = type_of(condition, scopes, functions)?;
     if ty != Type::Bool {
         return Err(Diagnostic::new(
             codes::CONDITION_NOT_BOOL,
@@ -87,36 +133,46 @@ fn check_condition(condition: &Expr, scopes: &Scopes, keyword: &str) -> Result<(
 fn check_statement(
     statement: &Stmt,
     scope: &mut Scopes,
-    loop_depth: usize,
+    functions: &mut Functions,
+    context: Context,
 ) -> Result<(), Diagnostic> {
     match statement {
         Stmt::Define {
             name,
             name_span,
             value,
-        } => define_binding(name, *name_span, value, false, scope),
+        } => define_binding(name, *name_span, value, false, scope, functions),
         Stmt::Change {
             name,
             name_span,
             value,
-        } => define_binding(name, *name_span, value, true, scope),
+        } => define_binding(name, *name_span, value, true, scope, functions),
         Stmt::Assign {
             name,
             name_span,
             value,
         } => {
-            let binding = lookup(name, *name_span, scope, true)?;
-            if !binding.mutable {
+            if functions.contains_key(name) && !scope.iter().any(|s| s.contains_key(name)) {
                 return Err(Diagnostic::new(
                     codes::CANNOT_CHANGE_DEFINE,
-                    format!(
-                        "`{name}` was defined with `define`, so it cannot change. \
-                         Use `change {name} = ...` if it needs to change"
-                    ),
+                    format!("`{name}` is a function, so it cannot be assigned to"),
                     *name_span,
                 ));
             }
-            let value_type = type_of(value, scope)?;
+            let binding = lookup(name, *name_span, scope, functions, true)?;
+            if !binding.mutable {
+                let message = if binding.parameter {
+                    format!("`{name}` is a function parameter, so it cannot change. Make a `change` copy if it needs to change")
+                } else {
+                    format!("`{name}` was defined with `define`, so it cannot change. Use `change {name} = ...` if it needs to change")
+                };
+                return Err(Diagnostic::new(
+                    codes::CANNOT_CHANGE_DEFINE,
+                    message,
+                    *name_span,
+                ));
+            }
+            let value_type = type_of(value, scope, functions)?;
             if value_type != binding.ty {
                 return Err(Diagnostic::new(
                     codes::TYPE_MISMATCH,
@@ -132,29 +188,95 @@ fn check_statement(
             Ok(())
         }
         Stmt::Expression(expr) => {
-            type_of(expr, scope)?;
+            type_of(expr, scope, functions)?;
             Ok(())
+        }
+        Stmt::Function {
+            name,
+            name_span,
+            params,
+            return_type,
+            body,
+            span,
+        } => check_function(
+            name,
+            *name_span,
+            params,
+            *return_type,
+            body,
+            *span,
+            scope,
+            functions,
+            context,
+        ),
+        Stmt::Return { value, span } => {
+            let Some(expected) = context.return_type else {
+                return Err(Diagnostic::new(
+                    codes::RETURN_OUTSIDE_FUNCTION,
+                    "`return` only works inside a `function`",
+                    *span,
+                ));
+            };
+            match (value, expected) {
+                (None, Type::Unit) => Ok(()),
+                (None, _) => Err(Diagnostic::new(
+                    codes::RESULT_MISMATCH,
+                    format!(
+                        "this function must return {}, like `return ...` with a value",
+                        expected.name()
+                    ),
+                    *span,
+                )),
+                (Some(_), Type::Unit) => Err(Diagnostic::new(
+                    codes::RESULT_MISMATCH,
+                    "this function returns Unit (no result), so `return` takes no value here",
+                    *span,
+                )),
+                (Some(expr), _) => {
+                    let actual = type_of(expr, scope, functions)?;
+                    if actual != expected {
+                        return Err(Diagnostic::new(
+                            codes::RESULT_MISMATCH,
+                            format!(
+                                "this function must return {}, but this value is {}",
+                                expected.name(),
+                                actual.name()
+                            ),
+                            expr.span(),
+                        ));
+                    }
+                    Ok(())
+                }
+            }
         }
         Stmt::If {
             condition,
             then_block,
             else_block,
         } => {
-            check_condition(condition, scope, "if")?;
-            check_block(then_block, scope, loop_depth)?;
+            check_condition(condition, scope, functions, "if")?;
+            check_block(then_block, scope, functions, context)?;
             if let Some(else_block) = else_block {
-                check_block(else_block, scope, loop_depth)?;
+                check_block(else_block, scope, functions, context)?;
             }
             Ok(())
         }
         Stmt::While {
             condition, body, ..
         } => {
-            check_condition(condition, scope, "while")?;
-            check_block(body, scope, loop_depth + 1)
+            check_condition(condition, scope, functions, "while")?;
+            check_block(
+                body,
+                scope,
+                functions,
+                Context {
+                    loop_depth: context.loop_depth + 1,
+                    ..context
+                },
+            )
         }
         Stmt::Break { span } => {
-            if loop_depth == 0 {
+            if context.loop_depth == 0 {
                 return Err(Diagnostic::new(
                     codes::BREAK_OUTSIDE_LOOP,
                     "`break` only works inside a `while` loop",
@@ -164,7 +286,7 @@ fn check_statement(
             Ok(())
         }
         Stmt::Continue { span } => {
-            if loop_depth == 0 {
+            if context.loop_depth == 0 {
                 return Err(Diagnostic::new(
                     codes::BREAK_OUTSIDE_LOOP,
                     "`continue` only works inside a `while` loop",
@@ -176,13 +298,141 @@ fn check_statement(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_function(
+    name: &str,
+    name_span: Span,
+    params: &[Param],
+    return_type: TypeName,
+    body: &[Stmt],
+    span: Span,
+    scope: &mut Scopes,
+    functions: &mut Functions,
+    context: Context,
+) -> Result<(), Diagnostic> {
+    if !context.top_level {
+        return Err(Diagnostic::new(
+            codes::RETURN_OUTSIDE_FUNCTION,
+            "functions go at the top level of the program for now — move this one out of the block",
+            span,
+        ));
+    }
+    if functions.contains_key(name) || scope.last().expect("a scope exists").contains_key(name) {
+        return Err(Diagnostic::new(
+            codes::ALREADY_DEFINED,
+            format!("`{name}` is already defined. Choose another name for this function"),
+            name_span,
+        ));
+    }
+    let mut param_scope: HashMap<String, Binding> = HashMap::new();
+    let mut sig_params = Vec::new();
+    for param in params {
+        if param_scope.contains_key(&param.name) {
+            return Err(Diagnostic::new(
+                codes::ALREADY_DEFINED,
+                format!(
+                    "`{}` is used twice as a parameter. Give each parameter its own name",
+                    param.name
+                ),
+                param.name_span,
+            ));
+        }
+        let ty = type_from_name(param.ty);
+        param_scope.insert(
+            param.name.clone(),
+            Binding {
+                mutable: false,
+                ty,
+                parameter: true,
+            },
+        );
+        sig_params.push((param.name.clone(), ty));
+    }
+    let result_type = type_from_name(return_type);
+    // Register before checking the body so the function can
+    // call itself. Earlier functions are callable; later ones
+    // are not yet known, like names.
+    functions.insert(
+        name.to_string(),
+        FunctionSig {
+            params: sig_params,
+            return_type: result_type,
+        },
+    );
+    scope.push(param_scope);
+    let body_context = Context {
+        loop_depth: 0,
+        return_type: Some(result_type),
+        top_level: false,
+    };
+    let mut result = Ok(());
+    for statement in body {
+        result = check_statement(statement, scope, functions, body_context);
+        if result.is_err() {
+            break;
+        }
+    }
+    if result.is_ok() {
+        result = check_function_result(name, body, result_type, scope, functions, span);
+    }
+    scope.pop();
+    result
+}
+
+fn check_function_result(
+    name: &str,
+    body: &[Stmt],
+    expected: Type,
+    scope: &Scopes,
+    functions: &Functions,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    // A final expression is the result; `return` may also
+    // supply it. Unit functions need neither.
+    match body.last() {
+        Some(Stmt::Expression(expr)) => {
+            let actual = type_of(expr, scope, functions)?;
+            if actual != expected {
+                return Err(Diagnostic::new(
+                    codes::RESULT_MISMATCH,
+                    format!(
+                        "`{name}` must return {}, but its final expression is {}",
+                        expected.name(),
+                        actual.name()
+                    ),
+                    expr.span(),
+                ));
+            }
+            Ok(())
+        }
+        Some(Stmt::Return { .. }) => Ok(()),
+        _ if expected == Type::Unit => Ok(()),
+        _ => Err(Diagnostic::new(
+            codes::RESULT_MISMATCH,
+            format!(
+                "`{name}` must return {} — end it with an expression of that type, or use `return`",
+                expected.name()
+            ),
+            span,
+        )),
+    }
+}
+
 fn define_binding(
     name: &str,
     name_span: Span,
     value: &Expr,
     mutable: bool,
     scope: &mut Scopes,
+    functions: &Functions,
 ) -> Result<(), Diagnostic> {
+    if functions.contains_key(name) && scope.len() == 1 {
+        return Err(Diagnostic::new(
+            codes::ALREADY_DEFINED,
+            format!("`{name}` is already a function. Choose another name"),
+            name_span,
+        ));
+    }
     if scope.last().expect("a scope exists").contains_key(name) {
         return Err(Diagnostic::new(
             codes::ALREADY_DEFINED,
@@ -193,7 +443,7 @@ fn define_binding(
             name_span,
         ));
     }
-    let ty = type_of(value, scope)?;
+    let ty = type_of(value, scope, functions)?;
     if ty == Type::Unit {
         return Err(Diagnostic::new(
             codes::TYPE_MISMATCH,
@@ -204,10 +454,14 @@ fn define_binding(
             value.span(),
         ));
     }
-    scope
-        .last_mut()
-        .expect("a scope exists")
-        .insert(name.to_string(), Binding { mutable, ty });
+    scope.last_mut().expect("a scope exists").insert(
+        name.to_string(),
+        Binding {
+            mutable,
+            ty,
+            parameter: false,
+        },
+    );
     Ok(())
 }
 
@@ -215,6 +469,7 @@ fn lookup(
     name: &str,
     span: Span,
     scope: &Scopes,
+    functions: &Functions,
     for_assignment: bool,
 ) -> Result<Binding, Diagnostic> {
     for inner in scope.iter().rev() {
@@ -233,7 +488,7 @@ fn lookup(
              like `define {name} = 0`"
         )
     };
-    if let Some(suggestion) = closest_name(name, scope) {
+    if let Some(suggestion) = closest_name(name, scope, functions) {
         message = format!("I don't know `{name}` — did you mean `{suggestion}`?");
     }
     Err(Diagnostic::new(codes::UNKNOWN_NAME, message, span))
@@ -241,9 +496,13 @@ fn lookup(
 
 /// A small edit-distance suggestion for mistyped names. Beginner
 /// friendliness is often just naming the likely intent.
-fn closest_name(name: &str, scope: &Scopes) -> Option<String> {
+fn closest_name(name: &str, scope: &Scopes, functions: &Functions) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
-    for candidate in scope.iter().flat_map(|inner| inner.keys()) {
+    for candidate in scope
+        .iter()
+        .flat_map(|inner| inner.keys())
+        .chain(functions.keys())
+    {
         let distance = edit_distance(name, candidate);
         let threshold = if name.len() <= 4 { 1 } else { 2 };
         if distance <= threshold && best.as_ref().is_none_or(|(d, _)| distance < *d) {
@@ -272,7 +531,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// Type of an expression. Iterative over binary operators so a
 /// long expression cannot overflow the stack; nesting is already
 /// bounded by the parser.
-fn type_of(expr: &Expr, scope: &Scopes) -> Result<Type, Diagnostic> {
+fn type_of(expr: &Expr, scope: &Scopes, functions: &Functions) -> Result<Type, Diagnostic> {
     enum Work<'a> {
         Visit(&'a Expr),
         Binary(BinaryOp, Span),
@@ -287,7 +546,16 @@ fn type_of(expr: &Expr, scope: &Scopes) -> Result<Type, Diagnostic> {
             Work::Visit(Expr::Text { .. }) => types.push(Type::Text),
             Work::Visit(Expr::Bool { .. }) => types.push(Type::Bool),
             Work::Visit(Expr::Name { name, span }) => {
-                types.push(lookup(name, *span, scope, false)?.ty);
+                if !scope.iter().any(|s| s.contains_key(name)) && functions.contains_key(name) {
+                    return Err(Diagnostic::new(
+                        codes::CALLING_A_VALUE,
+                        format!(
+                            "`{name}` is a function — call it with brackets, like `{name}(...)`"
+                        ),
+                        *span,
+                    ));
+                }
+                types.push(lookup(name, *span, scope, functions, false)?.ty);
             }
             Work::Visit(Expr::Binary {
                 op,
@@ -304,7 +572,7 @@ fn type_of(expr: &Expr, scope: &Scopes) -> Result<Type, Diagnostic> {
                 stack.push(Work::Visit(inner));
             }
             Work::Visit(Expr::Call { name, args, span }) => {
-                types.push(type_of_call(name, args, *span, scope)?);
+                types.push(type_of_call(name, args, *span, scope, functions)?);
             }
             Work::Binary(op, span) => {
                 let right = types.pop().expect("right operand typed");
@@ -391,7 +659,13 @@ fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type
     }
 }
 
-fn type_of_call(name: &str, args: &[Expr], span: Span, scope: &Scopes) -> Result<Type, Diagnostic> {
+fn type_of_call(
+    name: &str,
+    args: &[Expr],
+    span: Span,
+    scope: &Scopes,
+    functions: &Functions,
+) -> Result<Type, Diagnostic> {
     if name == "show" {
         if args.len() != 1 {
             return Err(Diagnostic::new(
@@ -404,7 +678,7 @@ fn type_of_call(name: &str, args: &[Expr], span: Span, scope: &Scopes) -> Result
                 span,
             ));
         }
-        let arg_type = type_of(&args[0], scope)?;
+        let arg_type = type_of(&args[0], scope, functions)?;
         if arg_type == Type::Unit {
             return Err(Diagnostic::new(
                 codes::TYPE_MISMATCH,
@@ -425,9 +699,41 @@ fn type_of_call(name: &str, args: &[Expr], span: Span, scope: &Scopes) -> Result
             span,
         ));
     }
-    // Unknown function: report as an unknown name, with the same
-    // suggestion machinery. Functions arrive in slice 2c.
-    lookup(name, span, scope, false).map(|binding| binding.ty)
+    if let Some(sig) = functions.get(name) {
+        if args.len() != sig.params.len() {
+            let expected = sig
+                .params
+                .iter()
+                .map(|(param, ty)| format!("{param}: {}", ty.name()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!(
+                    "`{name}` needs {} value(s) ({expected}), but this call has {}",
+                    sig.params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        for (arg, (param, expected)) in args.iter().zip(&sig.params) {
+            let actual = type_of(arg, scope, functions)?;
+            if actual != *expected {
+                return Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    format!(
+                        "`{name}` expects {param} to be {}, but this value is {}",
+                        expected.name(),
+                        actual.name()
+                    ),
+                    arg.span(),
+                ));
+            }
+        }
+        return Ok(sig.return_type);
+    }
+    lookup(name, span, scope, functions, false).map(|binding| binding.ty)
 }
 
 #[cfg(test)]
@@ -589,6 +895,71 @@ mod tests {
         assert!(check_source("while true { if true { continue } }").is_ok());
         assert_eq!(err("break").code, codes::BREAK_OUTSIDE_LOOP);
         assert_eq!(err("if true { continue }").code, codes::BREAK_OUTSIDE_LOOP);
+    }
+
+    #[test]
+    fn functions_check_and_recurse() {
+        assert!(check_source(
+            "function factorial(n: Int) -> Int {\n if n <= 1 { return 1 }\n n * factorial(n - 1)\n}\nshow(factorial(5))"
+        ).is_ok());
+        assert!(check_source(
+            "function greet(name: Text) -> Text { \"Hello \" + name }\nshow(greet(\"Jason\"))"
+        )
+        .is_ok());
+        assert!(check_source("function hi() -> Unit { show(\"hi\") }\nhi()").is_ok());
+    }
+
+    #[test]
+    fn function_call_errors_teach() {
+        let src = "function double(score: Int) -> Int { score * 2 }\n";
+        assert_eq!(
+            err(&format!("{src}show(double())")).code,
+            codes::WRONG_ARGUMENTS
+        );
+        assert_eq!(
+            err(&format!("{src}show(double(1, 2))")).code,
+            codes::WRONG_ARGUMENTS
+        );
+        let diagnostic = err(&format!("{src}show(double(\"lots\"))"));
+        assert_eq!(diagnostic.code, codes::WRONG_ARGUMENTS);
+        assert!(diagnostic.message.contains("expects score to be Int"));
+        assert_eq!(
+            err(&format!("{src}show(double)")).code,
+            codes::CALLING_A_VALUE
+        );
+        assert_eq!(
+            err(&format!("{src}double = 3")).code,
+            codes::CANNOT_CHANGE_DEFINE
+        );
+    }
+
+    #[test]
+    fn function_result_errors_teach() {
+        assert_eq!(
+            err("function f() -> Int { \"text\" }").code,
+            codes::RESULT_MISMATCH
+        );
+        assert_eq!(
+            err("function f() -> Int { show(1) }").code,
+            codes::RESULT_MISMATCH
+        );
+        assert_eq!(
+            err("function f() -> Int { return \"text\" }").code,
+            codes::RESULT_MISMATCH
+        );
+        assert_eq!(err("return 1").code, codes::RETURN_OUTSIDE_FUNCTION);
+        assert_eq!(
+            err("if true { function f() -> Int { 1 } }").code,
+            codes::RETURN_OUTSIDE_FUNCTION
+        );
+        assert_eq!(
+            err("function f(x: Int, x: Int) -> Int { x }").code,
+            codes::ALREADY_DEFINED
+        );
+        assert_eq!(
+            err("function f(x: Int) -> Int { x = 2\n x }").code,
+            codes::CANNOT_CHANGE_DEFINE
+        );
     }
 
     #[test]
