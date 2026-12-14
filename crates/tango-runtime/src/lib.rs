@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn if_else_picks_a_branch() {
         let (result, lines) = run(
-            "change score = 14\nif score >= 10 {\n  show(\"You win\")\n} else if score >= 5 {\n  show(\"Close\")\n} else {\n  show(\"Keep going\")\n}",
+            "change score = 14\nif score >= 10 {\n show(\"You win\")\n} else if score >= 5 {\n show(\"Close\")\n} else {\n show(\"Keep going\")\n}",
         );
         assert!(result.is_ok());
         assert_eq!(lines, vec!["You win"]);
@@ -478,12 +478,12 @@ mod tests {
     #[test]
     fn while_counts_down_and_break_continue_work() {
         let (result, lines) = run(
-            "change count = 3\nwhile count > 0 {\n  show(count)\n  count = count - 1\n}\nshow(\"Done\")",
+            "change count = 3\nwhile count > 0 {\n show(count)\n count = count - 1\n}\nshow(\"Done\")",
         );
         assert!(result.is_ok());
         assert_eq!(lines, vec!["3", "2", "1", "Done"]);
         let (_, lines) = run(
-            "change n = 0\nwhile true {\n  n = n + 1\n  if n == 2 { continue }\n  if n > 3 { break }\n  show(n)\n}",
+            "change n = 0\nwhile true {\n n = n + 1\n if n == 2 { continue }\n if n > 3 { break }\n show(n)\n}",
         );
         assert_eq!(lines, vec!["1", "3"]);
     }
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn shadowing_does_not_touch_the_outer_name() {
-        let (result, lines) = run("define x = 1\nif true {\n  define x = 2\n  show(x)\n}\nshow(x)");
+        let (result, lines) = run("define x = 1\nif true {\n define x = 2\n show(x)\n}\nshow(x)");
         assert!(result.is_ok());
         assert_eq!(lines, vec!["2", "1"]);
     }
