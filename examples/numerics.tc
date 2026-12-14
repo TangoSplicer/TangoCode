@@ -1,0 +1,6 @@
+show(0.1 + 0.2)
+show(7 / 2)
+show(7 % 2)
+define price: Decimal = 2
+show(price + 0.5)
+show(Float64(1) / Float64(4))
