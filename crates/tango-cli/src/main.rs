@@ -14,15 +14,15 @@
 use std::env;
 use std::fs;
 use std::process::ExitCode;
-use tango_runtime::{check_source_with_loader, run_source_with_loader, StdoutHost};
+use tango_runtime::{check_source_with_loader_packs, run_source_with_loader_packs, StdoutHost};
 use tango_syntax::Diagnostic;
 
 const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run [--experimental modules] <file.tc>    Run a TangoCode program
-  tango check [--experimental modules] <file.tc>  Check a program without running it
+  tango run [--experimental modules|text]... <file.tc>    Run a TangoCode program
+  tango check [--experimental modules|text]... <file.tc>  Check a program without running it
   tango --help           Show this help
   tango --version        Show the version
 
@@ -44,16 +44,35 @@ fn main() -> ExitCode {
             println!("tango {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        [command, path] if command == "run" || command == "check" => {
-            run_command(command, path, false)
-        }
-        [command, flag, pack, path]
-            if (command == "run" || command == "check")
-                && flag == "--experimental"
-                && pack == "collections"
-                || pack == "modules" =>
-        {
-            run_command(command, path, pack == "modules")
+        [command, rest @ ..] if (command == "run" || command == "check") && !rest.is_empty() => {
+            let (mut modules, mut text) = (false, false);
+            let mut path = None;
+            let mut i = 0;
+            let mut valid = true;
+            while i < rest.len() {
+                if rest[i] == "--experimental" && i + 1 < rest.len() {
+                    match rest[i + 1].as_str() {
+                        "modules" => modules = true,
+                        "text" => text = true,
+                        "collections" => {}
+                        _ => valid = false,
+                    }
+                    i += 2;
+                } else if path.is_none() {
+                    path = Some(rest[i].as_str());
+                    i += 1;
+                } else {
+                    valid = false;
+                    i += 1;
+                }
+            }
+            match (valid, path) {
+                (true, Some(path)) => run_command(command, path, modules, text),
+                _ => {
+                    eprint!("{USAGE}");
+                    ExitCode::from(2)
+                }
+            }
         }
         _ => {
             eprint!("{USAGE}");
@@ -62,7 +81,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_command(command: &str, path: &str, experimental: bool) -> ExitCode {
+fn run_command(command: &str, path: &str, modules: bool, text: bool) -> ExitCode {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
@@ -78,9 +97,9 @@ fn run_command(command: &str, path: &str, experimental: bool) -> ExitCode {
     let loader = move |module: &str| fs::read_to_string(base.join(module)).ok();
     let result = if command == "run" {
         let mut host = StdoutHost;
-        run_source_with_loader(&source, &mut host, experimental, &loader)
+        run_source_with_loader_packs(&source, &mut host, modules, text, &loader)
     } else {
-        check_source_with_loader(&source, experimental, &loader)
+        check_source_with_loader_packs(&source, modules, text, &loader)
     };
 
     match result {
