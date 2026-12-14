@@ -1,0 +1,18 @@
+define double = function(x: Int) -> Int { x * 2 }
+show(double(21))
+define factor = 10
+define scale = function(x: Int) -> Int { x * factor }
+show(scale(3))
+show(map([1, 2, 3], double))
+show(filter([1, 2, 3, 4], function(x: Int) -> Bool { x > 2 }))
+change ticks = 0
+define ticker = when every(milliseconds(30)) {
+  ticks = ticks + 1
+}
+wait(milliseconds(110))
+stop ticker
+show(ticks >= 2)
+define done = when after(milliseconds(20)) {
+  show("after fired")
+}
+wait(milliseconds(60))
