@@ -2230,6 +2230,7 @@ pub fn load_program(
                             Some(include_str!("../../../stdlib/collections.tc").to_string())
                         }
                         "maths" => Some(include_str!("../../../stdlib/maths.tc").to_string()),
+                        "screen" => Some(include_str!("../../../stdlib/screen.tc").to_string()),
                         _ => None,
                     });
                     let Some(module_source) = embedded.or_else(|| loader(&resolved)) else {
