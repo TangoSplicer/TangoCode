@@ -2173,7 +2173,16 @@ pub fn load_program(
                             span,
                         ));
                     }
-                    let Some(module_source) = loader(&resolved) else {
+                    let stdlib_name = path.strip_prefix("stdlib:").map(|name| name.to_string());
+                    let embedded = stdlib_name.as_deref().and_then(|name| match name {
+                        "text" => Some(include_str!("../../../stdlib/text.tc").to_string()),
+                        "collections" => {
+                            Some(include_str!("../../../stdlib/collections.tc").to_string())
+                        }
+                        "maths" => Some(include_str!("../../../stdlib/maths.tc").to_string()),
+                        _ => None,
+                    });
+                    let Some(module_source) = embedded.or_else(|| loader(&resolved)) else {
                         return Err(Diagnostic::new(codes::MODULE_NOT_FOUND,
                             format!("I cannot find the module `{path}` — check the file name and that it sits beside the file that uses it"), span));
                     };
@@ -2211,6 +2220,14 @@ pub fn load_program(
                         .collect();
                     for stmt in &mut module_statements {
                         rename_private(stmt, &private, &prefix);
+                    }
+                    if let Some(namespace) = &stdlib_name {
+                        // Namespace publics: text.shout, maths.factorial.
+                        // Internal calls rename too, so stdlib code
+                        // keeps working and user names never clash.
+                        for stmt in &mut module_statements {
+                            rename_private(stmt, &module_public, &format!("{namespace}."));
+                        }
                     }
                     merged.extend(module_statements);
                 }
