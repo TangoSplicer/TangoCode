@@ -909,6 +909,18 @@ impl<'a> Interpreter<'a> {
                     scopes.pop();
                     values.push(result?);
                 }
+                Work::Visit(Expr::Interpolated { parts, .. }) => {
+                    let mut out = String::new();
+                    for part in parts {
+                        match part {
+                            tango_syntax::TextPart::Literal(text) => out.push_str(text),
+                            tango_syntax::TextPart::Value(value) => {
+                                out.push_str(&self.evaluate(value, scopes, host)?.to_string());
+                            }
+                        }
+                    }
+                    values.push(Value::Text(out));
+                }
                 Work::Visit(Expr::Map { entries, .. }) => {
                     let mut values_entries: Vec<(Value, Value)> = Vec::new();
                     for (key, value) in entries {
@@ -1116,6 +1128,14 @@ fn is_builtin(name: &str) -> bool {
             | "first"
             | "last"
             | "remove"
+            | "split"
+            | "join"
+            | "trim"
+            | "upper"
+            | "lower"
+            | "starts_with"
+            | "ends_with"
+            | "parse_int"
     )
 }
 
@@ -1304,6 +1324,14 @@ fn builtin(
             _ => return Err(type_error(span)),
         },
         "replace" => match (&args[0], &args[1]) {
+            (Value::Text(text), Value::Text(from)) => match &args[2] {
+                Value::Text(to) => Value::Text(if from.is_empty() {
+                    text.clone()
+                } else {
+                    text.replace(from.as_str(), to)
+                }),
+                _ => return Err(type_error(span)),
+            },
             (Value::List(items), Value::Integer(at)) => {
                 if *at < 0 || *at as usize >= items.len() {
                     Value::Failure(Box::new(Value::Text(format!(
@@ -1338,7 +1366,54 @@ fn builtin(
             }
             _ => return Err(type_error(span)),
         },
+        "split" => match (&args[0], &args[1]) {
+            (Value::Text(text), Value::Text(sep)) => Value::List(if sep.is_empty() {
+                text.chars().map(|c| Value::Text(c.to_string())).collect()
+            } else {
+                text.split(sep.as_str())
+                    .map(|p| Value::Text(p.to_string()))
+                    .collect()
+            }),
+            _ => return Err(type_error(span)),
+        },
+        "join" => match (&args[0], &args[1]) {
+            (Value::List(items), Value::Text(sep)) => Value::Text(
+                items
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(sep),
+            ),
+            _ => return Err(type_error(span)),
+        },
+        "trim" | "upper" | "lower" => match &args[0] {
+            Value::Text(text) => Value::Text(match name {
+                "trim" => text.trim().to_string(),
+                "upper" => text.to_uppercase(),
+                _ => text.to_lowercase(),
+            }),
+            _ => return Err(type_error(span)),
+        },
+        "starts_with" | "ends_with" => match (&args[0], &args[1]) {
+            (Value::Text(text), Value::Text(part)) => Value::Bool(if name == "starts_with" {
+                text.starts_with(part.as_str())
+            } else {
+                text.ends_with(part.as_str())
+            }),
+            _ => return Err(type_error(span)),
+        },
+        "parse_int" => match &args[0] {
+            Value::Text(text) => match text.trim().parse::<i64>() {
+                Ok(n) => Value::Success(Box::new(Value::Integer(n))),
+                Err(_) => failure("that is not a whole number I can read"),
+            },
+            _ => return Err(type_error(span)),
+        },
         "contains" => match &args[0] {
+            Value::Text(text) => match &args[1] {
+                Value::Text(part) => Value::Bool(text.contains(part.as_str())),
+                _ => return Err(type_error(span)),
+            },
             Value::List(items) => Value::Bool(items.contains(&args[1])),
             _ => return Err(type_error(span)),
         },
@@ -1687,6 +1762,13 @@ fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
             rename_expr(right, private, prefix);
         }
         Expr::Unary { inner, .. } => rename_expr(inner, private, prefix),
+        Expr::Interpolated { parts, .. } => {
+            for part in parts {
+                if let tango_syntax::TextPart::Value(value) = part {
+                    rename_expr(value, private, prefix);
+                }
+            }
+        }
         Expr::Try { value, .. } => rename_expr(value, private, prefix),
         Expr::List { items, .. } => {
             for item in items {
@@ -1829,12 +1911,20 @@ pub fn check_source_with_loader(
     experimental_modules: bool,
     loader: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), Diagnostic> {
+    check_source_with_loader_packs(source, experimental_modules, false, loader)
+}
+pub fn check_source_with_loader_packs(
+    source: &str,
+    experimental_modules: bool,
+    experimental_text: bool,
+    loader: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Diagnostic> {
     let program = if experimental_modules {
         load_program(source, loader)?
     } else {
         parse(source)?
     };
-    tango_semantics::check_with_experimental(&program, experimental_modules)
+    tango_semantics::check_with_packs(&program, experimental_modules, experimental_text)
 }
 
 /// Parse, check and run a program (`tango run`). Output happens
@@ -1857,6 +1947,15 @@ pub fn run_source_with_loader(
     experimental_modules: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
+    run_source_with_loader_packs(source, host, experimental_modules, false, loader)
+}
+pub fn run_source_with_loader_packs(
+    source: &str,
+    host: &mut (dyn Host + Send),
+    experimental_modules: bool,
+    experimental_text: bool,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
     // Frame sizes grew with Decimal/Float64 values in slice 2d
@@ -1871,7 +1970,11 @@ pub fn run_source_with_loader(
                 } else {
                     parse(source)?
                 };
-                tango_semantics::check_with_experimental(&program, experimental_modules)?;
+                tango_semantics::check_with_packs(
+                    &program,
+                    experimental_modules,
+                    experimental_text,
+                )?;
                 execute(&program, host)
             })
             .expect("spawn interpreter thread")
@@ -2261,5 +2364,15 @@ mod tests {
         let (result, lines) = run("# nothing yet\n");
         assert!(result.is_ok());
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn text_pack_runs() {
+        let mut host = RecordingHost::default();
+        let result = run_source_with_loader_packs(
+            "define name = \"Jason\"\nshow(\"Hi {name}, {1 + 2}\")\nshow(join(split(\"a,b\", \",\"), \"-\"))",
+            &mut host, false, true, &|_| None);
+        assert!(result.is_ok());
+        assert_eq!(host.lines, vec!["Hi Jason, 3", "a-b"]);
     }
 }
