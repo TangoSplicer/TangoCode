@@ -1,6 +1,6 @@
-# TangoCode specification — slice 2d grammar
+# TangoCode specification — slice 2e grammar
 
-Status: implemented and tested (Work order 2, slice 2d; slices 2a-2c device-verified, 2d pending device test).
+Status: implemented and tested (Work order 2, slice 2e; slices 2a-2d device-verified, 2e pending device test).
 This describes only what exists today.
 
 ```text
@@ -17,6 +17,7 @@ statement  := "define" NAME (":" type)? "=" expression
             | expression
 params     := NAME ":" type ("," NAME ":" type)*
 type       := "Int" | "Decimal" | "Float64" | "Text" | "Bool"
+            | "Result" "<" type "," type ">"
             | "Unit" (return only)
 block      := "{" (statement terminator*)* "}"
 expression := or
@@ -68,8 +69,12 @@ TEXT       := '"' ... '"'   (escapes \n \t \" \\)
 - Reserved: define, change, show, if, else, while, and, or,
   not, break, continue, true, false, function, when, prepare,
   start, await, return, match. Unimplemented reserved words are
-  TC013. Diagnostics: syntax TC001–TC019, runtime TC101–TC106,
+  TC013. Diagnostics: syntax TC001–TC019, runtime TC101–TC106, semantics to TC216,
   semantics TC201–TC211. Checking precedes running.
 
 Not yet implemented: Result/match, modules,
 async/events, division/non-integer numerics, calculator.
+
+- Result per ADR 0007: success/failure constructors need expected
+  type context; match exhaustive with =>; try propagates failure
+  inside Result-returning functions; dropped Result is an error.
