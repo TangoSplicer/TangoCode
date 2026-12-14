@@ -26,6 +26,7 @@ pub enum Type {
     /// The result of doing something (e.g. `show`) rather than
     /// producing a value. It cannot be stored or calculated with.
     Unit,
+    Angle,
     Result(Box<Type>, Box<Type>),
 }
 
@@ -38,6 +39,7 @@ impl Type {
             Type::Text => "Text".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Unit => "Unit".to_string(),
+            Type::Angle => "Angle".to_string(),
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
@@ -67,6 +69,7 @@ fn type_from_name(name: &TypeName) -> Type {
         TypeName::Text => Type::Text,
         TypeName::Bool => Type::Bool,
         TypeName::Unit => Type::Unit,
+        TypeName::Angle => Type::Angle,
         TypeName::Result(ok, err) => {
             Type::Result(Box::new(type_from_name(ok)), Box::new(type_from_name(err)))
         }
@@ -1100,6 +1103,96 @@ fn type_of_call(
             _ => Type::Float64,
         });
     }
+    // Calculator built-ins (ADR 0008). Plain words; domain
+    // errors are failure Results, never crashes.
+    let builtin: Option<(Vec<Type>, Type)> = match name {
+        "power" => Some((
+            vec![Type::Float64, Type::Float64],
+            Type::Result(Box::new(Type::Float64), Box::new(Type::Text)),
+        )),
+        "square_root" | "log10" | "ln" | "exp" => Some((
+            vec![Type::Float64],
+            Type::Result(Box::new(Type::Float64), Box::new(Type::Text)),
+        )),
+        "sin" | "cos" | "tan" => Some((vec![Type::Angle], Type::Float64)),
+        "asin" | "acos" | "atan" => Some((
+            vec![Type::Float64],
+            Type::Result(Box::new(Type::Angle), Box::new(Type::Text)),
+        )),
+        "round" | "floor" | "absolute" => Some((vec![Type::Float64], Type::Float64)),
+        "degrees" | "radians" => Some((vec![Type::Float64], Type::Angle)),
+        "in_degrees" | "in_radians" => Some((vec![Type::Angle], Type::Float64)),
+        "percent" => Some((vec![Type::Decimal], Type::Decimal)),
+        "ask" => Some((
+            vec![Type::Text],
+            Type::Result(Box::new(Type::Text), Box::new(Type::Text)),
+        )),
+        "parse_decimal" => Some((
+            vec![Type::Text],
+            Type::Result(Box::new(Type::Decimal), Box::new(Type::Text)),
+        )),
+        _ => None,
+    };
+    if let Some((params, result)) = builtin {
+        if scope.iter().any(|inner| inner.contains_key(name)) || functions.contains_key(name) {
+            // A user definition shadows the built-in.
+        } else {
+            if args.len() != params.len() {
+                return Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    format!(
+                        "`{name}` needs {} value(s), but this call has {}",
+                        params.len(),
+                        args.len()
+                    ),
+                    span,
+                ));
+            }
+            for (arg, expected) in args.iter().zip(&params) {
+                let actual = type_of(arg, scope, functions, enclosing_return)?;
+                if !accepts(expected, &actual)
+                    && !(*expected == Type::Float64 && matches!(actual, Type::Int | Type::Decimal))
+                {
+                    let hint = if *expected == Type::Angle {
+                        " — write the angle like `degrees(30)` or `radians(pi / 2)`"
+                    } else {
+                        ""
+                    };
+                    return Err(Diagnostic::new(
+                        codes::WRONG_ARGUMENTS,
+                        format!(
+                            "`{name}` expects {}, but this value is {}{hint}",
+                            expected.name(),
+                            actual.name()
+                        ),
+                        arg.span(),
+                    ));
+                }
+            }
+            return Ok(result);
+        }
+    }
+    if name == "text"
+        && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        if args.len() != 1 {
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`text(value)` converts one value to Text",
+                span,
+            ));
+        }
+        let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+        if actual == Type::Unit || matches!(actual, Type::Result(..)) {
+            return Err(Diagnostic::new(
+                codes::TYPE_MISMATCH,
+                "this cannot become Text directly — handle the Result with `match` first",
+                args[0].span(),
+            ));
+        }
+        return Ok(Type::Text);
+    }
     if scope.iter().any(|inner| inner.contains_key(name)) {
         return Err(Diagnostic::new(
             codes::CALLING_A_VALUE,
@@ -1411,6 +1504,13 @@ mod tests {
             err("function f() -> Result<Int, Text> { success(1) }\nshow(try f())").code,
             codes::TRY_MISPLACED
         );
+    }
+
+    #[test]
+    fn angle_and_calculator_builtins_check() {
+        assert!(check_source("show(sin(degrees(30)))").is_ok());
+        assert_eq!(err("show(sin(30))").code, codes::WRONG_ARGUMENTS);
+        assert!(check_source("define a: Angle = degrees(45)\nshow(in_degrees(a))").is_ok());
     }
 
     #[test]
