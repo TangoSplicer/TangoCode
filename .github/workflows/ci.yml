@@ -51,3 +51,12 @@ jobs:
       # Compile check only; APK packaging comes with proof apps.
       - name: Check Android target
         run: cargo check --all-targets --target aarch64-linux-android
+
+  shell-check:
+    name: Shell (wry+tao, Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check shell
+        run: cargo check --manifest-path shell/Cargo.toml
