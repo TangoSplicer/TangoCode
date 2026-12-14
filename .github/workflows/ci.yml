@@ -37,3 +37,17 @@ jobs:
           output="$(cargo run --quiet -- run examples/add.tc)"
           echo "examples/add.tc printed: $output"
           test "$output" = "9"
+
+  android-check:
+    name: Android target (aarch64-linux-android)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      # Foundation rule (ADR 0006): the core must always build
+      # for Android, caught here rather than on Jason's phone.
+      # Compile check only; APK packaging comes with proof apps.
+      - name: Check Android target
+        run: cargo check --all-targets --target aarch64-linux-android
