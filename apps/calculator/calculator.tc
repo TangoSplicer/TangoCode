@@ -1,0 +1,126 @@
+# TangoCode advanced calculator (ADR 0008).
+# Engine written in TangoCode itself; terminal driver below.
+# Type quit at the first prompt to stop.
+
+function divide(top: Decimal, bottom: Decimal) -> Result<Decimal, Text> {
+  if bottom == 0 {
+    return failure("Cannot divide by zero")
+  }
+  success(top / bottom)
+}
+
+function factorial(number: Int) -> Result<Int, Text> {
+  if number < 0 {
+    return failure("Factorial needs zero or above")
+  }
+  if number == 0 {
+    return success(1)
+  }
+  define rest = try factorial(number - 1)
+  success(number * rest)
+}
+
+function percent_of(percent: Decimal, amount: Decimal) -> Decimal {
+  amount * percent / 100
+}
+
+function hypotenuse(a: Float64, b: Float64) -> Result<Float64, Text> {
+  square_root(a * a + b * b)
+}
+
+show("TangoCode calculator — operations: + - * / power root sin cos tan log10 ln factorial percent")
+change running = true
+while running {
+  define first_text = ask("First number (or quit): ")
+  match first_text {
+    success(answer) => {
+      if answer == "quit" {
+        running = false
+      } else {
+        define operation = ask("Operation: ")
+        match operation {
+          success(op) => {
+            if op == "root" or op == "sin" or op == "cos" or op == "tan" or op == "log10" or op == "ln" or op == "factorial" {
+              match parse_decimal(answer) {
+                success(number) => {
+                  if op == "root" {
+                    match square_root(Float64(number)) {
+                      success(result) => show(result)
+                      failure(problem) => show(problem)
+                    }
+                  } else if op == "sin" {
+                    show(sin(degrees(Float64(number))))
+                  } else if op == "cos" {
+                    show(cos(degrees(Float64(number))))
+                  } else if op == "tan" {
+                    show(tan(degrees(Float64(number))))
+                  } else if op == "log10" {
+                    match log10(Float64(number)) {
+                      success(result) => show(result)
+                      failure(problem) => show(problem)
+                    }
+                  } else if op == "ln" {
+                    match ln(Float64(number)) {
+                      success(result) => show(result)
+                      failure(problem) => show(problem)
+                    }
+                  } else {
+                    match factorial(Int(number)) {
+                      success(result) => show(result)
+                      failure(problem) => show(problem)
+                    }
+                  }
+                }
+                failure(problem) => show(problem)
+              }
+            } else {
+              define second_text = ask("Second number: ")
+              match second_text {
+                success(second_answer) => {
+                  match parse_decimal(answer) {
+                    success(first) => {
+                      match parse_decimal(second_answer) {
+                        success(second) => {
+                          if op == "+" {
+                            show(first + second)
+                          } else if op == "-" {
+                            show(first - second)
+                          } else if op == "*" {
+                            show(first * second)
+                          } else if op == "/" {
+                            match divide(first, second) {
+                              success(result) => show(result)
+                              failure(problem) => show(problem)
+                            }
+                          } else if op == "power" {
+                            match power(Float64(first), Float64(second)) {
+                              success(result) => show(result)
+                              failure(problem) => show(problem)
+                            }
+                          } else if op == "percent" {
+                            show(percent_of(first, second))
+                          } else {
+                            show("I do not know that operation")
+                          }
+                        }
+                        failure(problem) => show(problem)
+                      }
+                    }
+                    failure(problem) => show(problem)
+                  }
+                }
+                failure(problem) => show(problem)
+              }
+            }
+          }
+          failure(problem) => show(problem)
+        }
+      }
+    }
+    failure(problem) => {
+      show(problem)
+      running = false
+    }
+  }
+}
+show("Goodbye")
