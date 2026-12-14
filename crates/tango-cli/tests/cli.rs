@@ -69,6 +69,17 @@ fn functions_example_runs_end_to_end() {
 }
 
 #[test]
+fn numerics_example_runs_end_to_end() {
+    let path = temp_program(
+        "numerics",
+        "show(0.1 + 0.2)\nshow(7 / 2)\nshow(7 % 2)\ndefine price: Decimal = 2\nshow(price + 0.5)\nshow(Float64(1) / Float64(4))\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "0.3\n3.5\n1\n2.5\n0.25\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
