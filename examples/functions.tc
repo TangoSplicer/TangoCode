@@ -1,0 +1,9 @@
+function double(score: Int) -> Int {
+  score * 2
+}
+function factorial(n: Int) -> Int {
+  if n <= 1 { return 1 }
+  n * factorial(n - 1)
+}
+show(double(21))
+show(factorial(5))
