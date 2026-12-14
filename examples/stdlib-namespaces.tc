@@ -1,0 +1,7 @@
+use stdlib text
+use stdlib maths
+define shout = "mine"
+show(text.shout("hello"))
+show(shout)
+show(maths.factorial(5))
+show(text.count_words("one two"))
