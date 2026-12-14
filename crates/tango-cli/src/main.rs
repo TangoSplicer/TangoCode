@@ -1,8 +1,8 @@
 //! The `tango` command-line tool.
 //!
-//! Work order 1 commands:
-//!   tango run <file.tc>    parse, evaluate and print the value
-//!   tango check <file.tc>  parse only; report diagnostics
+//! Commands:
+//!   tango run <file.tc>    check and run a program
+//!   tango check <file.tc>  check a program without running it
 //!   tango --help           show usage
 //!   tango --version        show version
 //!
@@ -21,13 +21,16 @@ const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
 
 Usage:
-  tango run <file.tc>    Run a TangoCode program and print its value
+  tango run <file.tc>    Run a TangoCode program
   tango check <file.tc>  Check a program without running it
   tango --help           Show this help
   tango --version        Show the version
 
-Work order 1 grammar (provisional): one integer expression using
-integer literals, + and parentheses, e.g.  2 + 3 + 4
+Example program:
+  define name = \"Jason\"
+  change score = 2 + 3 * 4
+  show(name)
+  show(score)
 ";
 
 fn main() -> ExitCode {
@@ -60,7 +63,7 @@ fn run_command(command: &str, path: &str) -> ExitCode {
 
     let result = if command == "run" {
         let mut host = StdoutHost;
-        run_source(&source, &mut host).map(|_| ())
+        run_source(&source, &mut host)
     } else {
         check_source(&source)
     };
