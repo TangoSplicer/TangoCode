@@ -852,6 +852,10 @@ pub enum Stmt {
         path: String,
         span: Span,
     },
+    Allow {
+        capability: String,
+        span: Span,
+    },
     ForEach {
         name: String,
         name_span: Span,
@@ -886,6 +890,7 @@ impl Stmt {
             | Stmt::Assign { name_span, .. }
             | Stmt::ForEach { name_span, .. } => *name_span,
             Stmt::Expression(expr) => expr.span(),
+            Stmt::Allow { span, .. } => *span,
             Stmt::If { condition, .. } => condition.span(),
             Stmt::While { span, .. }
             | Stmt::Function { span, .. }
@@ -1209,7 +1214,7 @@ impl Parser {
             Some(TokenKind::Reserved(word))
                 if matches!(
                     word.as_str(),
-                    "success" | "failure" | "prepare" | "start" | "stop" | "await"
+                    "success" | "failure" | "prepare" | "start" | "stop" | "await" | "when"
                 ) =>
             {
                 Ok(Stmt::Expression(self.parse_expression(0)?))
@@ -1221,6 +1226,28 @@ impl Parser {
                     format!("`{word}` is a reserved word and is not available yet"),
                     token.span,
                 ))
+            }
+            Some(TokenKind::Name(name)) if name == "allow" => {
+                let keyword = self.advance().expect("peeked");
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Name(capability),
+                        ..
+                    }) => Ok(Stmt::Allow {
+                        capability,
+                        span: keyword.span,
+                    }),
+                    Some(token) => Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write what to allow, like `allow files`",
+                        token.span,
+                    )),
+                    None => Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write what to allow, like `allow files`",
+                        self.end_span(),
+                    )),
+                }
             }
             Some(TokenKind::Name(name)) => {
                 // Assignment is `name = expression`; anything else
@@ -2736,7 +2763,10 @@ mod tests {
 
     #[test]
     fn reserved_words_are_plain_diagnostics() {
-        assert_eq!(err_code("when true"), codes::RESERVED_NOT_YET);
+        assert!(
+            parse("when every(seconds(1)) { show(1) }").is_ok(),
+            "when arrived in 0.20.0"
+        );
         assert_eq!(err_code("define if = 3"), codes::EXPECTED_NAME);
     }
 
