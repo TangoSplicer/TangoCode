@@ -47,6 +47,17 @@ fn first_real_program_runs_end_to_end() {
 }
 
 #[test]
+fn decisions_example_runs_end_to_end() {
+    let path = temp_program(
+        "decisions",
+        "change score = 14\nif score >= 10 {\n  show(\"You win\")\n} else {\n  show(\"Keep going\")\n}\nchange count = 3\nwhile count > 0 {\n  show(count)\n  count = count - 1\n}\nshow(\"Done\")\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "You win\n3\n2\n1\nDone\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
