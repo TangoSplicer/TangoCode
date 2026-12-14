@@ -1,6 +1,10 @@
 # Changelog
 
 
+## 0.15.0 — Text and modules graduated
+- Super-hardening passed (unicode text, empty split/join, parse_int bounds, public/private records, nested paths, interpolation across modules); `join([], ...)` fixed. Text and modules are stable: flags accepted, not required.
+
+
 ## 0.14.0 — Modules super-hardening (still experimental)
 - Transitive publics no longer leak (no silent re-export); nested relative paths resolve beside the importing file; diamond/duplicate `use` merges once; public name clashes TC222; module top-level statements TC223; `use` must be at top TC224; module count/depth limits TC225.
 
