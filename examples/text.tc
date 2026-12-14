@@ -1,0 +1,14 @@
+define name = "Jason"
+define score = 14
+show("Hello {name}, score {score + 1}")
+show("literal {{braces}}")
+define parts = split("a,b,c", ",")
+show(join(parts, " + "))
+show(trim("  padded  "))
+show(upper("tango"))
+show(contains("tango", "ang"))
+show(replace("tango", "t", "T"))
+match parse_int("42") {
+  success(n) => show(n + 1)
+  failure(problem) => show(problem)
+}
