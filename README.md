@@ -6,12 +6,14 @@ Android applications. Development is Termux-first; the compiler and runtime are
 written in Rust; the interpreter comes first, a bytecode engine later,
 native compilation only if measurements justify it.
 
-> **Status: early development, Work order 2 slice 2b.** What exists
+> **Status: early development, Work order 2 slice 2c.** What exists
 > today is a small executable slice, not the language described in the
 > design guide: statements, `define`/`change` bindings, assignment,
 > `show(...)` output, `Text`, checked integer arithmetic (`+ - *`),
 > `Bool`, comparisons, word logic (`and`/`or`/`not`), `if`/`else`,
-> blocks and `while` loops. Everything else — `function`, `when`,
+> blocks, `while` loops, and `function` definitions with typed
+> parameters, final-expression results, `return` and recursion.
+> Everything else — `when`,
 > async tasks,
 > the scientific calculator — is designed but **not yet implemented**.
 > Do not rely on this for anything real yet.

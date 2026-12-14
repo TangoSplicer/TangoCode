@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Work order 2 slice 2c (0.4.0): `function name(param: Type) -> Type`
+  definitions at top level, final expression as result, `return`
+  for early exit, recursion with a 256 call-depth limit (TC103).
+  Parameters are immutable; wrong arguments TC211, result
+  mismatch TC210, `return`/nested function in the wrong place
+  TC209, bad type names TC017, bad function headers TC018.
+  v0.3.0 tagged at 776929f after device verification.
+
 - Work order 2 slice 2b (0.3.0): `Bool` (`true`/`false`),
   comparisons (`== != < <= > >=`, not chainable), word logic
   `and`/`or`/`not` with short-circuiting, `if`/`else`/`else if`,
