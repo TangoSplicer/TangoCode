@@ -1,0 +1,16 @@
+function boil_kettle() -> Text {
+  wait(milliseconds(50))
+  "kettle boiled"
+}
+define kettle = prepare boil_kettle()
+start kettle
+show("making toast meanwhile")
+match await kettle {
+  success(result) => show(result)
+  failure(problem) => show(problem)
+}
+define forgotten = prepare boil_kettle()
+match await forgotten {
+  success(result) => show(result)
+  failure(problem) => show(problem)
+}
