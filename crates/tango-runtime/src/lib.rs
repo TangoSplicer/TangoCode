@@ -14,12 +14,261 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use tango_syntax::{codes, parse, BinaryOp, Diagnostic, Expr, Param, Program, Span, Stmt, UnaryOp};
+use tango_syntax::{
+    codes, parse, BinaryOp, Diagnostic, Expr, Param, Program, Span, Stmt, TypeName, UnaryOp,
+};
+
+/// Exact decimal: coefficient / 10^scale, at most 28
+/// significant digits, rounding half-to-even (ADR 0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decimal {
+    coefficient: i128,
+    scale: i32,
+}
+
+fn digit_count(mut value: i128) -> usize {
+    let mut count = 1;
+    value = value.abs();
+    while value >= 10 {
+        value /= 10;
+        count += 1;
+    }
+    count
+}
+
+fn pow10(exp: u32) -> Option<i128> {
+    10i128.checked_pow(exp)
+}
+
+impl Decimal {
+    pub fn new(coefficient: i128, scale: i32) -> Self {
+        Self { coefficient, scale }.normalized()
+    }
+
+    pub fn from_int(value: i64) -> Self {
+        Self {
+            coefficient: value as i128,
+            scale: 0,
+        }
+    }
+
+    fn normalized(mut self) -> Self {
+        if self.coefficient == 0 {
+            return Self {
+                coefficient: 0,
+                scale: 0,
+            };
+        }
+        while self.scale > 0 && self.coefficient % 10 == 0 {
+            self.coefficient /= 10;
+            self.scale -= 1;
+        }
+        // Round to 28 significant digits, half-to-even.
+        let digits = digit_count(self.coefficient);
+        if digits > 28 {
+            let drop = (digits - 28) as u32;
+            let divisor = pow10(drop).expect("drop is small");
+            let quotient = self.coefficient / divisor;
+            let remainder = (self.coefficient % divisor).abs();
+            let half = divisor / 2;
+            let rounded = if remainder > half || (remainder == half && quotient % 2 != 0) {
+                quotient + self.coefficient.signum()
+            } else {
+                quotient
+            };
+            self.coefficient = rounded;
+            self.scale -= drop as i32;
+            return self.normalized();
+        }
+        self
+    }
+
+    fn aligned(self, target_scale: i32) -> Option<i128> {
+        let diff = target_scale - self.scale;
+        if diff >= 0 {
+            self.coefficient.checked_mul(pow10(diff as u32)?)
+        } else {
+            Some(self.coefficient / pow10((-diff) as u32)?)
+        }
+    }
+
+    pub fn plus(self, other: Self) -> Option<Self> {
+        let scale = self.scale.max(other.scale);
+        // A difference beyond 28 digits cannot affect the
+        // 28-digit result.
+        if (self.scale - other.scale).abs() > 30 {
+            return Some(
+                if self.scale < other.scale {
+                    self
+                } else {
+                    other
+                }
+                .normalized(),
+            );
+        }
+        let left = self.aligned(scale)?;
+        let right = other.aligned(scale)?;
+        Some(Self::new(left.checked_add(right)?, scale))
+    }
+
+    pub fn subtract(self, other: Self) -> Option<Self> {
+        self.plus(Self {
+            coefficient: other.coefficient.checked_neg()?,
+            scale: other.scale,
+        })
+    }
+
+    pub fn multiply(self, other: Self) -> Option<Self> {
+        match self.coefficient.checked_mul(other.coefficient) {
+            Some(coefficient) => Some(Self::new(coefficient, self.scale + other.scale)),
+            None => {
+                // Pre-round both to 14 digits and retry; the
+                // result is then rounded to 28 by normalized().
+                let a = Self::new(self.coefficient, self.scale).rounded_to(14);
+                let b = Self::new(other.coefficient, other.scale).rounded_to(14);
+                let coefficient = a.coefficient.checked_mul(b.coefficient)?;
+                Some(Self::new(coefficient, a.scale + b.scale))
+            }
+        }
+    }
+
+    fn rounded_to(self, digits: usize) -> Self {
+        let current = digit_count(self.coefficient);
+        if current <= digits {
+            return self;
+        }
+        let drop = (current - digits) as u32;
+        let divisor = pow10(drop).expect("drop is small");
+        let quotient = self.coefficient / divisor;
+        let remainder = (self.coefficient % divisor).abs();
+        let half = divisor / 2;
+        let rounded = if remainder > half || (remainder == half && quotient % 2 != 0) {
+            quotient + self.coefficient.signum()
+        } else {
+            quotient
+        };
+        Self {
+            coefficient: rounded,
+            scale: self.scale - drop as i32,
+        }
+        .normalized()
+    }
+
+    pub fn divide(self, other: Self) -> Option<Self> {
+        if other.coefficient == 0 {
+            return None;
+        }
+        if self.coefficient == 0 {
+            return Some(Self::new(0, 0));
+        }
+        let sign = self.coefficient.signum() * other.coefficient.signum();
+        let numerator = self.coefficient.abs();
+        let denominator = other.coefficient.abs();
+        // value = (numerator/denominator) * 10^(other.scale-self.scale)
+        let shift = other.scale - self.scale;
+        let mut digits = String::new();
+        let mut scale: i32 = 0;
+        let integer_part = numerator / denominator;
+        let mut remainder = numerator % denominator;
+        if integer_part > 0 {
+            digits = integer_part.to_string();
+        }
+        while digits.len() < 29 && remainder != 0 {
+            remainder *= 10;
+            let digit = remainder / denominator;
+            remainder %= denominator;
+            scale += 1;
+            if digits.is_empty() && digit == 0 {
+                continue;
+            }
+            digits.push_str(&digit.to_string());
+        }
+        let sticky = remainder != 0;
+        let mut coefficient: i128 = digits.parse().ok()?;
+        // Round the 29th digit half-to-even into 28.
+        if digits.len() > 28 {
+            let last = coefficient % 10;
+            coefficient /= 10;
+            scale -= 1;
+            if last > 5 || (last == 5 && (sticky || coefficient % 2 != 0)) {
+                coefficient += 1;
+            }
+        }
+        Some(Self::new(sign * coefficient, scale - shift))
+    }
+
+    pub fn compare(self, other: Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let left_sign = self.coefficient.signum();
+        let right_sign = other.coefficient.signum();
+        if left_sign != right_sign {
+            return left_sign.cmp(&right_sign);
+        }
+        if left_sign == 0 {
+            return Ordering::Equal;
+        }
+        // Adjusted exponent: position of the decimal point.
+        let left_exp = digit_count(self.coefficient) as i32 - self.scale;
+        let right_exp = digit_count(other.coefficient) as i32 - other.scale;
+        if left_exp != right_exp {
+            return if left_sign > 0 {
+                left_exp.cmp(&right_exp)
+            } else {
+                right_exp.cmp(&left_exp)
+            };
+        }
+        let scale = self.scale.max(other.scale);
+        match (self.aligned(scale), other.aligned(scale)) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            _ => Ordering::Equal,
+        }
+    }
+
+    pub fn to_f64(self) -> f64 {
+        self.coefficient as f64 / 10f64.powi(self.scale)
+    }
+
+    pub fn to_int_exact(self) -> Option<i64> {
+        let value = self.normalized();
+        if value.scale > 0 {
+            return None;
+        }
+        let scaled = value
+            .coefficient
+            .checked_mul(pow10((-value.scale) as u32)?)?;
+        i64::try_from(scaled).ok()
+    }
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let value = self.normalized();
+        if value.coefficient == 0 {
+            return write!(f, "0");
+        }
+        let sign = if value.coefficient < 0 { "-" } else { "" };
+        let digits = value.coefficient.abs().to_string();
+        if value.scale <= 0 {
+            write!(f, "{sign}{digits}{}", "0".repeat((-value.scale) as usize))
+        } else if (digits.len() as i32) > value.scale {
+            let split = digits.len() - value.scale as usize;
+            write!(f, "{sign}{}.{}", &digits[..split], &digits[split..])
+        } else {
+            write!(
+                f,
+                "{sign}0.{}{digits}",
+                "0".repeat(value.scale as usize - digits.len())
+            )
+        }
+    }
+}
 
 /// A runtime value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Integer(i64),
+    Decimal(Decimal),
+    Float(f64),
     Text(String),
     Bool(bool),
     Unit,
@@ -29,6 +278,8 @@ impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Integer(value) => write!(f, "{value}"),
+            Value::Decimal(value) => write!(f, "{value}"),
+            Value::Float(value) => write!(f, "{value:?}"),
             Value::Text(value) => write!(f, "{value}"),
             Value::Bool(value) => write!(f, "{value}"),
             Value::Unit => write!(f, "()"),
@@ -84,6 +335,7 @@ enum Flow {
 
 struct FunctionDef<'a> {
     params: &'a [Param],
+    return_type: TypeName,
     body: &'a [Stmt],
 }
 
@@ -136,22 +388,27 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
-        let (params, body): (Vec<String>, &[Stmt]) = match self.functions.get(name) {
-            Some(def) => (
-                def.params.iter().map(|param| param.name.clone()).collect(),
-                def.body,
-            ),
-            None => {
-                return Err(Diagnostic::new(
-                    codes::UNKNOWN_NAME,
-                    format!("I don't know `{name}` yet"),
-                    span,
-                ));
-            }
-        };
+        let (params, return_type, body): (Vec<(String, TypeName)>, TypeName, &[Stmt]) =
+            match self.functions.get(name) {
+                Some(def) => (
+                    def.params
+                        .iter()
+                        .map(|param| (param.name.clone(), param.ty))
+                        .collect(),
+                    def.return_type,
+                    def.body,
+                ),
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::UNKNOWN_NAME,
+                        format!("I don't know `{name}` yet"),
+                        span,
+                    ));
+                }
+            };
         let mut local: HashMap<String, Value> = HashMap::new();
-        for (param, value) in params.into_iter().zip(args) {
-            local.insert(param, value);
+        for ((param, ty), value) in params.into_iter().zip(args) {
+            local.insert(param, promote(value, ty));
         }
         let mut scopes: Scopes = vec![local];
         self.depth += 1;
@@ -177,7 +434,15 @@ impl<'a> Interpreter<'a> {
             }
         }
         self.depth -= 1;
-        result
+        result.map(|value| promote(value, return_type))
+    }
+}
+
+/// Int promotes to Decimal exactly where Decimal is expected.
+fn promote(value: Value, expected: TypeName) -> Value {
+    match (value, expected) {
+        (Value::Integer(int), TypeName::Decimal) => Value::Decimal(Decimal::from_int(int)),
+        (value, _) => value,
     }
 }
 
@@ -216,8 +481,23 @@ impl<'a> Interpreter<'a> {
         top_level: bool,
     ) -> Result<Flow, Diagnostic> {
         match statement {
-            Stmt::Define { name, value, .. } | Stmt::Change { name, value, .. } => {
+            Stmt::Define {
+                name,
+                annotation,
+                value,
+                ..
+            }
+            | Stmt::Change {
+                name,
+                annotation,
+                value,
+                ..
+            } => {
                 let value = self.evaluate(value, scopes, host)?;
+                let value = match annotation {
+                    Some(ty) => promote(value, *ty),
+                    None => value,
+                };
                 if top_level {
                     self.globals.insert(name.clone(), value);
                 } else {
@@ -232,14 +512,26 @@ impl<'a> Interpreter<'a> {
                 let value = self.evaluate(value, scopes, host)?;
                 let mut assigned = false;
                 for inner in scopes.iter_mut().rev() {
-                    if inner.contains_key(name) {
-                        inner.insert(name.clone(), value.clone());
+                    if let Some(existing) = inner.get(name) {
+                        let value = if matches!(existing, Value::Decimal(_)) {
+                            promote(value.clone(), TypeName::Decimal)
+                        } else {
+                            value.clone()
+                        };
+                        inner.insert(name.clone(), value);
                         assigned = true;
                         break;
                     }
                 }
-                if !assigned && self.globals.contains_key(name) {
-                    self.globals.insert(name.clone(), value);
+                if !assigned {
+                    if let Some(existing) = self.globals.get(name) {
+                        let value = if matches!(existing, Value::Decimal(_)) {
+                            promote(value, TypeName::Decimal)
+                        } else {
+                            value
+                        };
+                        self.globals.insert(name.clone(), value);
+                    }
                 }
                 Ok(Flow::Normal)
             }
@@ -248,10 +540,20 @@ impl<'a> Interpreter<'a> {
                 Ok(Flow::Normal)
             }
             Stmt::Function {
-                name, params, body, ..
+                name,
+                params,
+                return_type,
+                body,
+                ..
             } => {
-                self.functions
-                    .insert(name.clone(), FunctionDef { params, body });
+                self.functions.insert(
+                    name.clone(),
+                    FunctionDef {
+                        params,
+                        return_type: *return_type,
+                        body,
+                    },
+                );
                 Ok(Flow::Normal)
             }
             Stmt::Return { value, .. } => {
@@ -325,6 +627,7 @@ impl<'a> Interpreter<'a> {
             /// is on the stack; visit the right side only if needed.
             Logic(BinaryOp, &'a Expr, Span),
             Show,
+            Convert(&'a str, Span),
             Call(&'a str, usize, Span),
         }
 
@@ -333,10 +636,15 @@ impl<'a> Interpreter<'a> {
         while let Some(work) = stack.pop() {
             match work {
                 Work::Visit(Expr::Integer { value, .. }) => values.push(Value::Integer(*value)),
+                Work::Visit(Expr::Decimal {
+                    coefficient, scale, ..
+                }) => values.push(Value::Decimal(Decimal::new(*coefficient, *scale))),
                 Work::Visit(Expr::Text { value, .. }) => values.push(Value::Text(value.clone())),
                 Work::Visit(Expr::Bool { value, .. }) => values.push(Value::Bool(*value)),
                 Work::Visit(Expr::Name { name, span }) => match self.lookup(name, scopes) {
                     Some(value) => values.push(value),
+                    None if name == "pi" => values.push(Value::Float(std::f64::consts::PI)),
+                    None if name == "e" => values.push(Value::Float(std::f64::consts::E)),
                     None => {
                         return Err(Diagnostic::new(
                             codes::UNKNOWN_NAME,
@@ -368,12 +676,22 @@ impl<'a> Interpreter<'a> {
                     if name == "show" && args.len() == 1 {
                         stack.push(Work::Show);
                         stack.push(Work::Visit(&args[0]));
+                    } else if matches!(name.as_str(), "Int" | "Decimal" | "Float64")
+                        && args.len() == 1
+                        && !self.functions.contains_key(name)
+                    {
+                        stack.push(Work::Convert(name, *span));
+                        stack.push(Work::Visit(&args[0]));
                     } else {
                         stack.push(Work::Call(name, args.len(), *span));
                         for arg in args.iter().rev() {
                             stack.push(Work::Visit(arg));
                         }
                     }
+                }
+                Work::Convert(name, span) => {
+                    let value = values.pop().expect("converted value evaluated");
+                    values.push(convert(name, value, span)?);
                 }
                 Work::Call(name, arg_count, span) => {
                     let args: Vec<Value> = values.split_off(values.len() - arg_count);
@@ -392,6 +710,10 @@ impl<'a> Interpreter<'a> {
                             Some(negated) => values.push(Value::Integer(negated)),
                             None => return Err(overflow(span)),
                         },
+                        (UnaryOp::Negate, Value::Decimal(value)) => values.push(Value::Decimal(
+                            Decimal::new(-value.coefficient, value.scale),
+                        )),
+                        (UnaryOp::Negate, Value::Float(value)) => values.push(Value::Float(-value)),
                         (UnaryOp::Not, Value::Bool(value)) => values.push(Value::Bool(!value)),
                         _ => return Err(type_error(span)),
                     }
@@ -418,35 +740,192 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
-    match (op, left, right) {
-        (BinaryOp::Add, Value::Text(mut left), Value::Text(right)) => {
-            left.push_str(&right);
-            Ok(Value::Text(left))
+fn convert(name: &str, value: Value, span: Span) -> Result<Value, Diagnostic> {
+    let failed = |message: String| Diagnostic::new(codes::CONVERSION_FAILED, message, span);
+    match (name, value) {
+        ("Int", Value::Integer(value)) => Ok(Value::Integer(value)),
+        ("Int", Value::Decimal(value)) => {
+            value.to_int_exact().map(Value::Integer).ok_or_else(|| {
+                failed(format!(
+                    "{value} is not a whole number in Int range, so it cannot become Int"
+                ))
+            })
         }
-        (_, Value::Integer(left), Value::Integer(right)) => match op {
+        ("Int", Value::Float(value)) => {
+            if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+                Ok(Value::Integer(value as i64))
+            } else {
+                Err(failed(format!(
+                    "{value:?} is not a whole number in Int range, so it cannot become Int"
+                )))
+            }
+        }
+        ("Decimal", Value::Integer(value)) => Ok(Value::Decimal(Decimal::from_int(value))),
+        ("Decimal", Value::Decimal(value)) => Ok(Value::Decimal(value)),
+        ("Decimal", Value::Float(value)) => {
+            // Via the shortest text form, so Decimal(0.1) is 0.1.
+            let text = format!("{value:?}");
+            match parse_decimal_text(&text) {
+                Some(decimal) => Ok(Value::Decimal(decimal)),
+                None => Err(failed(format!("{text} cannot become Decimal"))),
+            }
+        }
+        ("Float64", Value::Integer(value)) => Ok(Value::Float(value as f64)),
+        ("Float64", Value::Decimal(value)) => Ok(Value::Float(value.to_f64())),
+        ("Float64", Value::Float(value)) => Ok(Value::Float(value)),
+        _ => Err(type_error(span)),
+    }
+}
+
+fn parse_decimal_text(text: &str) -> Option<Decimal> {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, exp.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => (-1i128, rest),
+        None => (1i128, mantissa),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{whole}{fraction}");
+    let coefficient: i128 = digits.trim_start_matches('0').parse().unwrap_or(0);
+    Some(Decimal::new(
+        sign * coefficient,
+        fraction.len() as i32 - exponent,
+    ))
+}
+
+fn as_decimal(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::Integer(int) => Some(Decimal::from_int(*int)),
+        Value::Decimal(decimal) => Some(*decimal),
+        _ => None,
+    }
+}
+
+fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
+    // Text joining and comparisons of Text/Bool first.
+    match (&left, &right) {
+        (Value::Text(_), Value::Text(_)) if op == BinaryOp::Add => {
+            if let (Value::Text(mut left), Value::Text(right)) = (left, right) {
+                left.push_str(&right);
+                return Ok(Value::Text(left));
+            }
+            unreachable!()
+        }
+        (Value::Text(left), Value::Text(right)) => {
+            return Ok(Value::Bool(compare(op, left.cmp(right))));
+        }
+        (Value::Bool(left), Value::Bool(right)) => {
+            return match op {
+                BinaryOp::Equal => Ok(Value::Bool(left == right)),
+                BinaryOp::NotEqual => Ok(Value::Bool(left != right)),
+                _ => Err(type_error(span)),
+            };
+        }
+        _ => {}
+    }
+    // Float64 arithmetic, checked finite.
+    if let (Value::Float(left), Value::Float(right)) = (&left, &right) {
+        let (left, right) = (*left, *right);
+        return match op {
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
+                if op == BinaryOp::Divide && right == 0.0 {
+                    return Err(Diagnostic::new(
+                        codes::DIVISION_BY_ZERO,
+                        "cannot divide by zero",
+                        span,
+                    ));
+                }
+                let result = match op {
+                    BinaryOp::Add => left + right,
+                    BinaryOp::Subtract => left - right,
+                    BinaryOp::Multiply => left * right,
+                    _ => left / right,
+                };
+                if result.is_finite() {
+                    Ok(Value::Float(result))
+                } else {
+                    Err(Diagnostic::new(
+                        codes::NON_FINITE,
+                        "this calculation overflowed Float64",
+                        span,
+                    ))
+                }
+            }
+            _ => Ok(Value::Bool(compare(
+                op,
+                left.partial_cmp(&right).expect("finite floats compare"),
+            ))),
+        };
+    }
+    // Int arithmetic stays Int, except division.
+    if let (Value::Integer(left), Value::Integer(right)) = (&left, &right) {
+        let (left, right) = (*left, *right);
+        match op {
             BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply => {
                 let result = match op {
                     BinaryOp::Add => left.checked_add(right),
                     BinaryOp::Subtract => left.checked_sub(right),
                     _ => left.checked_mul(right),
                 };
-                match result {
+                return match result {
                     Some(value) => Ok(Value::Integer(value)),
                     None => Err(overflow(span)),
+                };
+            }
+            BinaryOp::Remainder => {
+                if right == 0 {
+                    return Err(Diagnostic::new(
+                        codes::DIVISION_BY_ZERO,
+                        "cannot divide by zero",
+                        span,
+                    ));
+                }
+                return match left.checked_rem(right) {
+                    Some(value) => Ok(Value::Integer(value)),
+                    None => Err(overflow(span)),
+                };
+            }
+            BinaryOp::Divide => {}
+            _ => return Ok(Value::Bool(compare(op, left.cmp(&right)))),
+        }
+    }
+    // Decimal (Int promoted).
+    if let (Some(left), Some(right)) = (as_decimal(&left), as_decimal(&right)) {
+        return match op {
+            BinaryOp::Add => left
+                .plus(right)
+                .map(Value::Decimal)
+                .ok_or_else(|| overflow(span)),
+            BinaryOp::Subtract => left
+                .subtract(right)
+                .map(Value::Decimal)
+                .ok_or_else(|| overflow(span)),
+            BinaryOp::Multiply => left
+                .multiply(right)
+                .map(Value::Decimal)
+                .ok_or_else(|| overflow(span)),
+            BinaryOp::Divide => {
+                if right.coefficient == 0 {
+                    Err(Diagnostic::new(
+                        codes::DIVISION_BY_ZERO,
+                        "cannot divide by zero",
+                        span,
+                    ))
+                } else {
+                    left.divide(right)
+                        .map(Value::Decimal)
+                        .ok_or_else(|| overflow(span))
                 }
             }
-            _ => Ok(Value::Bool(compare(op, left.cmp(&right)))),
-        },
-        (_, Value::Text(left), Value::Text(right)) => {
-            Ok(Value::Bool(compare(op, left.cmp(&right))))
-        }
-        (BinaryOp::Equal, Value::Bool(left), Value::Bool(right)) => Ok(Value::Bool(left == right)),
-        (BinaryOp::NotEqual, Value::Bool(left), Value::Bool(right)) => {
-            Ok(Value::Bool(left != right))
-        }
-        _ => Err(type_error(span)),
+            _ => Ok(Value::Bool(compare(op, left.compare(right)))),
+        };
     }
+    Err(type_error(span))
 }
 
 fn compare(op: BinaryOp, ordering: std::cmp::Ordering) -> bool {
@@ -677,6 +1156,56 @@ mod tests {
     fn runaway_recursion_is_a_diagnostic_not_a_crash() {
         let (result, _) = run("function f(n: Int) -> Int { f(n + 1) }\nshow(f(0))");
         assert_eq!(result.expect_err("must stop").code, codes::CALL_DEPTH_LIMIT);
+    }
+
+    #[test]
+    fn decimal_arithmetic_is_exact() {
+        let (result, lines) = run(
+            "show(0.1 + 0.2)\nshow(7 / 2)\nshow(7 % 2)\nshow(1 + 0.5)\nshow(1 / 3)\nshow(2.50 * 4)",
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            lines,
+            vec![
+                "0.3",
+                "3.5",
+                "1",
+                "1.5",
+                "0.3333333333333333333333333333",
+                "10"
+            ]
+        );
+    }
+
+    #[test]
+    fn division_by_zero_is_a_diagnostic() {
+        for source in [
+            "show(1 / 0)",
+            "show(1 % 0)",
+            "show(Float64(1) / Float64(0))",
+        ] {
+            let (result, lines) = run(source);
+            assert_eq!(
+                result.expect_err("must fail").code,
+                codes::DIVISION_BY_ZERO,
+                "{source}"
+            );
+            assert!(lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn float64_and_conversions_work() {
+        let (result, lines) = run(
+            "show(Float64(1) / Float64(4))\nshow(Int(2.0))\nshow(Decimal(Float64(1) / Float64(10)))\nshow(pi > Float64(3))",
+        );
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["0.25", "2", "0.1", "true"]);
+        let (result, _) = run("show(Int(1.5))");
+        assert_eq!(
+            result.expect_err("must fail").code,
+            codes::CONVERSION_FAILED
+        );
     }
 
     #[test]
