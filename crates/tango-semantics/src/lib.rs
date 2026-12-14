@@ -16,7 +16,7 @@ use tango_syntax::{
     UnaryOp,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub enum Type {
     Int,
     Decimal,
@@ -27,7 +27,42 @@ pub enum Type {
     /// producing a value. It cannot be stored or calculated with.
     Unit,
     Angle,
+    List(Box<Type>),
+    Record(String, Vec<(String, Type)>),
     Result(Box<Type>, Box<Type>),
+}
+
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Type::Record(a, _), Type::Record(b, _)) => a == b,
+            (Type::List(a), Type::List(b)) => a == b,
+            (Type::Result(a1, a2), Type::Result(b1, b2)) => a1 == b1 && a2 == b2,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+thread_local! {
+    static EXPERIMENTAL_COLLECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RECORDS: std::cell::RefCell<std::collections::HashMap<String, Vec<(String, Type)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn experimental() -> bool {
+    EXPERIMENTAL_COLLECTIONS.with(|flag| flag.get())
+}
+
+fn require_experimental(span: Span) -> Result<(), Diagnostic> {
+    if experimental() {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(
+            codes::EXPERIMENTAL_REQUIRED,
+            "collections and records are experimental — run with `--experimental collections` to try them",
+            span,
+        ))
+    }
 }
 
 impl Type {
@@ -40,6 +75,8 @@ impl Type {
             Type::Bool => "Bool".to_string(),
             Type::Unit => "Unit".to_string(),
             Type::Angle => "Angle".to_string(),
+            Type::List(inner) => format!("List<{}>", inner.name()),
+            Type::Record(name, _) => name.clone(),
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
@@ -70,6 +107,12 @@ fn type_from_name(name: &TypeName) -> Type {
         TypeName::Bool => Type::Bool,
         TypeName::Unit => Type::Unit,
         TypeName::Angle => Type::Angle,
+        TypeName::List(inner) => Type::List(Box::new(type_from_name(inner))),
+        TypeName::Named(name) => {
+            let fields =
+                RECORDS.with(|records| records.borrow().get(name).cloned().unwrap_or_default());
+            Type::Record(name.clone(), fields)
+        }
         TypeName::Result(ok, err) => {
             Type::Result(Box::new(type_from_name(ok)), Box::new(type_from_name(err)))
         }
@@ -99,6 +142,15 @@ struct Context {
 type Scopes = Vec<HashMap<String, Binding>>;
 
 pub fn check(program: &Program) -> Result<(), Diagnostic> {
+    check_with_experimental(program, false)
+}
+
+pub fn check_with_experimental(
+    program: &Program,
+    experimental_collections: bool,
+) -> Result<(), Diagnostic> {
+    EXPERIMENTAL_COLLECTIONS.with(|flag| flag.set(experimental_collections));
+    RECORDS.with(|records| records.borrow_mut().clear());
     let mut scopes: Scopes = vec![HashMap::new()];
     let mut functions: Functions = HashMap::new();
     let context = Context {
@@ -263,6 +315,58 @@ fn check_statement(
             functions,
             context,
         ),
+        Stmt::ForEach {
+            name,
+            iterable,
+            body,
+            span,
+            ..
+        } => {
+            require_experimental(*span)?;
+            let iterable_type = type_of(iterable, scope, functions, context.return_type.as_ref())?;
+            let Type::List(element) = iterable_type else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "`for each` walks a list, but this is {}",
+                        iterable_type.name()
+                    ),
+                    iterable.span(),
+                ));
+            };
+            scope.push(std::collections::HashMap::from([(
+                name.clone(),
+                Binding {
+                    mutable: false,
+                    ty: *element,
+                    parameter: false,
+                },
+            )]));
+            let result = check_block(
+                body,
+                scope,
+                functions,
+                Context {
+                    loop_depth: context.loop_depth + 1,
+                    ..context.clone()
+                },
+            );
+            scope.pop();
+            result
+        }
+        Stmt::RecordDecl {
+            name, fields, span, ..
+        } => {
+            require_experimental(*span)?;
+            let field_types: Vec<(String, Type)> = fields
+                .iter()
+                .map(|field| (field.name.clone(), type_from_name(&field.ty)))
+                .collect();
+            RECORDS.with(|records| {
+                records.borrow_mut().insert(name.clone(), field_types);
+            });
+            Ok(())
+        }
         Stmt::Return { value, span } => {
             let Some(expected) = context.return_type else {
                 return Err(Diagnostic::new(
@@ -841,6 +945,127 @@ fn type_of(
                     }
                 }
             }
+            Work::Visit(Expr::List { items, span }) => {
+                require_experimental(*span)?;
+                let mut element: Option<Type> = None;
+                for item in items {
+                    let item_type = type_of(item, scope, functions, enclosing_return)?;
+                    match &element {
+                        None => element = Some(item_type),
+                        Some(want) if !accepts(want, &item_type) => {
+                            return Err(Diagnostic::new(
+                                codes::TYPE_MISMATCH,
+                                format!(
+                                    "every item in a list must be the same type — this one is {}, earlier items are {}",
+                                    item_type.name(),
+                                    want.name()
+                                ),
+                                item.span(),
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+                types.push(Type::List(Box::new(element.unwrap_or(Type::Int))));
+            }
+            Work::Visit(Expr::Index {
+                target,
+                index,
+                span,
+            }) => {
+                require_experimental(*span)?;
+                let target_type = type_of(target, scope, functions, enclosing_return)?;
+                let index_type = type_of(index, scope, functions, enclosing_return)?;
+                if index_type != Type::Int {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        "a list index must be an Int, like `scores[0]`",
+                        index.span(),
+                    ));
+                }
+                match target_type {
+                    Type::List(element) => types.push(*element),
+                    other => {
+                        return Err(Diagnostic::new(
+                            codes::TYPE_MISMATCH,
+                            format!("only a list can be indexed, but this is {}", other.name()),
+                            target.span(),
+                        ))
+                    }
+                }
+            }
+            Work::Visit(Expr::Property {
+                target,
+                field,
+                span,
+            }) => {
+                require_experimental(*span)?;
+                let target_type = type_of(target, scope, functions, enclosing_return)?;
+                match target_type {
+                    Type::Record(record_name, fields) => {
+                        match fields.iter().find(|(name, _)| name == field) {
+                            Some((_, ty)) => types.push(ty.clone()),
+                            None => {
+                                return Err(Diagnostic::new(
+                                    codes::UNKNOWN_NAME,
+                                    format!("`{record_name}` has no field `{field}`"),
+                                    *span,
+                                ))
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(Diagnostic::new(
+                            codes::TYPE_MISMATCH,
+                            format!("only a record has fields, but this is {}", other.name()),
+                            target.span(),
+                        ))
+                    }
+                }
+            }
+            Work::Visit(Expr::RecordValue { name, fields, span }) => {
+                require_experimental(*span)?;
+                let declared = RECORDS.with(|records| records.borrow().get(name).cloned());
+                let Some(declared) = declared else {
+                    return Err(Diagnostic::new(
+                        codes::UNKNOWN_NAME,
+                        format!("I don't know a record called `{name}` — declare it first with `record {name} {{ ... }}`"),
+                        *span,
+                    ));
+                };
+                for (field_name, expected) in &declared {
+                    match fields.iter().find(|(n, _)| n == field_name) {
+                        Some((_, value)) => {
+                            let actual = type_of_expected(
+                                value,
+                                Some(expected),
+                                scope,
+                                functions,
+                                enclosing_return,
+                            )?;
+                            if !accepts(expected, &actual) {
+                                return Err(Diagnostic::new(
+                                    codes::TYPE_MISMATCH,
+                                    format!(
+                                        "`{name}.{field_name}` must be {}, but this value is {}",
+                                        expected.name(),
+                                        actual.name()
+                                    ),
+                                    value.span(),
+                                ));
+                            }
+                        }
+                        None => {
+                            return Err(Diagnostic::new(
+                                codes::TYPE_MISMATCH,
+                                format!("`{name}` needs a `{field_name}` field"),
+                                *span,
+                            ))
+                        }
+                    }
+                }
+                types.push(Type::Record(name.clone(), declared));
+            }
             Work::Visit(Expr::Integer { .. }) => types.push(Type::Int),
             Work::Visit(Expr::Decimal { .. }) => types.push(Type::Decimal),
             Work::Visit(Expr::Text { .. }) => types.push(Type::Text),
@@ -1105,6 +1330,50 @@ fn type_of_call(
     }
     // Calculator built-ins (ADR 0008). Plain words; domain
     // errors are failure Results, never crashes.
+    if matches!(name, "length" | "append" | "contains")
+        && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        require_experimental(span)?;
+        if name == "length" && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if matches!(actual, Type::List(_)) || actual == Type::Text {
+                return Ok(Type::Int);
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`length` counts a list or Text",
+                args[0].span(),
+            ));
+        }
+        if args.len() == 2 {
+            let list_type = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::List(element) = &list_type {
+                let actual = type_of(&args[1], scope, functions, enclosing_return)?;
+                if !accepts(element, &actual) {
+                    return Err(Diagnostic::new(
+                        codes::WRONG_ARGUMENTS,
+                        format!(
+                            "this list holds {}, but this value is {}",
+                            element.name(),
+                            actual.name()
+                        ),
+                        args[1].span(),
+                    ));
+                }
+                return Ok(if name == "append" {
+                    list_type
+                } else {
+                    Type::Bool
+                });
+            }
+        }
+        return Err(Diagnostic::new(
+            codes::WRONG_ARGUMENTS,
+            format!("`{name}` works on a list — check the values given"),
+            span,
+        ));
+    }
     let builtin: Option<(Vec<Type>, Type)> = match name {
         "power" => Some((
             vec![Type::Float64, Type::Float64],
@@ -1123,6 +1392,7 @@ fn type_of_call(
         "degrees" | "radians" => Some((vec![Type::Float64], Type::Angle)),
         "in_degrees" | "in_radians" => Some((vec![Type::Angle], Type::Float64)),
         "percent" => Some((vec![Type::Decimal], Type::Decimal)),
+        "length" | "append" | "contains" => None, // handled below
         "ask" => Some((
             vec![Type::Text],
             Type::Result(Box::new(Type::Text), Box::new(Type::Text)),
@@ -1511,6 +1781,19 @@ mod tests {
         assert!(check_source("show(sin(degrees(30)))").is_ok());
         assert_eq!(err("show(sin(30))").code, codes::WRONG_ARGUMENTS);
         assert!(check_source("define a: Angle = degrees(45)\nshow(in_degrees(a))").is_ok());
+    }
+
+    #[test]
+    fn collections_need_experimental_flag() {
+        assert_eq!(
+            err("define scores = [1, 2, 3]").code,
+            codes::EXPERIMENTAL_REQUIRED
+        );
+        let program = parse(
+            "record Person { name: Text, age: Int }\ndefine people = [Person { name: \"Jason\", age: 36 }]\nfor each person in people { show(person.name) }",
+        )
+        .expect("parses");
+        assert!(check_with_experimental(&program, true).is_ok());
     }
 
     #[test]
