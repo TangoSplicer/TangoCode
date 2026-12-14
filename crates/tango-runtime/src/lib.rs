@@ -305,6 +305,7 @@ pub enum Value {
     Angle(f64),
     List(Vec<Value>),
     Record(String, Vec<(String, Value)>),
+    Map(Vec<(Value, Value)>),
 }
 
 impl fmt::Display for Value {
@@ -327,6 +328,16 @@ impl fmt::Display for Value {
                     write!(f, "{item}")?;
                 }
                 write!(f, "]")
+            }
+            Value::Map(entries) => {
+                write!(f, "{{")?;
+                for (index, (key, value)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, " {key}: {value}")?;
+                }
+                write!(f, " }}")
             }
             Value::Record(name, fields) => {
                 write!(f, "{name} {{")?;
@@ -848,24 +859,40 @@ impl<'a> Interpreter<'a> {
                     let matched = self.evaluate(value, scopes, host)?;
                     let mut chosen = None;
                     for branch in branches {
-                        let binding = match (&branch.pattern, &matched) {
+                        let bindings: Vec<(String, Value)> = match (&branch.pattern, &matched) {
                             (Pattern::Success(name, _), Value::Success(inner)) => {
-                                Some((name.clone(), (**inner).clone()))
+                                vec![(name.clone(), (**inner).clone())]
                             }
                             (Pattern::Failure(name, _), Value::Failure(inner)) => {
-                                Some((name.clone(), (**inner).clone()))
+                                vec![(name.clone(), (**inner).clone())]
                             }
-                            (Pattern::Wildcard(_), _) => None,
+                            (
+                                Pattern::Record {
+                                    name: pattern_name,
+                                    fields: pattern_fields,
+                                    ..
+                                },
+                                Value::Record(record_name, record_fields),
+                            ) if pattern_name == record_name => pattern_fields
+                                .iter()
+                                .filter_map(|(field, binding)| {
+                                    record_fields
+                                        .iter()
+                                        .find(|(n, _)| n == field)
+                                        .map(|(_, v)| (binding.clone(), v.clone()))
+                                })
+                                .collect(),
+                            (Pattern::Wildcard(_), _) => Vec::new(),
                             _ => continue,
                         };
-                        chosen = Some((branch, binding));
+                        chosen = Some((branch, bindings));
                         break;
                     }
-                    let Some((branch, binding)) = chosen else {
+                    let Some((branch, bindings)) = chosen else {
                         return Err(type_error(value.span()).into());
                     };
                     let mut frame = HashMap::new();
-                    if let Some((name, inner)) = binding {
+                    for (name, inner) in bindings {
                         frame.insert(name, inner);
                     }
                     scopes.push(frame);
@@ -881,6 +908,19 @@ impl<'a> Interpreter<'a> {
                     };
                     scopes.pop();
                     values.push(result?);
+                }
+                Work::Visit(Expr::Map { entries, .. }) => {
+                    let mut values_entries: Vec<(Value, Value)> = Vec::new();
+                    for (key, value) in entries {
+                        let key = self.evaluate(key, scopes, host)?;
+                        let value = self.evaluate(value, scopes, host)?;
+                        if let Some(existing) = values_entries.iter_mut().find(|(k, _)| *k == key) {
+                            existing.1 = value;
+                        } else {
+                            values_entries.push((key, value));
+                        }
+                    }
+                    values.push(Value::Map(values_entries));
                 }
                 Work::Visit(Expr::List { items, .. }) => {
                     let mut values_list = Vec::new();
@@ -910,6 +950,16 @@ impl<'a> Interpreter<'a> {
                                 .into());
                             }
                             values.push(items[at as usize].clone());
+                        }
+                        (Value::Map(entries), key) => {
+                            match entries.iter().find(|(k, _)| *k == key) {
+                                Some((_, value)) => {
+                                    values.push(Value::Success(Box::new(value.clone())))
+                                }
+                                None => values.push(Value::Failure(Box::new(Value::Text(
+                                    format!("no entry for {key} in this map"),
+                                )))),
+                            }
                         }
                         _ => return Err(type_error(*span).into()),
                     }
@@ -1058,6 +1108,9 @@ fn is_builtin(name: &str) -> bool {
             | "length"
             | "append"
             | "contains"
+            | "keys"
+            | "has"
+            | "put"
     )
 }
 
@@ -1191,6 +1244,7 @@ fn builtin(
         "text" => Value::Text(args[0].to_string()),
         "length" => match &args[0] {
             Value::List(items) => Value::Integer(items.len() as i64),
+            Value::Map(entries) => Value::Integer(entries.len() as i64),
             Value::Text(text) => Value::Integer(text.chars().count() as i64),
             _ => return Err(type_error(span)),
         },
@@ -1199,6 +1253,26 @@ fn builtin(
                 let mut next = items.clone();
                 next.push(args[1].clone());
                 Value::List(next)
+            }
+            _ => return Err(type_error(span)),
+        },
+        "keys" => match &args[0] {
+            Value::Map(entries) => Value::List(entries.iter().map(|(k, _)| k.clone()).collect()),
+            _ => return Err(type_error(span)),
+        },
+        "has" => match &args[0] {
+            Value::Map(entries) => Value::Bool(entries.iter().any(|(k, _)| *k == args[1])),
+            _ => return Err(type_error(span)),
+        },
+        "put" => match &args[0] {
+            Value::Map(entries) => {
+                let mut next = entries.clone();
+                if let Some(existing) = next.iter_mut().find(|(k, _)| *k == args[1]) {
+                    existing.1 = args[2].clone();
+                } else {
+                    next.push((args[1].clone(), args[2].clone()));
+                }
+                Value::Map(next)
             }
             _ => return Err(type_error(span)),
         },
@@ -1746,6 +1820,27 @@ mod tests {
         )
         .expect("runs");
         assert_eq!(host.lines, vec!["Jason", "Jen", "2", "36"]);
+    }
+
+    #[test]
+    fn maps_patterns_and_structured_errors_run() {
+        let mut host = RecordingHost::default();
+        run_source_experimental(
+            "record Problem { message: Text, code: Int }\nrecord Person { name: Text, age: Int }\nfunction lookup(ages: Map<Text, Int>, name: Text) -> Result<Int, Problem> { match ages[name] { success(age) => success(age) failure(problem) => failure(Problem { message: problem, code: 404 }) } }\ndefine ages = {\"Jason\": 36}\nmatch lookup(ages, \"Jason\") { success(age) => show(age) failure(problem) => show(problem.message) }\nmatch lookup(ages, \"Nobody\") { success(age) => show(age) failure(problem) => match problem { Problem { message: m, code: c } => show(m + \" (\" + text(c) + \")\") } }\ndefine person = Person { name: \"Jen\", age: 35 }\nmatch person { Person { name: n, age: a } => show(n + \" is \" + text(a)) }\nshow(keys(ages))\nshow(has(ages, \"Jason\"))",
+            &mut host,
+            true,
+        )
+        .expect("runs");
+        assert_eq!(
+            host.lines,
+            vec![
+                "36",
+                "no entry for Nobody in this map (404)",
+                "Jen is 35",
+                "[Jason]",
+                "true"
+            ]
+        );
     }
 
     #[test]
