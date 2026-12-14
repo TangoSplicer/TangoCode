@@ -3,8 +3,8 @@
 //! Commands:
 //!   tango run <file.tc>    check and run a program
 //!   tango check <file.tc>  check a program without running it
-//!   tango --help           show usage
-//!   tango --version        show version
+//!   tango help             show usage
+//!   tango version          show version
 //!
 //! Exit codes: 0 success, 1 the program had a diagnostic,
 //! 2 usage or file error. No external crates: argument handling
@@ -32,8 +32,12 @@ Usage:
   tango fix [file.tc]      Apply the safe fix an error suggests
   tango explain <code>     Explain an error code, e.g. tango explain TC202
   tango help <word>        Help for a word, e.g. tango help show
-  tango --help           Show this help
-  tango --version        Show the version
+  tango benchmark        Time the language on this device
+  tango build for linux  Build for linux, windows or android
+  tango help             Show this help
+  tango version          Show the version
+
+Trying an experimental pack: tango run file.tc trying text
 
 Example program:
   define name = \"Jason\"
@@ -45,17 +49,18 @@ Example program:
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
-        [flag] if flag == "--help" || flag == "-h" => {
+        [flag] if flag == "help" || flag == "--help" || flag == "-h" => {
             print!("{USAGE}");
             ExitCode::SUCCESS
         }
-        [flag] if flag == "--version" || flag == "-V" => {
+        [flag] if flag == "version" || flag == "--version" || flag == "-V" => {
             println!("tango {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         [] => guided_menu(),
         [command] if command == "try" => try_scratchpad(),
         [command] if command == "benchmark" => benchmark(),
+        [command, word, platform] if command == "build" && word == "for" => build_for(platform),
         [command, name] if command == "new" => new_program(name),
         [command, code] if command == "explain" => explain(code),
         [command, word] if command == "help" => help_word(word),
@@ -79,7 +84,7 @@ fn main() -> ExitCode {
             let mut i = 0;
             let mut valid = true;
             while i < rest.len() {
-                if rest[i] == "--experimental" && i + 1 < rest.len() {
+                if (rest[i] == "trying" || rest[i] == "--experimental") && i + 1 < rest.len() {
                     match rest[i + 1].as_str() {
                         "modules" => modules = true,
                         "text" => text = true,
@@ -408,4 +413,34 @@ fn benchmark() -> ExitCode {
         println!("  {name}: {:.3}s", times[1].as_secs_f64());
     }
     ExitCode::SUCCESS
+}
+
+fn build_for(platform: &str) -> ExitCode {
+    let (target, label) = match platform {
+        "linux" => ("x86_64-unknown-linux-gnu", "Linux"),
+        "windows" => ("x86_64-pc-windows-gnu", "Windows"),
+        "android" => ("aarch64-linux-android", "Android"),
+        other => {
+            eprintln!("I can build for linux, windows or android — not `{other}`.");
+            return ExitCode::from(2);
+        }
+    };
+    println!("Building TangoCode for {label} ({target})...");
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--release", "--target", target])
+        .status();
+    match status {
+        Ok(status) if status.success() => {
+            println!("Built for {label}. The tango program is in target/{target}/release/");
+            ExitCode::SUCCESS
+        }
+        Ok(_) => {
+            eprintln!("That build did not finish. The {label} tools may not be installed yet — CI builds all three on every push.");
+            ExitCode::from(1)
+        }
+        Err(error) => {
+            eprintln!("could not start cargo: {error}");
+            ExitCode::from(2)
+        }
+    }
 }
