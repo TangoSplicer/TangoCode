@@ -14,13 +14,14 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use tango_syntax::{codes, parse, BinaryOp, Diagnostic, Expr, Program, Span, Stmt};
+use tango_syntax::{codes, parse, BinaryOp, Diagnostic, Expr, Program, Span, Stmt, UnaryOp};
 
 /// A runtime value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Integer(i64),
     Text(String),
+    Bool(bool),
     Unit,
 }
 
@@ -29,6 +30,7 @@ impl fmt::Display for Value {
         match self {
             Value::Integer(value) => write!(f, "{value}"),
             Value::Text(value) => write!(f, "{value}"),
+            Value::Bool(value) => write!(f, "{value}"),
             Value::Unit => write!(f, "()"),
         }
     }
@@ -62,36 +64,126 @@ impl Host for RecordingHost {
     }
 }
 
+/// Maximum iterations of one `while` loop execution. A beginner's
+/// infinite loop is a plain diagnostic, not a hang; a game loop
+/// will be host-driven, not an unbounded `while` (ADR 0003).
+pub const MAX_LOOP_ITERATIONS: usize = 1_000_000;
+
+type Scopes = Vec<HashMap<String, Value>>;
+
+enum Flow {
+    Normal,
+    Break,
+    Continue,
+}
+
 /// Execute a checked program.
 pub fn execute(program: &Program, host: &mut dyn Host) -> Result<(), Diagnostic> {
-    let mut environment: HashMap<String, Value> = HashMap::new();
+    let mut scopes: Scopes = vec![HashMap::new()];
     for statement in &program.statements {
-        execute_statement(statement, &mut environment, host)?;
+        execute_statement(statement, &mut scopes, host)?;
     }
     Ok(())
 }
 
-fn execute_statement(
-    statement: &Stmt,
-    environment: &mut HashMap<String, Value>,
+fn execute_block(
+    statements: &[Stmt],
+    scopes: &mut Scopes,
     host: &mut dyn Host,
-) -> Result<(), Diagnostic> {
-    match statement {
-        Stmt::Define { name, value, .. } | Stmt::Change { name, value, .. } => {
-            let value = evaluate(value, environment, host)?;
-            environment.insert(name.clone(), value);
-            Ok(())
-        }
-        Stmt::Assign { name, value, .. } => {
-            let value = evaluate(value, environment, host)?;
-            environment.insert(name.clone(), value);
-            Ok(())
-        }
-        Stmt::Expression(expr) => {
-            evaluate(expr, environment, host)?;
-            Ok(())
+) -> Result<Flow, Diagnostic> {
+    scopes.push(HashMap::new());
+    let mut flow = Flow::Normal;
+    let mut result = Ok(());
+    for statement in statements {
+        match execute_statement(statement, scopes, host) {
+            Ok(Flow::Normal) => {}
+            Ok(other) => {
+                flow = other;
+                break;
+            }
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
         }
     }
+    scopes.pop();
+    result.map(|_| flow)
+}
+
+fn execute_statement(
+    statement: &Stmt,
+    scopes: &mut Scopes,
+    host: &mut dyn Host,
+) -> Result<Flow, Diagnostic> {
+    match statement {
+        Stmt::Define { name, value, .. } | Stmt::Change { name, value, .. } => {
+            let value = evaluate(value, scopes, host)?;
+            scopes
+                .last_mut()
+                .expect("a scope exists")
+                .insert(name.clone(), value);
+            Ok(Flow::Normal)
+        }
+        Stmt::Assign { name, value, .. } => {
+            let value = evaluate(value, scopes, host)?;
+            for inner in scopes.iter_mut().rev() {
+                if inner.contains_key(name) {
+                    inner.insert(name.clone(), value);
+                    break;
+                }
+            }
+            Ok(Flow::Normal)
+        }
+        Stmt::Expression(expr) => {
+            evaluate(expr, scopes, host)?;
+            Ok(Flow::Normal)
+        }
+        Stmt::If {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            if truthy(&evaluate(condition, scopes, host)?) {
+                execute_block(then_block, scopes, host)
+            } else if let Some(else_block) = else_block {
+                execute_block(else_block, scopes, host)
+            } else {
+                Ok(Flow::Normal)
+            }
+        }
+        Stmt::While {
+            condition,
+            body,
+            span,
+        } => {
+            let mut iterations = 0usize;
+            while truthy(&evaluate(condition, scopes, host)?) {
+                iterations += 1;
+                if iterations > MAX_LOOP_ITERATIONS {
+                    return Err(Diagnostic::new(
+                        codes::LOOP_LIMIT,
+                        format!(
+                            "this loop ran more than {MAX_LOOP_ITERATIONS} times and was stopped — \
+                             check that its condition can become false, or add `break`"
+                        ),
+                        *span,
+                    ));
+                }
+                match execute_block(body, scopes, host)? {
+                    Flow::Break => break,
+                    Flow::Normal | Flow::Continue => {}
+                }
+            }
+            Ok(Flow::Normal)
+        }
+        Stmt::Break { .. } => Ok(Flow::Break),
+        Stmt::Continue { .. } => Ok(Flow::Continue),
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    matches!(value, Value::Bool(true))
 }
 
 /// Evaluate an expression. Iterative, with an explicit stack, so a
@@ -100,15 +192,14 @@ fn execute_statement(
 /// wrap or a panic. Semantic checking has already ruled out type
 /// and name errors; the defensive diagnostics here exist so that
 /// even a bug produces a diagnostic instead of a crash.
-pub fn evaluate(
-    expr: &Expr,
-    environment: &HashMap<String, Value>,
-    host: &mut dyn Host,
-) -> Result<Value, Diagnostic> {
+pub fn evaluate(expr: &Expr, scopes: &Scopes, host: &mut dyn Host) -> Result<Value, Diagnostic> {
     enum Work<'a> {
         Visit(&'a Expr),
         Binary(BinaryOp, Span),
-        Negate(Span),
+        Unary(UnaryOp, Span),
+        /// Short-circuit decision for `and`/`or`: the left value
+        /// is on the stack; visit the right side only if needed.
+        Logic(BinaryOp, &'a Expr, Span),
         Show,
     }
 
@@ -118,28 +209,36 @@ pub fn evaluate(
         match work {
             Work::Visit(Expr::Integer { value, .. }) => values.push(Value::Integer(*value)),
             Work::Visit(Expr::Text { value, .. }) => values.push(Value::Text(value.clone())),
-            Work::Visit(Expr::Name { name, span }) => match environment.get(name) {
-                Some(value) => values.push(value.clone()),
-                None => {
-                    return Err(Diagnostic::new(
-                        codes::UNKNOWN_NAME,
-                        format!("I don't know `{name}` yet"),
-                        *span,
-                    ));
+            Work::Visit(Expr::Bool { value, .. }) => values.push(Value::Bool(*value)),
+            Work::Visit(Expr::Name { name, span }) => {
+                match scopes.iter().rev().find_map(|inner| inner.get(name)) {
+                    Some(value) => values.push(value.clone()),
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::UNKNOWN_NAME,
+                            format!("I don't know `{name}` yet"),
+                            *span,
+                        ));
+                    }
                 }
-            },
+            }
             Work::Visit(Expr::Binary {
                 op,
                 left,
                 right,
                 span,
             }) => {
-                stack.push(Work::Binary(*op, *span));
-                stack.push(Work::Visit(right));
-                stack.push(Work::Visit(left));
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    stack.push(Work::Logic(*op, right, *span));
+                    stack.push(Work::Visit(left));
+                } else {
+                    stack.push(Work::Binary(*op, *span));
+                    stack.push(Work::Visit(right));
+                    stack.push(Work::Visit(left));
+                }
             }
-            Work::Visit(Expr::Negate { inner, span }) => {
-                stack.push(Work::Negate(*span));
+            Work::Visit(Expr::Unary { op, inner, span }) => {
+                stack.push(Work::Unary(*op, *span));
                 stack.push(Work::Visit(inner));
             }
             Work::Visit(Expr::Call { name, args, span }) => {
@@ -159,13 +258,25 @@ pub fn evaluate(
                 let left = values.pop().expect("left operand evaluated");
                 values.push(binary_value(op, left, right, span)?);
             }
-            Work::Negate(span) => {
+            Work::Unary(op, span) => {
                 let inner = values.pop().expect("operand evaluated");
-                match inner {
-                    Value::Integer(value) => match value.checked_neg() {
+                match (op, inner) {
+                    (UnaryOp::Negate, Value::Integer(value)) => match value.checked_neg() {
                         Some(negated) => values.push(Value::Integer(negated)),
                         None => return Err(overflow(span)),
                     },
+                    (UnaryOp::Not, Value::Bool(value)) => values.push(Value::Bool(!value)),
+                    _ => return Err(type_error(span)),
+                }
+            }
+            Work::Logic(op, right, span) => {
+                let left = values.pop().expect("left operand evaluated");
+                match (op, left) {
+                    (BinaryOp::And, Value::Bool(false)) => values.push(Value::Bool(false)),
+                    (BinaryOp::Or, Value::Bool(true)) => values.push(Value::Bool(true)),
+                    (BinaryOp::And, Value::Bool(true)) | (BinaryOp::Or, Value::Bool(false)) => {
+                        stack.push(Work::Visit(right));
+                    }
                     _ => return Err(type_error(span)),
                 }
             }
@@ -185,18 +296,41 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
             left.push_str(&right);
             Ok(Value::Text(left))
         }
-        (_, Value::Integer(left), Value::Integer(right)) => {
-            let result = match op {
-                BinaryOp::Add => left.checked_add(right),
-                BinaryOp::Subtract => left.checked_sub(right),
-                BinaryOp::Multiply => left.checked_mul(right),
-            };
-            match result {
-                Some(value) => Ok(Value::Integer(value)),
-                None => Err(overflow(span)),
+        (_, Value::Integer(left), Value::Integer(right)) => match op {
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply => {
+                let result = match op {
+                    BinaryOp::Add => left.checked_add(right),
+                    BinaryOp::Subtract => left.checked_sub(right),
+                    _ => left.checked_mul(right),
+                };
+                match result {
+                    Some(value) => Ok(Value::Integer(value)),
+                    None => Err(overflow(span)),
+                }
             }
+            _ => Ok(Value::Bool(compare(op, left.cmp(&right)))),
+        },
+        (_, Value::Text(left), Value::Text(right)) => {
+            Ok(Value::Bool(compare(op, left.cmp(&right))))
+        }
+        (BinaryOp::Equal, Value::Bool(left), Value::Bool(right)) => Ok(Value::Bool(left == right)),
+        (BinaryOp::NotEqual, Value::Bool(left), Value::Bool(right)) => {
+            Ok(Value::Bool(left != right))
         }
         _ => Err(type_error(span)),
+    }
+}
+
+fn compare(op: BinaryOp, ordering: std::cmp::Ordering) -> bool {
+    use std::cmp::Ordering;
+    match op {
+        BinaryOp::Equal => ordering == Ordering::Equal,
+        BinaryOp::NotEqual => ordering != Ordering::Equal,
+        BinaryOp::Less => ordering == Ordering::Less,
+        BinaryOp::LessOrEqual => ordering != Ordering::Greater,
+        BinaryOp::Greater => ordering == Ordering::Greater,
+        BinaryOp::GreaterOrEqual => ordering != Ordering::Less,
+        _ => false,
     }
 }
 
@@ -327,6 +461,62 @@ mod tests {
         assert!(check_source("show(2 + 3)").is_ok());
         assert!(check_source("show(2 +)").is_err());
         assert!(check_source("define pi = 3\npi = 4").is_err());
+    }
+
+    #[test]
+    fn if_else_picks_a_branch() {
+        let (result, lines) = run(
+            "change score = 14\nif score >= 10 {\n  show(\"You win\")\n} else if score >= 5 {\n  show(\"Close\")\n} else {\n  show(\"Keep going\")\n}",
+        );
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["You win"]);
+        let (_, lines) =
+            run("change score = 3\nif score >= 10 { show(\"win\") } else { show(\"keep going\") }");
+        assert_eq!(lines, vec!["keep going"]);
+    }
+
+    #[test]
+    fn while_counts_down_and_break_continue_work() {
+        let (result, lines) = run(
+            "change count = 3\nwhile count > 0 {\n  show(count)\n  count = count - 1\n}\nshow(\"Done\")",
+        );
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["3", "2", "1", "Done"]);
+        let (_, lines) = run(
+            "change n = 0\nwhile true {\n  n = n + 1\n  if n == 2 { continue }\n  if n > 3 { break }\n  show(n)\n}",
+        );
+        assert_eq!(lines, vec!["1", "3"]);
+    }
+
+    #[test]
+    fn logic_short_circuits() {
+        // The right side would overflow if evaluated.
+        let (result, lines) = run(
+            "show(false and 9223372036854775807 + 1 > 0)\nshow(true or 9223372036854775807 + 1 > 0)",
+        );
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["false", "true"]);
+    }
+
+    #[test]
+    fn comparisons_and_bool_show() {
+        let (result, lines) =
+            run("show(1 < 2)\nshow(\"a\" < \"b\")\nshow(not true)\nshow(2 == 2 and 3 != 4)");
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["true", "true", "false", "true"]);
+    }
+
+    #[test]
+    fn shadowing_does_not_touch_the_outer_name() {
+        let (result, lines) = run("define x = 1\nif true {\n  define x = 2\n  show(x)\n}\nshow(x)");
+        assert!(result.is_ok());
+        assert_eq!(lines, vec!["2", "1"]);
+    }
+
+    #[test]
+    fn infinite_loop_is_a_diagnostic_not_a_hang() {
+        let (result, _) = run("while true { }");
+        assert_eq!(result.expect_err("must stop").code, codes::LOOP_LIMIT);
     }
 
     #[test]
