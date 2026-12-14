@@ -1,0 +1,29 @@
+# Advanced calculator engine demo (ADR 0008)
+function factorial(number: Int) -> Result<Int, Text> {
+  if number < 0 {
+    return failure("Factorial needs zero or above")
+  }
+  if number == 0 {
+    return success(1)
+  }
+  define rest = try factorial(number - 1)
+  success(number * rest)
+}
+show(0.1 + 0.2)
+show(2 + 3 * 4)
+match power(-3, 2) {
+  success(result) => show(result)
+  failure(problem) => show(problem)
+}
+match factorial(0) {
+  success(result) => show(result)
+  failure(problem) => show(problem)
+}
+match square_root(-1) {
+  success(result) => show(result)
+  failure(problem) => show(problem)
+}
+show(sin(degrees(30)))
+show(sin(radians(pi / Float64(2))))
+show(percent(50))
+show("Answer: " + text(42))
