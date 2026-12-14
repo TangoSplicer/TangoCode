@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.22.0 — Stdlib namespaces
+- use stdlib text/maths/collections; text.shout(...) namespaced calls; stdlib embedded, works anywhere. Overloads parked.
+
 ## 0.21.0 — Hardening, files, stdlib in TangoCode
 - Bare when fixed; allow files permission + prompt; read/write/append/exists; stdlib text/collections/maths in .tc.
 
