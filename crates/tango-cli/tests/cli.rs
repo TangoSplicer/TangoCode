@@ -108,11 +108,11 @@ fn collections_need_experimental_flag() {
         "define scores = [1, 2, 3]\nshow(scores[1])\n",
     );
     let denied = tango(&["run", path.to_str().unwrap()]);
-    assert!(!denied.status.success());
-    assert!(
-        stderr(&denied).contains("TC217"),
-        "stderr: {}",
-        stderr(&denied)
+    assert!(denied.status.success(), "graduated: {}", stderr(&denied));
+    assert_eq!(
+        stdout(&denied),
+        "2
+"
     );
     let allowed = tango(&[
         "run",
