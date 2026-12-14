@@ -47,6 +47,7 @@ impl PartialEq for Type {
 
 thread_local! {
     static EXPERIMENTAL_COLLECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static EXPERIMENTAL_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RECORDS: std::cell::RefCell<std::collections::HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -55,6 +56,17 @@ fn experimental() -> bool {
     EXPERIMENTAL_COLLECTIONS.with(|flag| flag.get())
 }
 
+fn require_text(span: Span) -> Result<(), Diagnostic> {
+    if EXPERIMENTAL_TEXT.with(|flag| flag.get()) {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(
+            codes::TEXT_EXPERIMENTAL,
+            "text tools are experimental — run with `--experimental text` to try them",
+            span,
+        ))
+    }
+}
 fn require_experimental(_span: Span) -> Result<(), Diagnostic> {
     // Collections graduated to stable in 0.11.0 (ADR 0009):
     // the `--experimental collections` flag is still accepted
@@ -179,7 +191,15 @@ pub fn check_with_experimental(
     program: &Program,
     experimental_collections: bool,
 ) -> Result<(), Diagnostic> {
+    check_with_packs(program, experimental_collections, false)
+}
+pub fn check_with_packs(
+    program: &Program,
+    experimental_collections: bool,
+    experimental_text: bool,
+) -> Result<(), Diagnostic> {
     EXPERIMENTAL_COLLECTIONS.with(|flag| flag.set(experimental_collections));
+    EXPERIMENTAL_TEXT.with(|flag| flag.set(experimental_text));
     RECORDS.with(|records| records.borrow_mut().clear());
     let mut scopes: Scopes = vec![HashMap::new()];
     let mut functions: Functions = HashMap::new();
@@ -1092,6 +1112,19 @@ fn type_of(
                     }
                 }
             }
+            Work::Visit(Expr::Interpolated { parts, span }) => {
+                require_text(*span)?;
+                for part in parts {
+                    if let tango_syntax::TextPart::Value(value) = part {
+                        let ty = type_of(value, scope, functions, enclosing_return)?;
+                        if ty == Type::Unit || matches!(ty, Type::Result(..)) {
+                            return Err(Diagnostic::new(codes::TYPE_MISMATCH,
+                                "this cannot go inside text directly — handle the Result with `match` first", value.span()));
+                        }
+                    }
+                }
+                types.push(Type::Text);
+            }
             Work::Visit(Expr::List { items, span }) => {
                 require_experimental(*span)?;
                 let mut element: Option<Type> = None;
@@ -1541,6 +1574,64 @@ fn type_of_call(
             _ => Type::Float64,
         });
     }
+    if matches!(
+        name,
+        "split" | "join" | "trim" | "upper" | "lower" | "starts_with" | "ends_with" | "parse_int"
+    ) && !scope.iter().any(|inner| inner.contains_key(name))
+        && !functions.contains_key(name)
+    {
+        require_text(span)?;
+        let text_arg = |i: usize| -> Result<(), Diagnostic> {
+            if type_of(&args[i], scope, functions, enclosing_return)? == Type::Text {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    format!("`{name}` works on Text"),
+                    args[i].span(),
+                ))
+            }
+        };
+        match (name, args.len()) {
+            ("trim" | "upper" | "lower", 1) => {
+                text_arg(0)?;
+                return Ok(Type::Text);
+            }
+            ("parse_int", 1) => {
+                text_arg(0)?;
+                return Ok(Type::Result(Box::new(Type::Int), Box::new(Type::Text)));
+            }
+            ("split", 2) => {
+                text_arg(0)?;
+                text_arg(1)?;
+                return Ok(Type::List(Box::new(Type::Text)));
+            }
+            ("starts_with" | "ends_with", 2) => {
+                text_arg(0)?;
+                text_arg(1)?;
+                return Ok(Type::Bool);
+            }
+            ("join", 2) => {
+                let list = type_of(&args[0], scope, functions, enclosing_return)?;
+                if list != Type::List(Box::new(Type::Text)) {
+                    return Err(Diagnostic::new(
+                        codes::WRONG_ARGUMENTS,
+                        "`join` takes a list of Text and a separator",
+                        args[0].span(),
+                    ));
+                }
+                text_arg(1)?;
+                return Ok(Type::Text);
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    codes::WRONG_ARGUMENTS,
+                    format!("`{name}` — check the values given"),
+                    span,
+                ))
+            }
+        }
+    }
     // Calculator built-ins (ADR 0008). Plain words; domain
     // errors are failure Results, never crashes.
     if matches!(
@@ -1594,6 +1685,36 @@ fn type_of_call(
                 codes::WRONG_ARGUMENTS,
                 "`sort` orders a list of Int, Decimal or Text",
                 args[0].span(),
+            ));
+        }
+        if name == "contains"
+            && args.len() == 2
+            && type_of(&args[0], scope, functions, enclosing_return)? == Type::Text
+        {
+            require_text(span)?;
+            if type_of(&args[1], scope, functions, enclosing_return)? == Type::Text {
+                return Ok(Type::Bool);
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`contains` on Text takes Text to look for",
+                args[1].span(),
+            ));
+        }
+        if name == "replace"
+            && args.len() == 3
+            && type_of(&args[0], scope, functions, enclosing_return)? == Type::Text
+        {
+            require_text(span)?;
+            if type_of(&args[1], scope, functions, enclosing_return)? == Type::Text
+                && type_of(&args[2], scope, functions, enclosing_return)? == Type::Text
+            {
+                return Ok(Type::Text);
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`replace` on Text takes Text to find and Text to use instead",
+                span,
             ));
         }
         if name == "replace" && args.len() == 3 {
@@ -2149,5 +2270,17 @@ mod tests {
     fn long_expression_checks_without_stack_overflow() {
         let source = format!("show({})", vec!["1"; 10_000].join(" + "));
         assert!(check_source(&source).is_ok());
+    }
+
+    #[test]
+    fn text_pack_checks() {
+        let program =
+            parse("define name = \"Jason\"\nshow(\"Hi {name}\")\nshow(split(\"a,b\", \",\"))")
+                .unwrap();
+        assert!(check_with_packs(&program, false, true).is_ok());
+        assert_eq!(
+            check_with_packs(&program, false, false).unwrap_err().code,
+            codes::TEXT_EXPERIMENTAL
+        );
     }
 }
