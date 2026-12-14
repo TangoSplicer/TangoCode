@@ -11,8 +11,8 @@
 - [x] Windows/Linux/Android CI targets; MIT; zero dependencies
 
 ## Not yet
-- [ ] when events/subscriptions
-- [ ] Closures (filter/map), mutual recursion, private-function inference
+- [x] when events/subscriptions (0.20.0)
+- [x] Closures + filter/map (0.20.0); mutual recursion, private-function inference still open
 - [ ] Dynamic objects, Option, advanced generics
 - [ ] Benchmarks, bytecode VM, native compilation
 - [ ] UI host, Android packaging, proof apps 2-4 (real app, 2D game, large multi-module)
