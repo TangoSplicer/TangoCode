@@ -626,6 +626,10 @@ pub enum Expr {
         field: String,
         span: Span,
     },
+    Map {
+        entries: Vec<(Expr, Expr)>,
+        span: Span,
+    },
     RecordValue {
         name: String,
         fields: Vec<(String, Expr)>,
@@ -655,6 +659,7 @@ impl Expr {
             | Expr::List { span, .. }
             | Expr::Index { span, .. }
             | Expr::Property { span, .. }
+            | Expr::Map { span, .. }
             | Expr::RecordValue { span, .. }
             | Expr::Call { span, .. } => *span,
         }
@@ -672,6 +677,7 @@ pub enum TypeName {
     Unit,
     Angle,
     List(Box<TypeName>),
+    Map(Box<TypeName>, Box<TypeName>),
     Named(String),
     Result(Box<TypeName>, Box<TypeName>),
 }
@@ -687,6 +693,7 @@ impl TypeName {
             TypeName::Unit => "Unit".to_string(),
             TypeName::Angle => "Angle".to_string(),
             TypeName::List(inner) => format!("List<{}>", inner.name()),
+            TypeName::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             TypeName::Named(name) => name.clone(),
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
@@ -697,6 +704,11 @@ impl TypeName {
 pub enum Pattern {
     Success(String, Span),
     Failure(String, Span),
+    Record {
+        name: String,
+        fields: Vec<(String, String)>,
+        span: Span,
+    },
     Wildcard(Span),
 }
 
@@ -1245,6 +1257,35 @@ impl Parser {
                     "a parameter cannot be Unit — use Int, Decimal, Float64, Text or Bool",
                     span,
                 )),
+                "Map" => {
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "write the map type like `Map<Text, Int>`",
+                            span,
+                        ));
+                    }
+                    self.advance();
+                    let key = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "write the map type like `Map<Text, Int>`",
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    let value = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "close the map type with `>`, like `Map<Text, Int>`",
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    Ok(TypeName::Map(Box::new(key), Box::new(value)))
+                }
                 _ if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) => {
                     Ok(TypeName::Named(word.clone()))
                 }
@@ -1788,9 +1829,40 @@ impl Parser {
                     Pattern::Failure(name, name_span)
                 })
             }
+            Some(Token {
+                kind: TokenKind::Name(name),
+                span,
+            }) if name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && matches!(self.peek_kind(), Some(TokenKind::OpenBrace)) =>
+            {
+                self.advance();
+                let mut fields = Vec::new();
+                loop {
+                    self.skip_terminators();
+                    if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
+                        self.advance();
+                        break;
+                    }
+                    let (field, _) = self.expect_name("match")?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            format!("write the pattern field like `{field}: value`"),
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    let (binding, _) = self.expect_name("match")?;
+                    fields.push((field, binding));
+                    if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                        self.advance();
+                    }
+                }
+                Ok(Pattern::Record { name, fields, span })
+            }
             Some(token) => Err(Diagnostic::new(
                 codes::EXPECTED_NAME,
-                "a match branch starts with `success(name)`, `failure(name)` or `_`",
+                "a match branch starts with `success(name)`, `failure(name)`, a record pattern or `_`",
                 token.span,
             )),
             None => Err(Diagnostic::new(
@@ -1804,6 +1876,36 @@ impl Parser {
     fn parse_primary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
         if matches!(self.peek_kind(), Some(TokenKind::Match)) {
             return self.parse_match(depth);
+        }
+        if matches!(self.peek_kind(), Some(TokenKind::OpenBrace)) {
+            let brace = self.advance().expect("peeked");
+            let mut entries = Vec::new();
+            loop {
+                self.skip_terminators();
+                if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
+                    self.advance();
+                    break;
+                }
+                let key = self.parse_expression(depth + 1)?;
+                if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_TYPE,
+                        "write a map entry like `\"Jason\": 36`",
+                        self.peek_span(),
+                    ));
+                }
+                self.advance();
+                self.skip_newlines();
+                let value = self.parse_expression(depth + 1)?;
+                entries.push((key, value));
+                if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                    self.advance();
+                }
+            }
+            return Ok(Expr::Map {
+                entries,
+                span: brace.span,
+            });
         }
         if matches!(self.peek_kind(), Some(TokenKind::OpenBracket)) {
             let bracket = self.advance().expect("peeked");
@@ -2436,6 +2538,15 @@ mod tests {
         )
         .expect("should parse");
         assert_eq!(program.statements.len(), 4);
+    }
+
+    #[test]
+    fn parses_maps_and_record_patterns() {
+        let program = parse(
+            "define ages = {\"Jason\": 36}\nmatch person { Person { name: n } => show(n) _ => show(\"unknown\") }",
+        )
+        .expect("should parse");
+        assert_eq!(program.statements.len(), 2);
     }
 
     #[test]
