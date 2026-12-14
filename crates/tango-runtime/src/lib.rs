@@ -389,7 +389,13 @@ impl fmt::Display for Value {
                 }
                 write!(f, " }}")
             }
-            Value::Duration(ms) => write!(f, "{} milliseconds", ms),
+            Value::Duration(ms) => {
+                if *ms >= 1000 && ms % 1000 == 0 {
+                    write!(f, "{} seconds", ms / 1000)
+                } else {
+                    write!(f, "{} milliseconds", ms)
+                }
+            }
             Value::Task(task) => write!(f, "task({})", task.name),
             Value::Unit => write!(f, "()"),
         }
