@@ -1,42 +1,56 @@
 # TangoCode
 
 A general-purpose, beginner-approachable but advanced-capable programming
-language for scripting, Linux desktop software and — later — Android
-applications. Development is Termux-first; the compiler and runtime are
+language for scripting, Linux and Windows desktop software and — later —
+Android applications. Development is Termux-first; the compiler and runtime are
 written in Rust; the interpreter comes first, a bytecode engine later,
 native compilation only if measurements justify it.
 
-> **Status: early development, Work orders 0–1.** What exists today is a
-> tiny executable slice, not the language described in the design guide.
-> A program is currently one integer expression using integer literals,
-> `+` and parentheses. Everything else — `define`/`change`/`function`,
-> `if`/`when`, async tasks, the scientific calculator — is designed in
-> the guide but **not yet implemented**. Do not rely on this for anything
-> real yet.
+> **Status: early development, Work order 2 slice 2a.** What exists
+> today is a small executable slice, not the language described in the
+> design guide: statements, `define`/`change` bindings, assignment,
+> `show(...)` output, `Text`, and checked integer arithmetic
+> (`+ - *`). Everything else — `function`, `if`/`when`, async tasks,
+> the scientific calculator — is designed but **not yet implemented**.
+> Do not rely on this for anything real yet.
 
 ## Try it
 
 ```sh
-cargo run -- run examples/add.tc
-# 9
+cargo run -- run examples/hello.tc
+# Jason
+# 14
+# 15
 
-cargo run -- check examples/add.tc   # parse only, quiet on success
-cargo test                           # full test suite
+cargo run -- check examples/hello.tc  # check only, quiet on success
+cargo test                            # full test suite
 ```
 
-`examples/add.tc` contains `2 + 3 + 4`. The CLI prints the value of the
-program expression. There is deliberately no output keyword yet: new
-syntax goes through beginner usability tests before it is chosen
-(see `docs/usability/`).
+`examples/hello.tc` is the first real program:
+
+```text
+define name = "Jason"
+change score = 2 + 3 * 4
+show(name)
+show(score)
+score = score + 1
+show(score)
+```
+
+Output is `show(...)` (ADR 0002). Beginner-friendliness is decided
+by Jason and Muse against stated principles, with no outside help;
+the vision — simple to mammoth, calculator to game design, keeping
+security, speed and beginner-friendliness — is ADR 0003, and Windows
+x86-64 is a first-class target alongside Linux (ADR 0004).
 
 Malformed programs produce a located diagnostic, never a crash:
 
 ```text
 error[TC001]: unexpected character `&`
- --> bad.tc:1:3
+ --> bad.tc:1:8
   |
-1 | 2 & 3
-  |   ^
+1 | show(2 & 3)
+  |        ^
 ```
 
 ## Layout
@@ -44,6 +58,7 @@ error[TC001]: unexpected character `&`
 | Path | Purpose |
 | --- | --- |
 | `crates/tango-syntax` | Lexer, parser, AST, diagnostics (stable codes TC001…) |
+| `crates/tango-semantics` | Name resolution, mutability and type checking (TC2xx) |
 | `crates/tango-runtime` | Interpreter and the `Host` interface to the outside world |
 | `crates/tango-cli` | The `tango` command (`run`, `check`) |
 | `examples/` | Example `.tc` programs |
@@ -51,18 +66,15 @@ error[TC001]: unexpected character `&`
 | `docs/decisions/` | Architecture decision records |
 | `docs/usability/` | Beginner usability test plans and results |
 
-A `tango-semantics` crate (scopes, types) joins when Work order 2 adds
-bindings and functions; an empty crate now would be an architectural
-promise with nothing in it.
-
 There are **no external dependencies**. The first slice is standard-library
 Rust only, to keep Termux builds lean and fast.
 
 ## Design principles (from the v0.2 guide)
 
-- Beginner-friendly does not mean English-like. Agreed keywords so far:
-  `define` (immutable), `change` (mutable), `function`, `if` (condition),
-  `when` (event subscription), `prepare`/`start`/`await` (tasks).
+- Beginner-friendly does not mean English-like. Keywords so far:
+  `define` (immutable), `change` (mutable), `show` (output),
+  `function`, `if` (condition), `when` (event subscription),
+  `prepare`/`start`/`await` (tasks).
 - Async is a core language feature, designed early, built in slices.
 - Performance order: runtime speed, then security, then safety, then
   compiler performance, then start-up. Security and safety are never

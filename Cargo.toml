@@ -2,12 +2,13 @@
 resolver = "2"
 members = [
     "crates/tango-syntax",
+    "crates/tango-semantics",
     "crates/tango-runtime",
     "crates/tango-cli",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
