@@ -172,6 +172,8 @@ pub mod codes {
     pub const MODULE_TOP_LEVEL: &str = "TC223";
     pub const USE_NOT_AT_TOP: &str = "TC224";
     pub const MODULE_LIMIT: &str = "TC225";
+    pub const ASYNC_EXPERIMENTAL: &str = "TC226";
+    pub const TASK_MISUSE: &str = "TC227";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
@@ -182,7 +184,7 @@ pub mod codes {
 pub const RESERVED_WORDS: &[&str] = &[
     "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
     "true", "false", "function", "when", "prepare", "start", "await", "return", "match", "try",
-    "success", "failure", "for", "record", "use", "public",
+    "success", "failure", "for", "record", "use", "public", "stop",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,6 +641,22 @@ pub enum Expr {
         value: Box<Expr>,
         span: Span,
     },
+    Prepare {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Start {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Stop {
+        value: Box<Expr>,
+        span: Span,
+    },
+    Await {
+        value: Box<Expr>,
+        span: Span,
+    },
     Match {
         value: Box<Expr>,
         branches: Vec<MatchBranch>,
@@ -694,6 +712,10 @@ impl Expr {
             | Expr::Success { span, .. }
             | Expr::Failure { span, .. }
             | Expr::Try { span, .. }
+            | Expr::Prepare { span, .. }
+            | Expr::Start { span, .. }
+            | Expr::Stop { span, .. }
+            | Expr::Await { span, .. }
             | Expr::Match { span, .. }
             | Expr::List { span, .. }
             | Expr::Index { span, .. }
@@ -719,6 +741,8 @@ pub enum TypeName {
     Map(Box<TypeName>, Box<TypeName>),
     Named(String),
     Result(Box<TypeName>, Box<TypeName>),
+    Task(Box<TypeName>),
+    Duration,
 }
 
 impl TypeName {
@@ -735,6 +759,8 @@ impl TypeName {
             TypeName::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             TypeName::Named(name) => name.clone(),
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
+            TypeName::Task(inner) => format!("Task<{}>", inner.name()),
+            TypeName::Duration => "Duration".to_string(),
         }
     }
 }
@@ -1167,7 +1193,12 @@ impl Parser {
                 let token = self.advance().expect("peeked token exists");
                 Ok(Stmt::Continue { span: token.span })
             }
-            Some(TokenKind::Reserved(word)) if word == "success" || word == "failure" => {
+            Some(TokenKind::Reserved(word))
+                if matches!(
+                    word.as_str(),
+                    "success" | "failure" | "prepare" | "start" | "stop" | "await"
+                ) =>
+            {
                 Ok(Stmt::Expression(self.parse_expression(0)?))
             }
             Some(TokenKind::Reserved(word)) => {
@@ -1396,6 +1427,19 @@ impl Parser {
                 "Text" => Ok(TypeName::Text),
                 "Bool" => Ok(TypeName::Bool),
                 "Angle" => Ok(TypeName::Angle),
+                "Duration" => Ok(TypeName::Duration),
+                "Task" => {
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, "write the task type like `Task<Text>`", span));
+                    }
+                    self.advance();
+                    let inner = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, "close the task type with `>`, like `Task<Text>`", self.peek_span()));
+                    }
+                    self.advance();
+                    Ok(TypeName::Task(Box::new(inner)))
+                }
                 "List" => {
                     if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
                         return Err(Diagnostic::new(
@@ -1798,6 +1842,34 @@ impl Parser {
     }
 
     fn parse_unary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        if let Some(Token {
+            kind: TokenKind::Reserved(word),
+            span,
+        }) = self.peek().cloned()
+        {
+            if matches!(word.as_str(), "prepare" | "start" | "stop" | "await") {
+                self.advance();
+                let inner = self.parse_unary(depth + 1)?;
+                return Ok(match word.as_str() {
+                    "prepare" => Expr::Prepare {
+                        value: Box::new(inner),
+                        span,
+                    },
+                    "start" => Expr::Start {
+                        value: Box::new(inner),
+                        span,
+                    },
+                    "stop" => Expr::Stop {
+                        value: Box::new(inner),
+                        span,
+                    },
+                    _ => Expr::Await {
+                        value: Box::new(inner),
+                        span,
+                    },
+                });
+            }
+        }
         if matches!(self.peek_kind(), Some(TokenKind::Try)) {
             let operator = self.advance().expect("peeked token exists");
             let inner = self.parse_unary(depth + 1)?;
