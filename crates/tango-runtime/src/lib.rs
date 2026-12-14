@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use tango_syntax::{
     codes, parse, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt,
     TypeName, UnaryOp,
@@ -290,7 +292,7 @@ impl fmt::Display for Decimal {
 }
 
 /// A runtime value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Value {
     Integer(i64),
     Decimal(Decimal),
@@ -306,6 +308,44 @@ pub enum Value {
     List(Vec<Value>),
     Record(String, Vec<(String, Value)>),
     Map(Vec<(Value, Value)>),
+    Duration(u64),
+    Task(Arc<TaskState>),
+}
+
+pub struct TaskState {
+    name: String,
+    args: Mutex<Option<Vec<Value>>>,
+    started: AtomicBool,
+    stopped: AtomicBool,
+    awaited: AtomicBool,
+    cancel: Arc<AtomicBool>,
+    receiver: Mutex<Option<mpsc::Receiver<Result<Value, Diagnostic>>>>,
+}
+impl fmt::Debug for TaskState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "task({})", self.name)
+    }
+}
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Task(a), Value::Task(b)) => Arc::ptr_eq(a, b),
+            (Value::Integer(a), Value::Integer(b)) => a == b,
+            (Value::Decimal(a), Value::Decimal(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Unit, Value::Unit) => true,
+            (Value::Success(a), Value::Success(b)) => a == b,
+            (Value::Failure(a), Value::Failure(b)) => a == b,
+            (Value::Angle(a), Value::Angle(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Record(n1, f1), Value::Record(n2, f2)) => n1 == n2 && f1 == f2,
+            (Value::Map(a), Value::Map(b)) => a == b,
+            (Value::Duration(a), Value::Duration(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Value {
@@ -349,6 +389,8 @@ impl fmt::Display for Value {
                 }
                 write!(f, " }}")
             }
+            Value::Duration(ms) => write!(f, "{} milliseconds", ms),
+            Value::Task(task) => write!(f, "task({})", task.name),
             Value::Unit => write!(f, "()"),
         }
     }
@@ -433,43 +475,82 @@ enum Flow {
     Return(Value),
 }
 
-struct FunctionDef<'a> {
-    params: &'a [Param],
+struct FunctionDef {
+    params: Vec<Param>,
     return_type: TypeName,
-    body: &'a [Stmt],
+    body: Vec<Stmt>,
 }
+type SharedHost<'a> = Arc<Mutex<&'a mut (dyn Host + Send)>>;
 
 /// Interpreter state: top-level bindings, function definitions,
 /// and the current call depth. Function bodies see top-level
 /// names and their own locals, never a caller's locals.
-struct Interpreter<'a> {
-    globals: HashMap<String, Value>,
-    functions: HashMap<String, FunctionDef<'a>>,
+struct Interpreter<'s, 'e> {
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
     depth: usize,
+    cancel: Arc<AtomicBool>,
+    tasks: Vec<Arc<TaskState>>,
+    scope: &'s std::thread::Scope<'s, 'e>,
 }
 
 /// Execute a checked program.
-pub fn execute(program: &Program, host: &mut dyn Host) -> Result<(), Diagnostic> {
-    let mut interpreter = Interpreter {
-        globals: HashMap::new(),
-        functions: HashMap::new(),
-        depth: 0,
-    };
-    let mut scopes: Scopes = vec![HashMap::new()];
+pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    let mut functions: HashMap<String, Arc<FunctionDef>> = HashMap::new();
     for statement in &program.statements {
-        interpreter.execute_statement(statement, &mut scopes, host, true)?;
+        if let Stmt::Function {
+            name,
+            params,
+            return_type,
+            body,
+            ..
+        } = statement
+        {
+            functions.insert(
+                name.clone(),
+                Arc::new(FunctionDef {
+                    params: params.clone(),
+                    return_type: return_type.clone(),
+                    body: body.clone(),
+                }),
+            );
+        }
     }
-    Ok(())
+    let functions = Arc::new(functions);
+    let host: SharedHost = Arc::new(Mutex::new(host));
+    std::thread::scope(|scope| {
+        let mut interpreter = Interpreter {
+            globals: Arc::new(Mutex::new(HashMap::new())),
+            functions,
+            depth: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            tasks: Vec::new(),
+            scope,
+        };
+        let mut scopes: Scopes = vec![HashMap::new()];
+        let mut result = Ok(());
+        for statement in &program.statements {
+            if let Err(error) = interpreter.execute_statement(statement, &mut scopes, &host, true) {
+                result = Err(error);
+                break;
+            }
+        }
+        // Cancel-at-exit (ADR 0012): stop anything still running.
+        for task in &interpreter.tasks {
+            task.cancel.store(true, Ordering::SeqCst);
+            task.stopped.store(true, Ordering::SeqCst);
+        }
+        result
+    })
 }
 
-impl<'a> Interpreter<'a> {
+impl<'s, 'e> Interpreter<'s, 'e> {
     fn lookup(&self, name: &str, scopes: &Scopes) -> Option<Value> {
         scopes
             .iter()
             .rev()
-            .find_map(|inner| inner.get(name))
-            .or_else(|| self.globals.get(name))
-            .cloned()
+            .find_map(|inner| inner.get(name).cloned())
+            .or_else(|| self.globals.lock().unwrap().get(name).cloned())
     }
 
     fn call_function(
@@ -477,7 +558,7 @@ impl<'a> Interpreter<'a> {
         name: &str,
         args: Vec<Value>,
         span: Span,
-        host: &mut dyn Host,
+        host: &SharedHost<'e>,
     ) -> Result<Value, Diagnostic> {
         if self.depth >= MAX_CALL_DEPTH {
             return Err(Diagnostic::new(
@@ -488,7 +569,7 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
-        let (params, return_type, body): (Vec<(String, TypeName)>, TypeName, &[Stmt]) =
+        let (params, return_type, body): (Vec<(String, TypeName)>, TypeName, Vec<Stmt>) =
             match self.functions.get(name) {
                 Some(def) => (
                     def.params
@@ -496,7 +577,7 @@ impl<'a> Interpreter<'a> {
                         .map(|param| (param.name.clone(), param.ty.clone()))
                         .collect(),
                     def.return_type.clone(),
-                    def.body,
+                    def.body.clone(),
                 ),
                 None => {
                     return Err(Diagnostic::new(
@@ -556,12 +637,12 @@ fn promote(value: Value, expected: TypeName) -> Value {
     }
 }
 
-impl<'a> Interpreter<'a> {
+impl<'s, 'e> Interpreter<'s, 'e> {
     fn execute_block(
         &mut self,
-        statements: &'a [Stmt],
+        statements: &[Stmt],
         scopes: &mut Scopes,
-        host: &mut dyn Host,
+        host: &SharedHost<'e>,
     ) -> Result<Flow, Diagnostic> {
         scopes.push(HashMap::new());
         let mut flow = Flow::Normal;
@@ -585,11 +666,18 @@ impl<'a> Interpreter<'a> {
 
     fn execute_statement(
         &mut self,
-        statement: &'a Stmt,
+        statement: &Stmt,
         scopes: &mut Scopes,
-        host: &mut dyn Host,
+        host: &SharedHost<'e>,
         top_level: bool,
     ) -> Result<Flow, Diagnostic> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(Diagnostic::new(
+                codes::TASK_MISUSE,
+                "this task was stopped",
+                statement.span(),
+            ));
+        }
         match statement {
             Stmt::Define {
                 name,
@@ -613,7 +701,7 @@ impl<'a> Interpreter<'a> {
                     None => value,
                 };
                 if top_level {
-                    self.globals.insert(name.clone(), value);
+                    self.globals.lock().unwrap().insert(name.clone(), value);
                 } else {
                     scopes
                         .last_mut()
@@ -642,13 +730,14 @@ impl<'a> Interpreter<'a> {
                     }
                 }
                 if !assigned {
-                    if let Some(existing) = self.globals.get(name) {
+                    let existing = self.globals.lock().unwrap().get(name).cloned();
+                    if let Some(existing) = existing {
                         let value = if matches!(existing, Value::Decimal(_)) {
                             promote(value, TypeName::Decimal)
                         } else {
                             value
                         };
-                        self.globals.insert(name.clone(), value);
+                        self.globals.lock().unwrap().insert(name.clone(), value);
                     }
                 }
                 Ok(Flow::Normal)
@@ -658,23 +747,7 @@ impl<'a> Interpreter<'a> {
                 Err(EvalError::Return(value)) => Ok(Flow::Return(value)),
                 Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
             },
-            Stmt::Function {
-                name,
-                params,
-                return_type,
-                body,
-                ..
-            } => {
-                self.functions.insert(
-                    name.clone(),
-                    FunctionDef {
-                        params,
-                        return_type: return_type.clone(),
-                        body,
-                    },
-                );
-                Ok(Flow::Normal)
-            }
+            Stmt::Function { .. } => Ok(Flow::Normal), // pre-collected
             Stmt::ForEach {
                 name,
                 iterable,
@@ -778,26 +851,26 @@ impl<'a> Interpreter<'a> {
     /// wrap or a panic. Semantic checking has already ruled out type
     /// and name errors; the defensive diagnostics here exist so that
     /// even a bug produces a diagnostic instead of a crash.
-    fn evaluate(
+    fn evaluate<'x>(
         &mut self,
-        expr: &'a Expr,
+        expr: &'x Expr,
         scopes: &mut Scopes,
-        host: &mut dyn Host,
+        host: &SharedHost<'e>,
     ) -> Result<Value, EvalError> {
-        enum Work<'a> {
-            Visit(&'a Expr),
+        enum Work<'x> {
+            Visit(&'x Expr),
             Binary(BinaryOp, Span),
             Unary(UnaryOp, Span),
             /// Short-circuit decision for `and`/`or`: the left value
             /// is on the stack; visit the right side only if needed.
-            Logic(BinaryOp, &'a Expr, Span),
+            Logic(BinaryOp, &'x Expr, Span),
             Show,
             Success,
             Failure,
             Try(Span),
-            Convert(&'a str, Span),
-            Builtin(&'a str, usize, Span),
-            Call(&'a str, usize, Span),
+            Convert(&'x str, Span),
+            Builtin(&'x str, usize, Span),
+            Call(&'x str, usize, Span),
         }
 
         let mut stack = vec![Work::Visit(expr)];
@@ -909,6 +982,114 @@ impl<'a> Interpreter<'a> {
                     };
                     scopes.pop();
                     values.push(result?);
+                }
+                Work::Visit(Expr::Prepare { value, span }) => {
+                    let Expr::Call { name, args, .. } = &**value else {
+                        return Err(Diagnostic::new(
+                            codes::TASK_MISUSE,
+                            "`prepare` takes a function call",
+                            *span,
+                        )
+                        .into());
+                    };
+                    let mut evaluated = Vec::new();
+                    for arg in args {
+                        evaluated.push(self.evaluate(arg, scopes, host)?);
+                    }
+                    let task = Arc::new(TaskState {
+                        name: name.clone(),
+                        args: Mutex::new(Some(evaluated)),
+                        started: AtomicBool::new(false),
+                        stopped: AtomicBool::new(false),
+                        awaited: AtomicBool::new(false),
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        receiver: Mutex::new(None),
+                    });
+                    self.tasks.push(task.clone());
+                    values.push(Value::Task(task));
+                }
+                Work::Visit(Expr::Start { value, span }) => {
+                    let task = match self.evaluate(value, scopes, host)? {
+                        Value::Task(task) => task,
+                        _ => return Err(type_error(*span).into()),
+                    };
+                    if task.started.swap(true, Ordering::SeqCst) {
+                        return Err(Diagnostic::new(
+                            codes::TASK_MISUSE,
+                            "this task was already started",
+                            *span,
+                        )
+                        .into());
+                    }
+                    let (sender, receiver) = mpsc::channel();
+                    *task.receiver.lock().unwrap() = Some(receiver);
+                    if task.stopped.load(Ordering::SeqCst) {
+                        let _ = sender.send(Err(Diagnostic::new(
+                            codes::TASK_MISUSE,
+                            "this task was stopped",
+                            *span,
+                        )));
+                    } else {
+                        let args = task.args.lock().unwrap().take().unwrap_or_default();
+                        let name = task.name.clone();
+                        let globals = self.globals.clone();
+                        let functions = self.functions.clone();
+                        let host = host.clone();
+                        let cancel = task.cancel.clone();
+                        let scope = self.scope;
+                        let span = *span;
+                        scope.spawn(move || {
+                            let mut interpreter = Interpreter {
+                                globals,
+                                functions,
+                                depth: 0,
+                                cancel,
+                                tasks: Vec::new(),
+                                scope,
+                            };
+                            let result = interpreter.call_function(&name, args, span, &host);
+                            let _ = sender.send(result);
+                        });
+                    }
+                    values.push(Value::Unit);
+                }
+                Work::Visit(Expr::Stop { value, span }) => {
+                    match self.evaluate(value, scopes, host)? {
+                        Value::Task(task) => {
+                            task.cancel.store(true, Ordering::SeqCst);
+                            task.stopped.store(true, Ordering::SeqCst);
+                        }
+                        _ => return Err(type_error(*span).into()),
+                    }
+                    values.push(Value::Unit);
+                }
+                Work::Visit(Expr::Await { value, span }) => {
+                    let task = match self.evaluate(value, scopes, host)? {
+                        Value::Task(task) => task,
+                        _ => return Err(type_error(*span).into()),
+                    };
+                    let failure =
+                        |message: &str| Value::Failure(Box::new(Value::Text(message.to_string())));
+                    if task.awaited.swap(true, Ordering::SeqCst) {
+                        values.push(failure(
+                            "this task's result was already taken — a task can be awaited once",
+                        ));
+                    } else if !task.started.load(Ordering::SeqCst) {
+                        values.push(failure(
+                            "this task was never started — use `start` before `await`",
+                        ));
+                    } else {
+                        let receiver = task.receiver.lock().unwrap().take();
+                        match receiver.and_then(|r| r.recv().ok()) {
+                            Some(Ok(value)) => values.push(Value::Success(Box::new(value))),
+                            Some(Err(diagnostic)) if task.stopped.load(Ordering::SeqCst) => {
+                                values.push(failure("this task was stopped"));
+                                let _ = diagnostic;
+                            }
+                            Some(Err(diagnostic)) => values.push(failure(&diagnostic.message)),
+                            None => values.push(failure("this task ended without a result")),
+                        }
+                    }
                 }
                 Work::Visit(Expr::Interpolated { parts, .. }) => {
                     let mut out = String::new();
@@ -1040,7 +1221,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Work::Builtin(name, arg_count, span) => {
                     let args: Vec<Value> = values.split_off(values.len() - arg_count);
-                    values.push(builtin(name, args, span, host)?);
+                    values.push(builtin(name, args, span, host, &self.cancel)?);
                 }
                 Work::Convert(name, span) => {
                     let value = values.pop().expect("converted value evaluated");
@@ -1084,7 +1265,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Work::Show => {
                     let value = values.pop().expect("shown value evaluated");
-                    host.print_line(&value.to_string());
+                    host.lock().unwrap().print_line(&value.to_string());
                     values.push(Value::Unit);
                 }
             }
@@ -1137,6 +1318,9 @@ fn is_builtin(name: &str) -> bool {
             | "starts_with"
             | "ends_with"
             | "parse_int"
+            | "wait"
+            | "seconds"
+            | "milliseconds"
     )
 }
 
@@ -1157,11 +1341,12 @@ fn success_float(value: f64, problem: &str) -> Value {
     }
 }
 
-fn builtin(
+fn builtin<'e>(
     name: &str,
     args: Vec<Value>,
     span: Span,
-    host: &mut dyn Host,
+    host: &SharedHost<'e>,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Value, Diagnostic> {
     let float = |index: usize| as_float(&args[index]).unwrap_or(f64::NAN);
     let failure = |message: &str| Value::Failure(Box::new(Value::Text(message.to_string())));
@@ -1250,7 +1435,7 @@ fn builtin(
             let Value::Text(prompt) = &args[0] else {
                 return Err(type_error(span));
             };
-            match host.ask(prompt) {
+            match host.lock().unwrap().ask(prompt) {
                 Some(answer) => Value::Success(Box::new(Value::Text(answer))),
                 None => failure("input ended"),
             }
@@ -1266,6 +1451,49 @@ fn builtin(
                 },
                 _ => failure("that is not a number I can read"),
             }
+        }
+        "seconds" | "milliseconds" => {
+            let amount = match &args[0] {
+                Value::Integer(n) => *n as f64,
+                Value::Decimal(d) => d.to_f64(),
+                _ => return Err(type_error(span)),
+            };
+            let ms = if name == "seconds" {
+                amount * 1000.0
+            } else {
+                amount
+            };
+            Value::Duration(if ms.is_finite() && ms > 0.0 {
+                ms as u64
+            } else {
+                0
+            })
+        }
+        "wait" => {
+            let Value::Duration(ms) = args[0] else {
+                return Err(type_error(span));
+            };
+            let mut remaining = ms;
+            while remaining > 0 {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(Diagnostic::new(
+                        codes::TASK_MISUSE,
+                        "this task was stopped",
+                        span,
+                    ));
+                }
+                let slice = remaining.min(5);
+                std::thread::sleep(std::time::Duration::from_millis(slice));
+                remaining -= slice;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return Err(Diagnostic::new(
+                    codes::TASK_MISUSE,
+                    "this task was stopped",
+                    span,
+                ));
+            }
+            Value::Unit
         }
         "text" => Value::Text(args[0].to_string()),
         "length" => match &args[0] {
@@ -1866,7 +2094,11 @@ fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
                 }
             }
         }
-        Expr::Try { value, .. } => rename_expr(value, private, prefix),
+        Expr::Try { value, .. }
+        | Expr::Prepare { value, .. }
+        | Expr::Start { value, .. }
+        | Expr::Stop { value, .. }
+        | Expr::Await { value, .. } => rename_expr(value, private, prefix),
         Expr::List { items, .. } => {
             for item in items {
                 rename_expr(item, private, prefix);
@@ -2006,17 +2238,23 @@ pub fn check_source_with_loader(
     experimental_modules: bool,
     loader: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), Diagnostic> {
-    check_source_with_loader_packs(source, experimental_modules, false, loader)
+    check_source_with_loader_packs(source, experimental_modules, false, false, loader)
 }
 pub fn check_source_with_loader_packs(
     source: &str,
     experimental_modules: bool,
     experimental_text: bool,
+    experimental_async: bool,
     loader: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(), Diagnostic> {
     let _ = experimental_modules; // graduated 0.15.0
     let program = load_program(source, loader)?;
-    tango_semantics::check_with_packs(&program, experimental_modules, experimental_text)
+    tango_semantics::check_with_packs(
+        &program,
+        experimental_modules,
+        experimental_text,
+        experimental_async,
+    )
 }
 
 /// Parse, check and run a program (`tango run`). Output happens
@@ -2039,13 +2277,14 @@ pub fn run_source_with_loader(
     experimental_modules: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
-    run_source_with_loader_packs(source, host, experimental_modules, false, loader)
+    run_source_with_loader_packs(source, host, experimental_modules, false, false, loader)
 }
 pub fn run_source_with_loader_packs(
     source: &str,
     host: &mut (dyn Host + Send),
     experimental_modules: bool,
     experimental_text: bool,
+    experimental_async: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
@@ -2063,6 +2302,7 @@ pub fn run_source_with_loader_packs(
                     &program,
                     experimental_modules,
                     experimental_text,
+                    experimental_async,
                 )?;
                 execute(&program, host)
             })
@@ -2460,7 +2700,7 @@ mod tests {
         let mut host = RecordingHost::default();
         let result = run_source_with_loader_packs(
             "define name = \"Jason\"\nshow(\"Hi {name}, {1 + 2}\")\nshow(join(split(\"a,b\", \",\"), \"-\"))",
-            &mut host, false, true, &|_| None);
+            &mut host, false, true, false, &|_| None);
         assert!(result.is_ok());
         assert_eq!(host.lines, vec!["Hi Jason, 3", "a-b"]);
     }
@@ -2543,5 +2783,16 @@ mod tests {
             &mut host, false, &loader);
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(host.lines, vec!["Hi Jason: 42", ""]);
+    }
+
+    #[test]
+    fn async_tasks_run_stop_and_await_once() {
+        let mut host = RecordingHost::default();
+        let source = "function slow() -> Text { wait(milliseconds(200)); \"done\" }\nfunction quick() -> Int { 42 }\ndefine a = prepare quick()\nstart a\nmatch await a { success(n) => show(n) failure(p) => show(p) }\nmatch await a { success(n) => show(n) failure(p) => show(p) }\ndefine b = prepare slow()\nstart b\nstop b\nmatch await b { success(t) => show(t) failure(p) => show(p) }";
+        let result = run_source_with_loader_packs(source, &mut host, false, false, true, &|_| None);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines[0], "42");
+        assert!(host.lines[1].contains("already taken"));
+        assert_eq!(host.lines[2], "this task was stopped");
     }
 }
