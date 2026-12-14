@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Work order 2 slice 2e (0.6.0), ADR 0007 accepted:
+  `Result<T, E>`, `success`/`failure`, exhaustive `match`
+  with `=>`, `try` propagation, dropped-Result errors
+  (TC212–TC216). v0.5.0 tagged at f8d60e0 after device
+  verification.
+
 - Work order 2 slice 2d (0.5.0), ADR 0005 accepted: `Decimal`
   fractional literals (exact, 28 significant digits, half-even
   rounding), division always Decimal (`7 / 2` is `3.5`), `%`
