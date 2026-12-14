@@ -334,6 +334,7 @@ fn check_statement(
             return_type,
             body,
             span,
+            ..
         } => check_function(
             name,
             *name_span,
@@ -345,6 +346,17 @@ fn check_statement(
             functions,
             context,
         ),
+        Stmt::Use { span, .. } => {
+            if experimental() {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    codes::MODULES_EXPERIMENTAL,
+                    "modules are experimental — run with `--experimental modules` to try them",
+                    *span,
+                ))
+            }
+        }
         Stmt::ForEach {
             name,
             iterable,
