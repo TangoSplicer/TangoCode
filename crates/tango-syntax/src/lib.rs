@@ -163,6 +163,8 @@ pub mod codes {
     pub const MATCH_NOT_EXHAUSTIVE: &str = "TC214";
     pub const RESULT_DROPPED: &str = "TC215";
     pub const TRY_MISPLACED: &str = "TC216";
+    pub const EXPERIMENTAL_REQUIRED: &str = "TC217";
+    pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -172,7 +174,7 @@ pub mod codes {
 pub const RESERVED_WORDS: &[&str] = &[
     "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
     "true", "false", "function", "when", "prepare", "start", "await", "return", "match", "try",
-    "success", "failure",
+    "success", "failure", "for", "record",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +202,8 @@ pub enum TokenKind {
     Function,
     Match,
     Try,
+    For,
+    Record,
     Return,
     Colon,
     Arrow,
@@ -221,6 +225,9 @@ pub enum TokenKind {
     OpenParen,
     CloseParen,
     OpenBrace,
+    OpenBracket,
+    CloseBracket,
+    Dot,
     CloseBrace,
     Comma,
     Semicolon,
@@ -341,6 +348,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     "function" => TokenKind::Function,
                     "match" => TokenKind::Match,
                     "try" => TokenKind::Try,
+                    "for" => TokenKind::For,
+                    "record" => TokenKind::Record,
                     "return" => TokenKind::Return,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
@@ -360,7 +369,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, i),
                 });
             }
-            b'+' | b'*' | b'/' | b'%' | b'(' | b')' | b'{' | b'}' | b',' | b';' | b':' => {
+            b'+' | b'*' | b'/' | b'%' | b'(' | b')' | b'{' | b'}' | b',' | b';' | b':' | b'['
+            | b']' | b'.' => {
                 i += 1;
                 let kind = match bytes[start] {
                     b'+' => TokenKind::Plus,
@@ -371,6 +381,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     b'(' => TokenKind::OpenParen,
                     b')' => TokenKind::CloseParen,
                     b'{' => TokenKind::OpenBrace,
+                    b'[' => TokenKind::OpenBracket,
+                    b']' => TokenKind::CloseBracket,
+                    b'.' => TokenKind::Dot,
                     b'}' => TokenKind::CloseBrace,
                     b',' => TokenKind::Comma,
                     _ => TokenKind::Semicolon,
@@ -599,6 +612,25 @@ pub enum Expr {
         branches: Vec<MatchBranch>,
         span: Span,
     },
+    List {
+        items: Vec<Expr>,
+        span: Span,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
+    Property {
+        target: Box<Expr>,
+        field: String,
+        span: Span,
+    },
+    RecordValue {
+        name: String,
+        fields: Vec<(String, Expr)>,
+        span: Span,
+    },
     Call {
         name: String,
         args: Vec<Expr>,
@@ -620,6 +652,10 @@ impl Expr {
             | Expr::Failure { span, .. }
             | Expr::Try { span, .. }
             | Expr::Match { span, .. }
+            | Expr::List { span, .. }
+            | Expr::Index { span, .. }
+            | Expr::Property { span, .. }
+            | Expr::RecordValue { span, .. }
             | Expr::Call { span, .. } => *span,
         }
     }
@@ -635,6 +671,8 @@ pub enum TypeName {
     Bool,
     Unit,
     Angle,
+    List(Box<TypeName>),
+    Named(String),
     Result(Box<TypeName>, Box<TypeName>),
 }
 
@@ -648,6 +686,8 @@ impl TypeName {
             TypeName::Bool => "Bool".to_string(),
             TypeName::Unit => "Unit".to_string(),
             TypeName::Angle => "Angle".to_string(),
+            TypeName::List(inner) => format!("List<{}>", inner.name()),
+            TypeName::Named(name) => name.clone(),
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
         }
     }
@@ -715,6 +755,19 @@ pub enum Stmt {
         params: Vec<Param>,
         return_type: TypeName,
         body: Vec<Stmt>,
+        span: Span,
+    },
+    ForEach {
+        name: String,
+        name_span: Span,
+        iterable: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    RecordDecl {
+        name: String,
+        name_span: Span,
+        fields: Vec<Param>,
         span: Span,
     },
     Return {
@@ -816,6 +869,117 @@ impl Parser {
 
     fn parse_statement(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek_kind().cloned() {
+            Some(TokenKind::For) => {
+                let keyword = self.advance().expect("peeked");
+                // `for each item in scores { ... }`
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Name(word),
+                        ..
+                    }) if word == "each" => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the loop like `for each item in scores { show(item) }`",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the loop like `for each item in scores { show(item) }`",
+                            self.end_span(),
+                        ))
+                    }
+                }
+                let (name, name_span) = self.expect_name("for each")?;
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::Name(word),
+                        ..
+                    }) if word == "in" => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the loop like `for each item in scores { show(item) }`",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "write the loop like `for each item in scores { show(item) }`",
+                            self.end_span(),
+                        ))
+                    }
+                }
+                let iterable = self.parse_expression(0)?;
+                let body = self.parse_block("for each")?;
+                Ok(Stmt::ForEach {
+                    name,
+                    name_span,
+                    iterable,
+                    body,
+                    span: keyword.span,
+                })
+            }
+            Some(TokenKind::Record) => {
+                let keyword = self.advance().expect("peeked");
+                let (name, name_span) = self.expect_name("record")?;
+                self.skip_newlines();
+                match self.advance() {
+                    Some(Token {
+                        kind: TokenKind::OpenBrace,
+                        ..
+                    }) => {}
+                    Some(token) => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_BLOCK,
+                            "write the record like `record Person { name: Text }`",
+                            token.span,
+                        ))
+                    }
+                    None => {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_BLOCK,
+                            "write the record like `record Person { name: Text }`",
+                            self.end_span(),
+                        ))
+                    }
+                }
+                let mut fields = Vec::new();
+                loop {
+                    self.skip_terminators();
+                    if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
+                        self.advance();
+                        break;
+                    }
+                    let (field, field_span) = self.expect_name("record")?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            format!("write the field type like `{field}: Text`"),
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    let ty = self.parse_type_name(false)?;
+                    fields.push(Param {
+                        name: field,
+                        name_span: field_span,
+                        ty,
+                    });
+                    if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                        self.advance();
+                    }
+                }
+                Ok(Stmt::RecordDecl {
+                    name,
+                    name_span,
+                    fields,
+                    span: keyword.span,
+                })
+            }
             Some(TokenKind::Define) => {
                 self.advance();
                 let (name, name_span) = self.expect_name("define")?;
@@ -1055,12 +1219,35 @@ impl Parser {
                 "Text" => Ok(TypeName::Text),
                 "Bool" => Ok(TypeName::Bool),
                 "Angle" => Ok(TypeName::Angle),
+                "List" => {
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "write the list type like `List<Int>`",
+                            span,
+                        ));
+                    }
+                    self.advance();
+                    let inner = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            "close the list type with `>`, like `List<Int>`",
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    Ok(TypeName::List(Box::new(inner)))
+                }
                 "Unit" if allow_unit => Ok(TypeName::Unit),
                 "Unit" => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
                     "a parameter cannot be Unit — use Int, Decimal, Float64, Text or Bool",
                     span,
                 )),
+                _ if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) => {
+                    Ok(TypeName::Named(word.clone()))
+                }
                 _ => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
                     format!(
@@ -1429,7 +1616,53 @@ impl Parser {
                 span: operator.span,
             });
         }
-        self.parse_primary(depth)
+        let mut expr = self.parse_primary(depth)?;
+        loop {
+            match self.peek_kind().cloned() {
+                Some(TokenKind::OpenBracket) => {
+                    let bracket = self.advance().expect("peeked");
+                    self.skip_newlines();
+                    let index = self.parse_expression(depth + 1)?;
+                    self.skip_newlines();
+                    match self.advance() {
+                        Some(Token {
+                            kind: TokenKind::CloseBracket,
+                            ..
+                        }) => {}
+                        Some(token) => {
+                            return Err(Diagnostic::new(
+                                codes::EXPECTED_CLOSE_PAREN,
+                                "expected `]` to close the index",
+                                token.span,
+                            ))
+                        }
+                        None => {
+                            return Err(Diagnostic::new(
+                                codes::EXPECTED_CLOSE_PAREN,
+                                "expected `]` to close the index",
+                                self.end_span(),
+                            ))
+                        }
+                    }
+                    expr = Expr::Index {
+                        target: Box::new(expr),
+                        index: Box::new(index),
+                        span: bracket.span,
+                    };
+                }
+                Some(TokenKind::Dot) => {
+                    let dot = self.advance().expect("peeked");
+                    let (field, _) = self.expect_name("property")?;
+                    expr = Expr::Property {
+                        target: Box::new(expr),
+                        field,
+                        span: dot.span,
+                    };
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
     }
 
     fn parse_match(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
@@ -1571,6 +1804,73 @@ impl Parser {
     fn parse_primary(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
         if matches!(self.peek_kind(), Some(TokenKind::Match)) {
             return self.parse_match(depth);
+        }
+        if matches!(self.peek_kind(), Some(TokenKind::OpenBracket)) {
+            let bracket = self.advance().expect("peeked");
+            let mut items = Vec::new();
+            loop {
+                self.skip_newlines();
+                if matches!(self.peek_kind(), Some(TokenKind::CloseBracket)) {
+                    self.advance();
+                    break;
+                }
+                items.push(self.parse_expression(depth + 1)?);
+                self.skip_newlines();
+                if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                    self.advance();
+                } else if matches!(self.peek_kind(), Some(TokenKind::CloseBracket)) {
+                    self.advance();
+                    break;
+                } else {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_CLOSE_PAREN,
+                        "expected `,` or `]` in the list",
+                        self.peek_span(),
+                    ));
+                }
+            }
+            return Ok(Expr::List {
+                items,
+                span: bracket.span,
+            });
+        }
+        if let Some(Token {
+            kind: TokenKind::Name(name),
+            span,
+        }) = self.peek().cloned()
+        {
+            let next_is_brace = matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::OpenBrace)
+            );
+            if next_is_brace && name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                self.advance();
+                self.advance();
+                let mut fields = Vec::new();
+                loop {
+                    self.skip_terminators();
+                    if matches!(self.peek_kind(), Some(TokenKind::CloseBrace)) {
+                        self.advance();
+                        break;
+                    }
+                    let (field, _) = self.expect_name("record value")?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_TYPE,
+                            format!("write the field like `{field}: value`"),
+                            self.peek_span(),
+                        ));
+                    }
+                    self.advance();
+                    self.skip_newlines();
+                    let value = self.parse_expression(depth + 1)?;
+                    fields.push((field, value));
+                    if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                        self.advance();
+                    }
+                }
+                return Ok(Expr::RecordValue { name, fields, span });
+            }
         }
         if let Some(Token {
             kind: TokenKind::Reserved(word),
@@ -2113,6 +2413,15 @@ mod tests {
         )
         .expect("should parse");
         assert_eq!(program.statements.len(), 2);
+    }
+
+    #[test]
+    fn parses_collections_and_records() {
+        let program = parse(
+            "record Person { name: Text, age: Int }\ndefine people = [Person { name: \"Jason\", age: 36 }]\nfor each person in people { show(person.name) }\nshow(people[0].age)",
+        )
+        .expect("should parse");
+        assert_eq!(program.statements.len(), 4);
     }
 
     #[test]
