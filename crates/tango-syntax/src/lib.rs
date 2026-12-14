@@ -2122,13 +2122,27 @@ fn parse_decimal_literal(text: &str, span: Span) -> Result<Expr, Diagnostic> {
 
 /// Lex and parse a whole program.
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
-    let tokens = lex(source)?;
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        source_len: source.len(),
-    };
-    parser.parse_program()
+    // Parse on a thread with a generous stack: the nesting limit
+    // must produce TC006, never a host stack overflow. Parser
+    // frames grew with collections/records and overflowed
+    // default test-thread stacks in CI run #68.
+    let owned = source.to_string();
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn_scoped(scope, move || {
+                let tokens = lex(&owned)?;
+                let mut parser = Parser {
+                    tokens,
+                    pos: 0,
+                    source_len: owned.len(),
+                };
+                parser.parse_program()
+            })
+            .expect("spawn parser thread")
+            .join()
+            .expect("parser thread panicked")
+    })
 }
 
 #[cfg(test)]
@@ -2382,7 +2396,7 @@ mod tests {
             codes::EXPECTED_ARROW
         );
         assert_eq!(
-            err_code("function f(score: Number) -> Int { score }"),
+            err_code("function f(score: number) -> Int { score }"),
             codes::EXPECTED_TYPE
         );
         assert_eq!(
