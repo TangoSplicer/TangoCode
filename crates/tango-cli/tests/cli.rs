@@ -58,6 +58,17 @@ fn decisions_example_runs_end_to_end() {
 }
 
 #[test]
+fn functions_example_runs_end_to_end() {
+    let path = temp_program(
+        "functions",
+        "function double(score: Int) -> Int {\n  score * 2\n}\nfunction factorial(n: Int) -> Int {\n  if n <= 1 { return 1 }\n  n * factorial(n - 1)\n}\nshow(double(21))\nshow(factorial(5))\n",
+    );
+    let output = tango(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "42\n120\n");
+}
+
+#[test]
 fn check_accepts_a_valid_program_quietly() {
     let path = temp_program("check-ok", "define x = 2 + 3\nshow(x);");
     let output = tango(&["check", path.to_str().unwrap()]);
