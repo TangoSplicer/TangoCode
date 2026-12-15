@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.49.0 — Error table tests
+- 12 error cases.
+
 ## 0.48.0 — Value table tests
 - 34 table-driven value cases.
 
