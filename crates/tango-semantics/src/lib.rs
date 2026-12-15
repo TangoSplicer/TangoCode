@@ -371,6 +371,54 @@ fn check_statement(
             }
             Ok(())
         }
+        Stmt::FieldAssign {
+            name,
+            name_span,
+            field,
+            value,
+        } => {
+            let binding = lookup(name, *name_span, scope, functions, true)?;
+            if !binding.mutable {
+                return Err(Diagnostic::new(codes::CANNOT_CHANGE_DEFINE,
+                    format!("`{name}` was defined with `define`, so its fields cannot change. Use `change {name} = ...`"), *name_span));
+            }
+            let Type::Record(_, fields) = &binding.ty else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "only a record has fields, but `{name}` is {}",
+                        binding.ty.name()
+                    ),
+                    *name_span,
+                ));
+            };
+            let Some((_, field_type)) = fields.iter().find(|(n, _)| n == field) else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!("`{name}` has no field `{field}`"),
+                    *name_span,
+                ));
+            };
+            let value_type = type_of_expected(
+                value,
+                Some(field_type),
+                scope,
+                functions,
+                context.return_type.as_ref(),
+            )?;
+            if !accepts(field_type, &value_type) {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "field `{field}` holds {}, but this value is {}",
+                        field_type.name(),
+                        value_type.name()
+                    ),
+                    value.span(),
+                ));
+            }
+            Ok(())
+        }
         Stmt::IndexAssign {
             name,
             name_span,
