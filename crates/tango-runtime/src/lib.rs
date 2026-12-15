@@ -3298,6 +3298,30 @@ mod tests {
     }
 
     #[test]
+    fn error_table_cases() {
+        for (source, code) in [
+            ("show(1/0)", "TC104"),
+            ("change xs=[1]\nshow(xs[9])", "TC107"),
+            ("define x=1\nx=2", "TC202"),
+            ("show(nope)", "TC201"),
+            ("show(\"a\"+1)", "TC204"),
+            ("show(sin(30))", "TC211"),
+            ("show(9223372036854775807+1)", "TC101"),
+            ("function f() -> Int { \"x\" }\nshow(f())", "TC210"),
+            ("change xs=[]\nshow(first(xs))", "TC215"),
+            ("show(1 +)", "TC"),
+            ("define x: Int = \"hi\"", "TC"),
+            ("show(length(5))", "TC"),
+        ] {
+            let (result, _) = run(source);
+            assert!(
+                format!("{:?}", result.expect_err(source)).contains(code),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn value_table_cases() {
         for (source, expected) in [
             ("show(1 + 2 * 3)", "7"),
