@@ -496,6 +496,10 @@ impl Host for RecordingHost {
 /// infinite loop is a plain diagnostic, not a hang; a game loop
 /// will be host-driven, not an unbounded `while` (ADR 0003).
 pub const MAX_LOOP_ITERATIONS: usize = 1_000_000;
+/// Fuel budget: total statements per run. Runaway programs stop
+/// with a plain message instead of hanging (threat model).
+pub const MAX_STATEMENTS: usize = 50_000_000;
+thread_local! { static FUEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// Maximum nested function calls. Runaway recursion is a plain
 /// diagnostic, not a stack crash (same pattern as the loop limit).
@@ -846,6 +850,18 @@ impl<'s, 'e> Interpreter<'s, 'e> {
         host: &SharedHost<'e>,
         top_level: bool,
     ) -> Result<Flow, Diagnostic> {
+        let fuel = FUEL.with(|f| {
+            let n = f.get() + 1;
+            f.set(n);
+            n
+        });
+        if fuel > MAX_STATEMENTS {
+            return Err(Diagnostic::new(
+                codes::LOOP_LIMIT,
+                "this program ran too long and was stopped",
+                statement.span(),
+            ));
+        }
         if self.cancel.load(Ordering::SeqCst) {
             return Err(Diagnostic::new(
                 codes::TASK_MISUSE,
