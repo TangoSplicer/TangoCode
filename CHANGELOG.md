@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.45.0 — Option ADR
+- ADR 0019 some/none design.
+
 ## 0.44.0 — Record field update
 - person.age = 37 for change records, plain errors.
 
