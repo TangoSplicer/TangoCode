@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.42.0 — Path sandbox
+- Files stay in the program folder; absolute/parent paths refused plainly.
+
 ## 0.41.0 — Format and test
 - tango format / tango test in plain words; tools/format.tc in TangoCode.
 
