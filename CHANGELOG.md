@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.40.0 — Fuel + threat model
+- Statement fuel budget; docs/security/threat-model.md.
+
 ## 0.39.0 — Android spike config
 - ADR 0018 minimal shell; cargo-apk metadata in shell.
 
