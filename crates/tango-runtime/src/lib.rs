@@ -359,12 +359,12 @@ impl fmt::Display for Value {
         match self {
             Value::Integer(value) => write!(f, "{value}"),
             Value::Decimal(value) => write!(f, "{value}"),
-            Value::Float(value) => write!(f, "{value:?}"),
+            Value::Float(value) => write!(f, "{}", format_float(*value)),
             Value::Text(value) => write!(f, "{value}"),
             Value::Bool(value) => write!(f, "{value}"),
             Value::Success(value) => write!(f, "success({value})"),
             Value::Failure(value) => write!(f, "failure({value})"),
-            Value::Angle(radians) => write!(f, "{:?} degrees", radians.to_degrees()),
+            Value::Angle(radians) => write!(f, "{} degrees", format_float(radians.to_degrees())),
             Value::List(items) => {
                 write!(f, "[")?;
                 for (index, item) in items.iter().enumerate() {
@@ -3152,5 +3152,29 @@ mod tests {
         assert_eq!(host.lines[0], "42");
         assert!(host.lines[1].contains("already taken"));
         assert_eq!(host.lines[2], "this task was stopped");
+    }
+}
+
+/// Friendly Float64 display: 12 significant digits, trimmed.
+/// sin(30 degrees) shows 0.5, not 0.49999999999999994. The stored
+/// value is unchanged; Decimal remains the exact-money type.
+fn format_float(value: f64) -> String {
+    if value == 0.0 {
+        return "0.0".to_string();
+    }
+    let text = format!("{value:.12e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    if (-6..=15).contains(&exponent) {
+        let plain = format!("{value:.10}");
+        let plain = plain.trim_end_matches('0');
+        if plain.ends_with('.') {
+            format!("{plain}0")
+        } else {
+            plain.to_string()
+        }
+    } else {
+        format!("{mantissa}e{exponent}")
     }
 }
