@@ -71,4 +71,4 @@ jobs:
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked
       - name: Build debug APK
-        run: yes | sdkmanager "platforms;android-30" "build-tools;30.0.3" "ndk;25.2.9519653" && cargo apk build --manifest-path shell/Cargo.toml
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-30" "build-tools;30.0.3" "ndk;25.2.9519653" && cargo apk build --manifest-path shell/Cargo.toml
