@@ -3298,6 +3298,20 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_codes_covered() {
+        for (source, code) in [
+            ("show(\"a\" + 1)", "TC204"),
+            ("function f() -> Int { \"x\" }\nshow(f())", "TC210"),
+            ("change xs = []\nshow(first(xs))", "TC215"),
+        ] {
+            let (result, _) = run(source);
+            assert!(format!("{:?}", result.expect_err(source)).contains(code));
+        }
+        let (_, lines) = run("show(length(\"\"))\nshow(1 == 1.0)");
+        assert_eq!(lines, vec!["0".to_string(), "true".to_string()]);
+    }
+
+    #[test]
     fn hardening_probes_stay_fixed() {
         // Super-hardening probes, now permanent regression tests.
         for (source, code) in [
