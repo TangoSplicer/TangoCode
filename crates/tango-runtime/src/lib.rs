@@ -1827,6 +1827,15 @@ fn builtin<'e>(
             let Value::Text(path) = &args[0] else {
                 return Err(type_error(span));
             };
+            // Path sandbox: programs stay in their own folder.
+            if path.starts_with('/') || path.contains("..") {
+                if name == "file_exists" {
+                    return Ok(Value::Bool(false));
+                }
+                return Ok(failure(
+                    "files must stay in this program's folder — use a plain file name",
+                ));
+            }
             match name {
                 "file_exists" => Value::Bool(std::path::Path::new(path).exists()),
                 "read_file" => match std::fs::read_to_string(path) {
