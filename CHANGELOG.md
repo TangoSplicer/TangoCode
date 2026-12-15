@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.53.0 — Shell cdylib
+- cargo-apk needs cdylib lib target.
+
 ## 0.52.0 — sdkmanager path
 - Full ANDROID_HOME path in APK job.
 
