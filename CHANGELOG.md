@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.48.0 — Value table tests
+- 34 table-driven value cases.
+
 ## 0.47.0 — Diagnostic tests
 - More diagnostic-code regression tests.
 
