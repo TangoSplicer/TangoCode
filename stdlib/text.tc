@@ -10,11 +10,15 @@ public function count_words(text: Text) -> Int {
   if trim(text) == "" { return 0 }
   length(split(trim(text), " "))
 }
+public function characters(text: Text) -> List<Text> { split(text, "") }
 public function title_case(text: Text) -> Text {
   change out = ""
-  for each word in split(text, " ") {
+  for each word in split(lower(text), " ") {
     if out != "" { out = out + " " }
-    out = out + upper(word)
+    change first = true
+    for each letter in characters(word) {
+      if first { out = out + upper(letter); first = false } else { out = out + letter }
+    }
   }
   out
 }
