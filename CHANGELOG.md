@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.46.0 — Regression tests
+- Hardening probes become permanent tests; coverage plan next.
+
 ## 0.45.0 — Option ADR
 - ADR 0019 some/none design.
 
