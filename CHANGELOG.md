@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.37.0 — Stateful calculator (slice 3)
+- Display state persists across taps in the session.
+
 ## 0.36.0 — Shell holds session (slice 2)
 - One persistent Session per app in the shell.
 
