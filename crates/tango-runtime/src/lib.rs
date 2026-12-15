@@ -873,6 +873,47 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Ok(Flow::Normal)
             }
+            Stmt::IndexAssign {
+                name,
+                name_span,
+                index,
+                value,
+            } => {
+                let at = match self.evaluate(index, scopes, host) {
+                    Ok(Value::Integer(at)) => at,
+                    Ok(_) => return Err(type_error(*name_span)),
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(d)) => return Err(d),
+                };
+                let new_value = match self.evaluate(value, scopes, host) {
+                    Ok(value) => value,
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(d)) => return Err(d),
+                };
+                let mut done = false;
+                for inner in scopes.iter_mut().rev() {
+                    if let Some(Value::List(list)) = inner.get_mut(name) {
+                        if at < 0 || at as usize >= list.len() {
+                            return Err(Diagnostic::new(codes::INDEX_OUT_OF_BOUNDS,
+                                format!("index {at} is outside this list of {} item(s) — indexes start at 0", list.len()), *name_span));
+                        }
+                        Arc::make_mut(list)[at as usize] = new_value.clone();
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    let mut globals = self.globals.lock().unwrap();
+                    if let Some(Value::List(list)) = globals.get_mut(name) {
+                        if at < 0 || at as usize >= list.len() {
+                            return Err(Diagnostic::new(codes::INDEX_OUT_OF_BOUNDS,
+                                format!("index {at} is outside this list of {} item(s) — indexes start at 0", list.len()), *name_span));
+                        }
+                        Arc::make_mut(list)[at as usize] = new_value;
+                    }
+                }
+                Ok(Flow::Normal)
+            }
             Stmt::Expression(expr) => match self.evaluate(expr, scopes, host) {
                 Ok(_) => Ok(Flow::Normal),
                 Err(EvalError::Return(value)) => Ok(Flow::Return(value)),
@@ -2489,6 +2530,10 @@ fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
             rename_expr(value, private, prefix);
         }
         Stmt::Assign { value, .. } => rename_expr(value, private, prefix),
+        Stmt::IndexAssign { index, value, .. } => {
+            rename_expr(index, private, prefix);
+            rename_expr(value, private, prefix);
+        }
         Stmt::Expression(expr) => rename_expr(expr, private, prefix),
         Stmt::If {
             condition,
