@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.41.0 — Format and test
+- tango format / tango test in plain words; tools/format.tc in TangoCode.
+
 ## 0.40.0 — Fuel + threat model
 - Statement fuel budget; docs/security/threat-model.md.
 
