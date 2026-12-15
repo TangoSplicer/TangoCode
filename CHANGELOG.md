@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.31.0 — Index assignment
+- xs[0] = 9 with checked bounds, define protection, alias safety.
+
 ## 0.30.0 — Forward references
 - Functions can be used before definition; mutual recursion works. Critical review doc added.
 
