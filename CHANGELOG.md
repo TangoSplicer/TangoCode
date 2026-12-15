@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.33.0 — Characters and title_case fix
+- text.characters; title_case("hello world") is "Hello World".
+
 ## 0.32.0 — Friendly float display
 - sin(degrees(30)) shows 0.5. Stored value unchanged.
 
