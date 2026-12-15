@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.29.0 — Shell bridge transport
+- Buttons post tap:<label> via window.ipc; shell prints bridge messages. Routing to closures next.
+
 ## 0.28.0 — Calculator face
 - apps/calculator/screen.tc keypad page in TangoCode. Bridge next.
 
