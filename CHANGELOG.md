@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.50.0 — Android APK CI
+- Debug-signed APK proof job (Jason decision 15 Dec).
+
 ## 0.49.0 — Error table tests
 - 12 error cases.
 
