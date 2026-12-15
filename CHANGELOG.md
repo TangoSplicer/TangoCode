@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.38.0 — Session hardening (slice 4)
+- Session reset; tap errors leave session usable.
+
 ## 0.37.0 — Stateful calculator (slice 3)
 - Display state persists across taps in the session.
 
