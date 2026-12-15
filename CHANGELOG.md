@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.43.0 — Guide refresh
+- Guide updated to 0.42.0 state.
+
 ## 0.42.0 — Path sandbox
 - Files stay in the program folder; absolute/parent paths refused plainly.
 
