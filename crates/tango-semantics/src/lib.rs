@@ -371,6 +371,58 @@ fn check_statement(
             }
             Ok(())
         }
+        Stmt::IndexAssign {
+            name,
+            name_span,
+            index,
+            value,
+        } => {
+            let binding = lookup(name, *name_span, scope, functions, true)?;
+            if !binding.mutable {
+                return Err(Diagnostic::new(codes::CANNOT_CHANGE_DEFINE,
+                    format!("`{name}` was defined with `define`, so its items cannot change. Use `change {name} = ...` if they need to change"), *name_span));
+            }
+            let Type::List(element) = &binding.ty else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "only a list can be changed by position, but `{name}` is {}",
+                        binding.ty.name()
+                    ),
+                    *name_span,
+                ));
+            };
+            let index_type = type_of(index, scope, functions, context.return_type.as_ref())?;
+            if index_type != Type::Int {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "a list position is a whole number, but this is {}",
+                        index_type.name()
+                    ),
+                    index.span(),
+                ));
+            }
+            let value_type = type_of_expected(
+                value,
+                Some(element),
+                scope,
+                functions,
+                context.return_type.as_ref(),
+            )?;
+            if !accepts(element, &value_type) {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "this list holds {}, but this value is {}",
+                        element.name(),
+                        value_type.name()
+                    ),
+                    value.span(),
+                ));
+            }
+            Ok(())
+        }
         Stmt::Expression(expr) => {
             let ty = type_of(expr, scope, functions, context.return_type.as_ref())?;
             if matches!(ty, Type::Result(..)) {
