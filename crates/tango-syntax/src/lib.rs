@@ -828,6 +828,12 @@ pub enum Stmt {
         name_span: Span,
         value: Expr,
     },
+    IndexAssign {
+        name: String,
+        name_span: Span,
+        index: Expr,
+        value: Expr,
+    },
     Expression(Expr),
     If {
         condition: Expr,
@@ -888,6 +894,7 @@ impl Stmt {
             Stmt::Define { name_span, .. }
             | Stmt::Change { name_span, .. }
             | Stmt::Assign { name_span, .. }
+            | Stmt::IndexAssign { name_span, .. }
             | Stmt::ForEach { name_span, .. } => *name_span,
             Stmt::Expression(expr) => expr.span(),
             Stmt::Allow { span, .. } => *span,
@@ -1275,7 +1282,29 @@ impl Parser {
                 // Assignment is `name = expression`; anything else
                 // starting with a name is an expression statement.
                 let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
-                if matches!(next, Some(TokenKind::Equals)) {
+                if matches!(next, Some(TokenKind::OpenBracket)) {
+                    // Could be xs[0] = value; try, else expression.
+                    let saved = self.pos;
+                    let name_token = self.advance().expect("peeked");
+                    self.advance(); // [
+                    let index = self.parse_expression(0)?;
+                    if matches!(self.peek_kind(), Some(TokenKind::CloseBracket)) {
+                        self.advance();
+                        if matches!(self.peek_kind(), Some(TokenKind::Equals)) {
+                            self.advance();
+                            self.skip_newlines();
+                            let value = self.parse_expression(0)?;
+                            return Ok(Stmt::IndexAssign {
+                                name,
+                                name_span: name_token.span,
+                                index,
+                                value,
+                            });
+                        }
+                    }
+                    self.pos = saved;
+                    Ok(Stmt::Expression(self.parse_expression(0)?))
+                } else if matches!(next, Some(TokenKind::Equals)) {
                     let name_token = self.advance().expect("peeked token exists");
                     self.advance(); // `=`
                     self.skip_newlines();
