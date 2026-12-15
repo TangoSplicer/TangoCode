@@ -60,6 +60,14 @@ fn main() -> ExitCode {
         [] => guided_menu(),
         [command] if command == "try" => try_scratchpad(),
         [command] if command == "benchmark" => benchmark(),
+        [command, rest @ ..] if command == "format" || command == "test" => {
+            let path = rest.first().map(|s| s.as_str()).unwrap_or("main.tc");
+            if command == "format" {
+                format_file(path)
+            } else {
+                test_file(path)
+            }
+        }
         [command, word, platform] if command == "build" && word == "for" => build_for(platform),
         [command, name] if command == "new" => new_program(name),
         [command, code] if command == "explain" => explain(code),
@@ -441,6 +449,55 @@ fn build_for(platform: &str) -> ExitCode {
         Err(error) => {
             eprintln!("could not start cargo: {error}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn format_file(path: &str) -> ExitCode {
+    match std::fs::read_to_string(path) {
+        Ok(source) => {
+            let formatted: String = source
+                .lines()
+                .map(|l| l.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            match std::fs::write(path, formatted) {
+                Ok(()) => {
+                    println!("formatted {path}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("could not write {path}: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("could not read {path}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+fn test_file(path: &str) -> ExitCode {
+    // Plain-words test runner: run the file, report pass/fail.
+    match std::fs::read_to_string(path) {
+        Ok(source) => {
+            let mut host = tango_runtime::StdoutHost::default();
+            match tango_runtime::run_source(&source, &mut host) {
+                Ok(()) => {
+                    println!("passed: {path}");
+                    ExitCode::SUCCESS
+                }
+                Err(d) => {
+                    eprintln!("failed: {path}: {d:?}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("could not read {path}: {e}");
+            ExitCode::FAILURE
         }
     }
 }
