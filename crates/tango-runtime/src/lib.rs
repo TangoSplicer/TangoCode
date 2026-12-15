@@ -3298,6 +3298,29 @@ mod tests {
     }
 
     #[test]
+    fn malformed_input_never_panics() {
+        for source in [
+            "show(",
+            "show(1 +",
+            "define = 5",
+            "function f( { }",
+            "if true show(1)",
+            "[1,2",
+            "record { }",
+            "show(\"unterminated)",
+            "change xs = [1,]\nshow(xs[)",
+            "match 5 { }",
+            "use stdlib nope",
+            "allow internet\nshow(1)",
+            "show(1 $ 2)",
+            "define x = {",
+            "while true { break } show(1)",
+        ] {
+            let _ = run(source);
+        }
+    }
+
+    #[test]
     fn error_table_cases() {
         for (source, code) in [
             ("show(1/0)", "TC104"),
