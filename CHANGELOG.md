@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.34.0 — Bridge routing
+- Shell taps route to on_tap(label) in TangoCode via run_tap.
+
 ## 0.33.0 — Characters and title_case fix
 - text.characters; title_case("hello world") is "Hello World".
 
