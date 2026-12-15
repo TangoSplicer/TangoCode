@@ -9,4 +9,7 @@ match write_file("calculator.html", screen.page("Calculator", body)) {
   success(message) => show(message)
   failure(problem) => show(problem)
 }
-function on_tap(label: Text) -> Unit { show("tapped {label}") }
+change display = ""
+function on_tap(label: Text) -> Unit {
+  if label == "=" { show("= {display}") } else { display = display + label; show(display) }
+}
