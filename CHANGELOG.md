@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.52.0 — sdkmanager path
+- Full ANDROID_HOME path in APK job.
+
 ## 0.51.0 — Honest CI + malformed tests
 - No masked CI failures; SDK/NDK setup; 15 malformed cases.
 
