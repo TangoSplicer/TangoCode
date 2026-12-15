@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.39.0 — Android spike config
+- ADR 0018 minimal shell; cargo-apk metadata in shell.
+
 ## 0.38.0 — Session hardening (slice 4)
 - Session reset; tap errors leave session usable.
 
