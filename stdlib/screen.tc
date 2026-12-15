@@ -3,4 +3,6 @@ public function page(title: Text, body: Text) -> Text {
 }
 public function heading(text: Text) -> Text { "<h2>{text}</h2>" }
 public function paragraph(text: Text) -> Text { "<p>{text}</p>" }
-public function button(label: Text) -> Text { "<button>{label}</button>" }
+public function button(label: Text) -> Text {
+  "<button onclick=\"window.ipc && window.ipc.postMessage('tap:{label}')\">{label}</button>"
+}
