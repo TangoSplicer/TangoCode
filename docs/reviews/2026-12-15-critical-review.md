@@ -24,3 +24,8 @@ benchmarks, calculator engine, notes app persistence, screen generation, shell c
 3. Float display rounding. 4. Char-level text + fix title_case.
 5. Shell bridge routing + calculator app. 6. Android APK path.
 7. Fuel/memory + capability threat model. 8. Formatter/test in TangoCode (self-hosting).
+
+## Persistent interpreter state (Jason, 15 Dec 2026)
+Sliced: 1) Session API, state survives taps (0.35.0).
+2) Shell holds one session. 3) Stateful calculator display.
+4) Hardening: reset, error recovery, memory bounds.
