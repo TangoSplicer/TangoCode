@@ -1,0 +1,20 @@
+allow files
+use stdlib text
+match ask("File to format: ") {
+  success(path) => {
+    match read_file(path) {
+      success(source) => {
+        change output = ""
+        for each line in text.lines(source) {
+          output = output + text.trim(line) + "\n"
+        }
+        match write_file(path, output) {
+          success(message) => show("formatted {path}")
+          failure(problem) => show(problem)
+        }
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
