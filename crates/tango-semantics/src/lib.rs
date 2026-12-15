@@ -56,6 +56,8 @@ thread_local! {
     static EXPERIMENTAL_ASYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RECORDS: std::cell::RefCell<std::collections::HashMap<String, Vec<(String, Type)>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static CHECKED_FUNCTIONS: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 fn experimental() -> bool {
@@ -212,6 +214,7 @@ pub fn check_with_packs(
     EXPERIMENTAL_TEXT.with(|flag| flag.set(experimental_text));
     EXPERIMENTAL_ASYNC.with(|flag| flag.set(experimental_async));
     RECORDS.with(|records| records.borrow_mut().clear());
+    CHECKED_FUNCTIONS.with(|checked| checked.borrow_mut().clear());
     let mut scopes: Scopes = vec![HashMap::new()];
     let mut functions: Functions = HashMap::new();
     let context = Context {
@@ -219,6 +222,27 @@ pub fn check_with_packs(
         return_type: None,
         top_level: true,
     };
+    // Forward references and mutual recursion: register every
+    // top-level function signature first, then check bodies.
+    for statement in &program.statements {
+        if let Stmt::Function {
+            name,
+            params,
+            return_type,
+            ..
+        } = statement
+        {
+            functions
+                .entry(name.clone())
+                .or_insert_with(|| FunctionSig {
+                    params: params
+                        .iter()
+                        .map(|param| (param.name.clone(), type_from_name(&param.ty)))
+                        .collect(),
+                    return_type: type_from_name(return_type),
+                });
+        }
+    }
     for statement in &program.statements {
         check_statement(statement, &mut scopes, &mut functions, context.clone())?;
     }
@@ -554,7 +578,8 @@ fn check_function(
             span,
         ));
     }
-    if functions.contains_key(name) || scope.last().expect("a scope exists").contains_key(name) {
+    let already_checked = CHECKED_FUNCTIONS.with(|checked| checked.borrow().contains(name));
+    if already_checked || scope.last().expect("a scope exists").contains_key(name) {
         return Err(Diagnostic::new(
             codes::ALREADY_DEFINED,
             format!("`{name}` is already defined. Choose another name for this function"),
@@ -589,6 +614,9 @@ fn check_function(
     // Register before checking the body so the function can
     // call itself. Earlier functions are callable; later ones
     // are not yet known, like names.
+    CHECKED_FUNCTIONS.with(|checked| {
+        checked.borrow_mut().insert(name.to_string());
+    });
     functions.insert(
         name.to_string(),
         FunctionSig {
