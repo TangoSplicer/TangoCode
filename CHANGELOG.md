@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.44.0 — Record field update
+- person.age = 37 for change records, plain errors.
+
 ## 0.43.0 — Guide refresh
 - Guide updated to 0.42.0 state.
 
