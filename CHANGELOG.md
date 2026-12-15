@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.35.0 — Persistent session (slice 1)
+- Session API: state survives across taps. Shell wiring next slice.
+
 ## 0.34.0 — Bridge routing
 - Shell taps route to on_tap(label) in TangoCode via run_tap.
 
