@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.36.0 — Shell holds session (slice 2)
+- One persistent Session per app in the shell.
+
 ## 0.35.0 — Persistent session (slice 1)
 - Session API: state survives across taps. Shell wiring next slice.
 
