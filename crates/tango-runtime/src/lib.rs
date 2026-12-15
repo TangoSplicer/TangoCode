@@ -544,6 +544,70 @@ struct Interpreter<'s, 'e> {
 
 /// Execute a checked program.
 pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    execute_with_globals(program, host, Arc::new(Mutex::new(HashMap::new())))
+}
+
+/// Persistent interpreter session: top-level state survives
+/// across taps. Slice 1 of persistent state; shell holds one
+/// session per app instead of re-running the program per tap.
+pub struct Session {
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+    source: String,
+}
+impl Session {
+    pub fn start(source: &str, host: &mut (dyn Host + Send)) -> Result<Session, Diagnostic> {
+        let globals = Arc::new(Mutex::new(HashMap::new()));
+        let program = load_program(source, &|_| None)?;
+        tango_semantics::check(&program)?;
+        execute_with_globals(&program, host, globals.clone())?;
+        Ok(Session {
+            globals,
+            source: source.to_string(),
+        })
+    }
+    pub fn tap(&mut self, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+        if !self.source.contains("function on_tap") {
+            return Ok(());
+        }
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        // Definitions only + the tap call: top-level statements
+        // already ran at start; re-running them would reset state.
+        let mut defs = String::new();
+        for line in self.source.lines() {
+            if line.starts_with("use ") || line.starts_with("allow ") {
+                defs.push_str(line);
+                defs.push('\n');
+            }
+        }
+        // Include function/record definitions by reusing source
+        // with top-level calls stripped is complex; instead run
+        // source definitions via a marker: functions are
+        // pre-collected from the full program below.
+        let program = load_program(&self.source, &|_| None)?;
+        let call_source = format!("{defs}on_tap(\"{escaped}\")\n");
+        let call_program = load_program(&call_source, &|_| None)?;
+        let mut statements: Vec<Stmt> = program
+            .statements
+            .iter()
+            .filter(|st| {
+                matches!(
+                    st,
+                    Stmt::Function { .. } | Stmt::RecordDecl { .. } | Stmt::Use { .. }
+                )
+            })
+            .cloned()
+            .collect();
+        statements.extend(call_program.statements);
+        let combined = Program { statements };
+        execute_with_globals(&combined, host, self.globals.clone())
+    }
+}
+
+fn execute_with_globals(
+    program: &Program,
+    host: &mut (dyn Host + Send),
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+) -> Result<(), Diagnostic> {
     let mut functions: HashMap<String, Arc<FunctionDef>> = HashMap::new();
     for statement in &program.statements {
         if let Stmt::Function {
@@ -568,7 +632,7 @@ pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Di
     let host: SharedHost = Arc::new(Mutex::new(host));
     std::thread::scope(|scope| {
         let mut interpreter = Interpreter {
-            globals: Arc::new(Mutex::new(HashMap::new())),
+            globals,
             functions,
             depth: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -3170,6 +3234,16 @@ mod tests {
             &mut host, false, &loader);
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(host.lines, vec!["Hi Jason: 42", ""]);
+    }
+
+    #[test]
+    fn session_state_survives_taps() {
+        let source = "change count = 0\nfunction on_tap(label: Text) -> Unit { count = count + 1; show(count) }\n";
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(source, &mut host).expect("start");
+        session.tap("7", &mut host).expect("tap1");
+        session.tap("8", &mut host).expect("tap2");
+        assert_eq!(host.lines, vec!["1".to_string(), "2".to_string()]);
     }
 
     #[test]
