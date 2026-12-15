@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.47.0 — Diagnostic tests
+- More diagnostic-code regression tests.
+
 ## 0.46.0 — Regression tests
 - Hardening probes become permanent tests; coverage plan next.
 
