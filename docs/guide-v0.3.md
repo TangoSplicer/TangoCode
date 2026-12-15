@@ -22,3 +22,9 @@ Self-hosting: replace in TangoCode as soon as each piece passes same tests.
 App UI host (Windows/Linux/Android) -> calculator face -> Android APK ->
 2D game proof -> scale/package manager -> compiler in TangoCode -> 3D after 2D good.
 Bytecode VM only if benchmarks demand. Option/dynamic/overloads as real code demands.
+
+## Update 15 Dec 2026 (0.42.0)
+Forward references, index assignment, friendly floats,
+characters/title_case, bridge routing, persistent sessions,
+stateful calculator, fuel budget, threat model, path sandbox,
+tango format/test, Android spike config (ADR 0018).
