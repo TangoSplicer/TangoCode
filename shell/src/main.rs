@@ -8,6 +8,11 @@ fn main() {
     let program_source = std::env::args().nth(2)
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
+    // One persistent session per app: state survives taps.
+    let session = std::sync::Mutex::new({
+        let mut host = tango_runtime::StdoutHost::default();
+        tango_runtime::Session::start(&program_source, &mut host).ok()
+    });
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new().with_title("TangoCode").build(&event_loop).unwrap();
     let _webview = WebViewBuilder::new(&window)
@@ -18,8 +23,12 @@ fn main() {
             let body = request.body().to_string();
             if let Some(label) = body.strip_prefix("tap:") {
                 let mut host = tango_runtime::StdoutHost::default();
-                if let Err(diagnostic) = tango_runtime::run_tap(&program_source, label, &mut host) {
-                    eprintln!("{diagnostic:?}");
+                if let Ok(mut guard) = session.lock() {
+                    if let Some(session) = guard.as_mut() {
+                        if let Err(diagnostic) = session.tap(label, &mut host) {
+                            eprintln!("{diagnostic:?}");
+                        }
+                    }
                 }
             }
         })
