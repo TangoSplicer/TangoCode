@@ -3298,6 +3298,25 @@ mod tests {
     }
 
     #[test]
+    fn hardening_probes_stay_fixed() {
+        // Super-hardening probes, now permanent regression tests.
+        for (source, code) in [
+            ("show(1 / 0)", "TC104"),
+            ("change xs = [1]\nshow(xs[5])", "TC107"),
+            ("define x = 1\nx = 2", "TC202"),
+            ("show(unknown)", "TC201"),
+            ("show(9223372036854775807 + 1)", "TC101"),
+            ("show(sin(30))", "TC211"),
+        ] {
+            let (result, _) = run(source);
+            let err = result.expect_err(source);
+            assert!(format!("{err:?}").contains(code), "{source}: {err:?}");
+        }
+        let (_, lines) = run("show(0.1 + 0.2)\nshow([1, 2] == [1, 2])");
+        assert_eq!(lines, vec!["0.3".to_string(), "true".to_string()]);
+    }
+
+    #[test]
     fn session_state_survives_taps() {
         let source = "change count = 0\nfunction on_tap(label: Text) -> Unit { count = count + 1; show(count) }\n";
         let mut host = RecordingHost::default();
