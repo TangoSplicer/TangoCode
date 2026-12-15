@@ -3298,6 +3298,58 @@ mod tests {
     }
 
     #[test]
+    fn value_table_cases() {
+        for (source, expected) in [
+            ("show(1 + 2 * 3)", "7"),
+            ("show((1 + 2) * 3)", "9"),
+            ("show(10 % 3)", "1"),
+            ("show(7 / 2)", "3.5"),
+            ("show(0.1 + 0.2)", "0.3"),
+            ("show(1_000 + 1)", "1001"),
+            ("show(true and false)", "false"),
+            ("show(not true)", "false"),
+            ("show(3 > 2)", "true"),
+            ("show(\"a\" + \"b\")", "ab"),
+            ("show(length(\"hello\"))", "5"),
+            ("show(upper(\"hi\"))", "HI"),
+            ("show(lower(\"HI\"))", "hi"),
+            ("show(trim(\"  x  \"))", "x"),
+            ("show(contains(\"hello\", \"ell\"))", "true"),
+            ("show(starts_with(\"hello\", \"he\"))", "true"),
+            ("show(ends_with(\"hello\", \"lo\"))", "true"),
+            ("show(replace(\"aaa\", \"a\", \"b\"))", "bbb"),
+            ("show(join([\"a\", \"b\"], \"-\"))", "a-b"),
+            ("show(split(\"a,b\", \",\"))", "[a, b]"),
+            ("change xs = [3, 1, 2]\nshow(sort(xs))", "[1, 2, 3]"),
+            ("show(length([1, 2, 3]))", "3"),
+            ("show(contains([1, 2], 2))", "true"),
+            ("show(append([1], 2))", "[1, 2]"),
+            (
+                "function double(x: Int) -> Int { x * 2 }\nshow(double(21))",
+                "42",
+            ),
+            (
+                "change total = 0\nfor each n in [1, 2, 3] { total = total + n }\nshow(total)",
+                "6",
+            ),
+            ("change i = 0\nwhile i < 3 { i = i + 1 }\nshow(i)", "3"),
+            ("use stdlib text\nshow(text.shout(\"hi\"))", "HI!"),
+            ("use stdlib maths\nshow(maths.factorial(5))", "120"),
+            (
+                "use stdlib text\nshow(text.title_case(\"hello WORLD\"))",
+                "Hello World",
+            ),
+            ("show(sin(degrees(30)))", "0.5"),
+            ("show(pi)", "3.1415926536"),
+            ("define name = \"Jason\"\nshow(\"Hi {name}\")", "Hi Jason"),
+        ] {
+            let (result, lines) = run(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert_eq!(lines, vec![expected.to_string()], "{source}");
+        }
+    }
+
+    #[test]
     fn diagnostic_codes_covered() {
         for (source, code) in [
             ("show(\"a\" + 1)", "TC204"),
