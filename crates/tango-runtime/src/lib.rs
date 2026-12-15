@@ -565,6 +565,11 @@ impl Session {
             source: source.to_string(),
         })
     }
+    /// Start again from scratch: fresh state, program re-run.
+    pub fn reset(&mut self, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+        *self = Session::start(&self.source.clone(), host)?;
+        Ok(())
+    }
     pub fn tap(&mut self, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
         if !self.source.contains("function on_tap") {
             return Ok(());
