@@ -2686,6 +2686,19 @@ pub fn run_source_with_loader_packs(
     })
 }
 
+/// Bridge routing: run a program, then call its `on_tap(label)`
+/// function if it defines one. The shell sends page taps here;
+/// the program decides what a tap means, in TangoCode.
+pub fn run_tap(source: &str, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    if source.contains("function on_tap") {
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        let combined = format!("{source}\non_tap(\"{escaped}\")\n");
+        run_source(&combined, host)
+    } else {
+        run_source(source, host)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
