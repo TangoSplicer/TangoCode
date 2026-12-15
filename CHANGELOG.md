@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.30.0 — Forward references
+- Functions can be used before definition; mutual recursion works. Critical review doc added.
+
 ## 0.29.0 — Shell bridge transport
 - Buttons post tap:<label> via window.ipc; shell prints bridge messages. Routing to closures next.
 
