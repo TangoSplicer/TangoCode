@@ -982,6 +982,34 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Ok(Flow::Normal)
             }
+            Stmt::FieldAssign {
+                name, field, value, ..
+            } => {
+                let new_value = match self.evaluate(value, scopes, host) {
+                    Ok(value) => value,
+                    Err(EvalError::Return(value)) => return Ok(Flow::Return(value)),
+                    Err(EvalError::Diagnostic(d)) => return Err(d),
+                };
+                let mut done = false;
+                for inner in scopes.iter_mut().rev() {
+                    if let Some(Value::Record(_, fields)) = inner.get_mut(name) {
+                        if let Some((_, slot)) = fields.iter_mut().find(|(n, _)| n == field) {
+                            *slot = new_value.clone();
+                        }
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    let mut globals = self.globals.lock().unwrap();
+                    if let Some(Value::Record(_, fields)) = globals.get_mut(name) {
+                        if let Some((_, slot)) = fields.iter_mut().find(|(n, _)| n == field) {
+                            *slot = new_value;
+                        }
+                    }
+                }
+                Ok(Flow::Normal)
+            }
             Stmt::IndexAssign {
                 name,
                 name_span,
@@ -2648,6 +2676,9 @@ fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
             rename_expr(value, private, prefix);
         }
         Stmt::Assign { value, .. } => rename_expr(value, private, prefix),
+        Stmt::FieldAssign { value, .. } => {
+            rename_expr(value, private, prefix);
+        }
         Stmt::IndexAssign { index, value, .. } => {
             rename_expr(index, private, prefix);
             rename_expr(value, private, prefix);
