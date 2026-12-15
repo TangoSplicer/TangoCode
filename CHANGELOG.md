@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.32.0 — Friendly float display
+- sin(degrees(30)) shows 0.5. Stored value unchanged.
+
 ## 0.31.0 — Index assignment
 - xs[0] = 9 with checked bounds, define protection, alias safety.
 
