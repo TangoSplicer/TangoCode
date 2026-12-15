@@ -354,6 +354,30 @@ impl PartialEq for Value {
     }
 }
 
+/// Friendly Float64 display: 12 significant digits, trimmed.
+/// sin(30 degrees) shows 0.5, not 0.49999999999999994. The stored
+/// value is unchanged; Decimal remains the exact-money type.
+fn format_float(value: f64) -> String {
+    if value == 0.0 {
+        return "0.0".to_string();
+    }
+    let text = format!("{value:.12e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    if (-6..=15).contains(&exponent) {
+        let plain = format!("{value:.10}");
+        let plain = plain.trim_end_matches('0');
+        if plain.ends_with('.') {
+            format!("{plain}0")
+        } else {
+            plain.to_string()
+        }
+    } else {
+        format!("{mantissa}e{exponent}")
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -3152,29 +3176,5 @@ mod tests {
         assert_eq!(host.lines[0], "42");
         assert!(host.lines[1].contains("already taken"));
         assert_eq!(host.lines[2], "this task was stopped");
-    }
-}
-
-/// Friendly Float64 display: 12 significant digits, trimmed.
-/// sin(30 degrees) shows 0.5, not 0.49999999999999994. The stored
-/// value is unchanged; Decimal remains the exact-money type.
-fn format_float(value: f64) -> String {
-    if value == 0.0 {
-        return "0.0".to_string();
-    }
-    let text = format!("{value:.12e}");
-    let (mantissa, exponent) = text.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-    if (-6..=15).contains(&exponent) {
-        let plain = format!("{value:.10}");
-        let plain = plain.trim_end_matches('0');
-        if plain.ends_with('.') {
-            format!("{plain}0")
-        } else {
-            plain.to_string()
-        }
-    } else {
-        format!("{mantissa}e{exponent}")
     }
 }
