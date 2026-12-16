@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.78.0 — BuildConfig
+
 ## 0.77.0 — Retry Gradle
 
 ## 0.76.0 — JVM 17
