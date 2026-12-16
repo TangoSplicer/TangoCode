@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.65.0 — Binding braces
+- Curly delimiters per compiler help.
+
 ## 0.64.0 — Binding macro delimiters
 - No semicolon after item macros.
 
