@@ -121,6 +121,9 @@ impl std::error::Error for Diagnostic {}
 /// - TC104 division by zero
 /// - TC105 non-finite or domain error
 /// - TC106 conversion failed
+/// - TC107 index out of bounds
+/// - TC108 memory limit (list/map/text growth cap)
+/// - TC109 internal error (host thread failed; never a panic)
 pub mod codes {
     pub const UNEXPECTED_CHARACTER: &str = "TC001";
     pub const INTEGER_OUT_OF_RANGE: &str = "TC002";
@@ -177,6 +180,8 @@ pub mod codes {
     pub const OPTION_NEEDS_CONTEXT: &str = "TC228";
     pub const OPTION_DROPPED: &str = "TC229";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
+    pub const MEMORY_LIMIT: &str = "TC108";
+    pub const INTERNAL_ERROR: &str = "TC109";
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -2606,7 +2611,11 @@ impl Parser {
                         ..
                     }) = self.advance()
                     else {
-                        unreachable!()
+                        return Err(Diagnostic::new(
+                            codes::EXPECTED_NAME,
+                            "expected a name after `.`, like `text.shout(...)`",
+                            span,
+                        ));
                     };
                     self.parse_call(format!("{name}.{member}"), span, depth)
                 } else if matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
@@ -2785,8 +2794,15 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     // frames grew with collections/records and overflowed
     // default test-thread stacks in CI run #68.
     let owned = source.to_string();
+    let internal = || {
+        Diagnostic::new(
+            codes::INTERNAL_ERROR,
+            "something went wrong inside TangoCode while reading this program — this is a TangoCode bug, not your code",
+            Span::new(0, 0),
+        )
+    };
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
                 let tokens = lex(&owned)?;
@@ -2797,9 +2813,8 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
                 };
                 parser.parse_program()
             })
-            .expect("spawn parser thread")
-            .join()
-            .expect("parser thread panicked")
+            .map_err(|_| internal())?;
+        handle.join().map_err(|_| internal())?
     })
 }
 
