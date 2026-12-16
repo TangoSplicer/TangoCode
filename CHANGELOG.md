@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.55.0 — APK artefact upload
+- upload-artifact, checkout v5 (Node 20 warning fix).
+
 ## 0.54.0 — cargo apk --lib
 - APK built+signed in 0.53 CI; cargo-apk panicked on bin+cdylib.
 
