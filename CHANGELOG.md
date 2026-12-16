@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.60.0 — Fix android_binding macro
+- Single ident package per CI error.
+
 ## 0.59.0 — Shared shell run + Android binding
 - lib.rs run(), tao android_binding cfg-gated.
 
