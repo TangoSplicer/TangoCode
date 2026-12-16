@@ -1,8 +1,31 @@
-public function page(title: Text, body: Text) -> Text {
-  "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>{title}</title><style>body{{font-family:sans-serif;margin:2rem}}button{{font-size:1.2rem;padding:.6rem 1rem;margin:.2rem}}</style><h1>{title}</h1>{body}"
+# Screen words: build a page as text. Every word that takes
+# text escapes it first, so a label like <script> is shown as
+# words on the page, never run as code. Only page body is raw:
+# it is made of heading/paragraph/button pieces, already escaped.
+function escape_text(text: Text) -> Text {
+  change out = replace(text, "&", "&amp;")
+  out = replace(out, "<", "&lt;")
+  out = replace(out, ">", "&gt;")
+  out = replace(out, "\"", "&quot;")
+  replace(out, "'", "&#39;")
 }
-public function heading(text: Text) -> Text { "<h2>{text}</h2>" }
-public function paragraph(text: Text) -> Text { "<p>{text}</p>" }
+# A tap label sits inside a JavaScript string in the page, so
+# backslash and quote are escaped for JavaScript first, then
+# the result is escaped for HTML (without touching the quote
+# escape, which the browser must pass through to JavaScript).
+function escape_tap(label: Text) -> Text {
+  change out = replace(label, "\\", "\\\\")
+  out = replace(out, "'", "\\'")
+  out = replace(out, "&", "&amp;")
+  out = replace(out, "<", "&lt;")
+  out = replace(out, ">", "&gt;")
+  replace(out, "\"", "&quot;")
+}
+public function page(title: Text, body: Text) -> Text {
+  "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>{escape_text(title)}</title><style>body{{font-family:sans-serif;margin:2rem}}button{{font-size:1.2rem;padding:.6rem 1rem;margin:.2rem}}</style><h1>{escape_text(title)}</h1>{body}"
+}
+public function heading(text: Text) -> Text { "<h2>{escape_text(text)}</h2>" }
+public function paragraph(text: Text) -> Text { "<p>{escape_text(text)}</p>" }
 public function button(label: Text) -> Text {
-  "<button onclick=\"window.ipc && window.ipc.postMessage('tap:{label}')\">{label}</button>"
+  "<button onclick=\"window.ipc && window.ipc.postMessage('tap:{escape_tap(label)}')\">{escape_text(label)}</button>"
 }
