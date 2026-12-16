@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.56.0 — upload-artifact v5
+- Remove remaining Node 20 annotation.
+
 ## 0.55.0 — APK artefact upload
 - upload-artifact, checkout v5 (Node 20 warning fix).
 
