@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.59.0 — Shared shell run + Android binding
+- lib.rs run(), tao android_binding cfg-gated.
+
 ## 0.58.0 — Android Gradle host scaffold
 - shell/android minimal Gradle project.
 
