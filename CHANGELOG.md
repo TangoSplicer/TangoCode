@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.68.0 — Bindings in const block
+
 ## 0.67.0 — Binding braces in module
 
 ## 0.66.0 — Bindings in module
