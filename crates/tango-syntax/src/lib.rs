@@ -174,6 +174,8 @@ pub mod codes {
     pub const MODULE_LIMIT: &str = "TC225";
     pub const ASYNC_EXPERIMENTAL: &str = "TC226";
     pub const TASK_MISUSE: &str = "TC227";
+    pub const OPTION_NEEDS_CONTEXT: &str = "TC228";
+    pub const OPTION_DROPPED: &str = "TC229";
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
 }
 
@@ -184,7 +186,7 @@ pub mod codes {
 pub const RESERVED_WORDS: &[&str] = &[
     "define", "change", "show", "if", "else", "while", "and", "or", "not", "break", "continue",
     "true", "false", "function", "when", "prepare", "start", "await", "return", "match", "try",
-    "success", "failure", "for", "record", "use", "public", "stop",
+    "success", "failure", "for", "record", "use", "public", "stop", "some", "none",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -642,6 +644,13 @@ pub enum Expr {
         value: Box<Expr>,
         span: Span,
     },
+    Some {
+        value: Box<Expr>,
+        span: Span,
+    },
+    None {
+        span: Span,
+    },
     Try {
         value: Box<Expr>,
         span: Span,
@@ -727,6 +736,8 @@ impl Expr {
             | Expr::Unary { span, .. }
             | Expr::Success { span, .. }
             | Expr::Failure { span, .. }
+            | Expr::Some { span, .. }
+            | Expr::None { span }
             | Expr::Try { span, .. }
             | Expr::Prepare { span, .. }
             | Expr::Start { span, .. }
@@ -759,6 +770,7 @@ pub enum TypeName {
     Map(Box<TypeName>, Box<TypeName>),
     Named(String),
     Result(Box<TypeName>, Box<TypeName>),
+    Option(Box<TypeName>),
     Task(Box<TypeName>),
     Duration,
 }
@@ -777,6 +789,7 @@ impl TypeName {
             TypeName::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             TypeName::Named(name) => name.clone(),
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
+            TypeName::Option(inner) => format!("Option<{}>", inner.name()),
             TypeName::Task(inner) => format!("Task<{}>", inner.name()),
             TypeName::Duration => "Duration".to_string(),
         }
@@ -787,6 +800,8 @@ impl TypeName {
 pub enum Pattern {
     Success(String, Span),
     Failure(String, Span),
+    Some(String, Span),
+    None(Span),
     Record {
         name: String,
         fields: Vec<(String, String)>,
@@ -1255,7 +1270,15 @@ impl Parser {
             Some(TokenKind::Reserved(word))
                 if matches!(
                     word.as_str(),
-                    "success" | "failure" | "prepare" | "start" | "stop" | "await" | "when"
+                    "success"
+                        | "failure"
+                        | "some"
+                        | "none"
+                        | "prepare"
+                        | "start"
+                        | "stop"
+                        | "await"
+                        | "when"
                 ) =>
             {
                 Ok(Stmt::Expression(self.parse_expression(0)?))
@@ -1543,6 +1566,18 @@ impl Parser {
                     }
                     self.advance();
                     Ok(TypeName::Result(Box::new(ok), Box::new(err)))
+                }
+                "Option" => {
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, "write the Option type like `Option<Int>`", span));
+                    }
+                    self.advance();
+                    let inner = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, "close the Option type with `>`, like `Option<Int>`", self.peek_span()));
+                    }
+                    self.advance();
+                    Ok(TypeName::Option(Box::new(inner)))
                 }
                 "Int" => Ok(TypeName::Int),
                 "Decimal" => Ok(TypeName::Decimal),
@@ -2153,7 +2188,11 @@ impl Parser {
             Some(Token {
                 kind: TokenKind::Reserved(word),
                 span,
-            }) if word == "success" || word == "failure" => {
+            }) if word == "none" => Ok(Pattern::None(span)),
+            Some(Token {
+                kind: TokenKind::Reserved(word),
+                span,
+            }) if word == "success" || word == "failure" || word == "some" => {
                 if !matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
                     return Err(Diagnostic::new(
                         codes::EXPECTED_CALL_PAREN,
@@ -2183,10 +2222,10 @@ impl Parser {
                         ))
                     }
                 }
-                Ok(if word == "success" {
-                    Pattern::Success(name, name_span)
-                } else {
-                    Pattern::Failure(name, name_span)
+                Ok(match word.as_str() {
+                    "success" => Pattern::Success(name, name_span),
+                    "some" => Pattern::Some(name, name_span),
+                    _ => Pattern::Failure(name, name_span),
                 })
             }
             Some(Token {
@@ -2222,12 +2261,12 @@ impl Parser {
             }
             Some(token) => Err(Diagnostic::new(
                 codes::EXPECTED_NAME,
-                "a match branch starts with `success(name)`, `failure(name)`, a record pattern or `_`",
+                "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none`, a record pattern or `_`",
                 token.span,
             )),
             None => Err(Diagnostic::new(
                 codes::EXPECTED_NAME,
-                "a match branch starts with `success(name)`, `failure(name)` or `_`",
+                "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none` or `_`",
                 self.end_span(),
             )),
         }
@@ -2470,7 +2509,11 @@ impl Parser {
             span,
         }) = self.peek().cloned()
         {
-            if word == "success" || word == "failure" {
+            if word == "none" {
+                self.advance();
+                return Ok(Expr::None { span });
+            }
+            if word == "success" || word == "failure" || word == "some" {
                 self.advance();
                 if !matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
                     return Err(Diagnostic::new(
@@ -2503,16 +2546,19 @@ impl Parser {
                         ))
                     }
                 }
-                return Ok(if word == "success" {
-                    Expr::Success {
+                return Ok(match word.as_str() {
+                    "success" => Expr::Success {
                         value: Box::new(value),
                         span,
-                    }
-                } else {
-                    Expr::Failure {
+                    },
+                    "some" => Expr::Some {
                         value: Box::new(value),
                         span,
-                    }
+                    },
+                    _ => Expr::Failure {
+                        value: Box::new(value),
+                        span,
+                    },
                 });
             }
         }
