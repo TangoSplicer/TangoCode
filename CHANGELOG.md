@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.66.0 — Bindings in module
+- Item macros inside mod android.
+
 ## 0.65.0 — Binding braces
 - Curly delimiters per compiler help.
 
