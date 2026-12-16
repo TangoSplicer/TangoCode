@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.58.0 — Android Gradle host scaffold
+- shell/android minimal Gradle project.
+
 ## 0.57.0 — upload-artifact v6
 - v5 still Node 20 per CI annotation.
 
