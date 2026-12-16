@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.81.0 — if/else final
+- Both branches return satisfies function result.
+
 ## 0.80.0 — // comments
 - // alongside #; division unaffected.
 
