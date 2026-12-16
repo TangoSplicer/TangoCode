@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.77.0 — Retry Gradle
+
 ## 0.76.0 — JVM 17
 
 ## 0.75.0 — useAndroidX
