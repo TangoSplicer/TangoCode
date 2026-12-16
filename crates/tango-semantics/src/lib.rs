@@ -780,6 +780,20 @@ fn check_function_result(
             Ok(())
         }
         Some(Stmt::Return { .. }) => Ok(()),
+        Some(Stmt::If {
+            then_block,
+            else_block: Some(else_block),
+            ..
+        }) if matches!(
+            then_block.last(),
+            Some(Stmt::Return { .. } | Stmt::Expression(_))
+        ) && matches!(
+            else_block.last(),
+            Some(Stmt::Return { .. } | Stmt::Expression(_))
+        ) =>
+        {
+            Ok(())
+        }
         _ if *expected == Type::Unit => Ok(()),
         _ => Err(Diagnostic::new(
             codes::RESULT_MISMATCH,
