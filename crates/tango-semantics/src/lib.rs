@@ -31,6 +31,7 @@ pub enum Type {
     Map(Box<Type>, Box<Type>),
     Record(String, Vec<(String, Type)>),
     Result(Box<Type>, Box<Type>),
+    Option(Box<Type>),
     Task(Box<Type>),
     Duration,
     Function(Vec<Type>, Box<Type>),
@@ -43,6 +44,7 @@ impl PartialEq for Type {
             (Type::List(a), Type::List(b)) => a == b,
             (Type::Map(a1, a2), Type::Map(b1, b2)) => a1 == b1 && a2 == b2,
             (Type::Result(a1, a2), Type::Result(b1, b2)) => a1 == b1 && a2 == b2,
+            (Type::Option(a), Type::Option(b)) => a == b,
             (Type::Task(a), Type::Task(b)) => a == b,
             (Type::Function(p1, r1), Type::Function(p2, r2)) => p1 == p2 && r1 == r2,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
@@ -94,6 +96,7 @@ impl Type {
             Type::Map(key, value) => format!("Map<{}, {}>", key.name(), value.name()),
             Type::Record(name, _) => name.clone(),
             Type::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
+            Type::Option(inner) => format!("Option<{}>", inner.name()),
             Type::Task(inner) => format!("Task<{}>", inner.name()),
             Type::Duration => "Duration".to_string(),
             Type::Function(_, result) => format!("a function giving {}", result.name()),
@@ -140,6 +143,7 @@ fn validate_type_name(name: &TypeName, span: Span) -> Result<(), Diagnostic> {
             validate_type_name(a, span)?;
             validate_type_name(b, span)
         }
+        TypeName::Option(inner) => validate_type_name(inner, span),
         TypeName::Task(inner) => validate_type_name(inner, span),
         _ => Ok(()),
     }
@@ -167,6 +171,7 @@ fn type_from_name(name: &TypeName) -> Type {
         TypeName::Result(ok, err) => {
             Type::Result(Box::new(type_from_name(ok)), Box::new(type_from_name(err)))
         }
+        TypeName::Option(inner) => Type::Option(Box::new(type_from_name(inner))),
         TypeName::Task(inner) => Type::Task(Box::new(type_from_name(inner))),
         TypeName::Duration => Type::Duration,
     }
@@ -473,6 +478,13 @@ fn check_statement(
         }
         Stmt::Expression(expr) => {
             let ty = type_of(expr, scope, functions, context.return_type.as_ref())?;
+            if matches!(ty, Type::Option(_)) {
+                return Err(Diagnostic::new(
+                    codes::OPTION_DROPPED,
+                    "this Option is being ignored — handle both cases with `match` (`some(...)` and `none`)",
+                    expr.span(),
+                ));
+            }
             if matches!(ty, Type::Result(..)) {
                 return Err(Diagnostic::new(
                     codes::RESULT_DROPPED,
@@ -989,9 +1001,89 @@ fn type_of_expected(
             }
             Ok(expected.expect("checked").clone())
         }
+        Expr::Some { value, span } => {
+            if let Some(other) = expected {
+                if !matches!(other, Type::Option(_)) {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        format!(
+                            "`some(...)` is an Option value, but {} is expected here",
+                            other.name()
+                        ),
+                        *span,
+                    ));
+                }
+            }
+            let Some(Type::Option(inner_expected)) = expected else {
+                return Err(Diagnostic::new(
+                    codes::OPTION_NEEDS_CONTEXT,
+                    "`some` needs to know the full Option type — annotate it, like `define answer: Option<Int> = some(...)`, or return it from a function declared to return an Option",
+                    *span,
+                ));
+            };
+            let inner = type_of_expected(
+                value,
+                Some(inner_expected),
+                scope,
+                functions,
+                enclosing_return,
+            )?;
+            if !accepts(inner_expected, &inner) {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    format!(
+                        "this some value is {}, but {} expects {}",
+                        inner.name(),
+                        expected.expect("checked").name(),
+                        inner_expected.name()
+                    ),
+                    value.span(),
+                ));
+            }
+            Ok(expected.expect("checked").clone())
+        }
+        Expr::None { span } => {
+            if let Some(other) = expected {
+                if !matches!(other, Type::Option(_)) {
+                    return Err(Diagnostic::new(
+                        codes::TYPE_MISMATCH,
+                        format!(
+                            "`none` is an Option value, but {} is expected here",
+                            other.name()
+                        ),
+                        *span,
+                    ));
+                }
+            }
+            let Some(Type::Option(_)) = expected else {
+                return Err(Diagnostic::new(
+                    codes::OPTION_NEEDS_CONTEXT,
+                    "`none` needs to know the full Option type — annotate it, like `define answer: Option<Int> = none`, or return it from a function declared to return an Option",
+                    *span,
+                ));
+            };
+            Ok(expected.expect("checked").clone())
+        }
         Expr::Match { .. } => type_of_match(expr, expected, scope, functions, enclosing_return),
-        Expr::List { items, .. } if items.is_empty() => match expected {
-            Some(Type::List(_)) => Ok(expected.expect("checked").clone()),
+        Expr::List { items, .. } => match expected {
+            Some(Type::List(element)) => {
+                for item in items {
+                    let item_type =
+                        type_of_expected(item, Some(element), scope, functions, enclosing_return)?;
+                    if !accepts(element, &item_type) {
+                        return Err(Diagnostic::new(
+                            codes::TYPE_MISMATCH,
+                            format!(
+                                "this list holds {}, but this item is {}",
+                                element.name(),
+                                item_type.name()
+                            ),
+                            item.span(),
+                        ));
+                    }
+                }
+                Ok(expected.expect("checked").clone())
+            }
             _ => type_of(expr, scope, functions, enclosing_return),
         },
         Expr::Map { entries, .. } if entries.is_empty() => match expected {
@@ -1111,11 +1203,106 @@ fn type_of_match(
         }
         return Ok(result_type.unwrap_or(Type::Unit));
     }
+    if let Type::Option(inner) = &value_type {
+        for branch in branches {
+            if let Pattern::Success(_, pspan) | Pattern::Failure(_, pspan) = &branch.pattern {
+                return Err(Diagnostic::new(codes::MATCH_NOT_RESULT,
+                    "this is an Option — match it with `some(name)` and `none`, not `success`/`failure`", *pspan));
+            }
+        }
+        let has_some = branches
+            .iter()
+            .any(|b| matches!(b.pattern, Pattern::Some(..) | Pattern::Wildcard(_)));
+        let has_none = branches
+            .iter()
+            .any(|b| matches!(b.pattern, Pattern::None(_) | Pattern::Wildcard(_)));
+        if !has_some || !has_none {
+            let missing = if !has_some { "some" } else { "none" };
+            let hint = if missing == "some" {
+                "some(value)"
+            } else {
+                "none"
+            };
+            return Err(Diagnostic::new(
+                codes::MATCH_NOT_EXHAUSTIVE,
+                format!("this match forgets the `{missing}` case — add a `{hint} => ...` branch so every outcome is handled"),
+                *span,
+            ));
+        }
+        let mut result_type: Option<Type> = expected.cloned();
+        for branch in branches {
+            // Wrong-family patterns are a plain error, not silently ignored.
+            match &branch.pattern {
+                Pattern::Success(_, pspan) | Pattern::Failure(_, pspan) => {
+                    return Err(Diagnostic::new(codes::MATCH_NOT_RESULT,
+                        "this is an Option — match it with `some(name)` and `none`, not `success`/`failure`", *pspan));
+                }
+                Pattern::Record { span: pspan, .. } => {
+                    return Err(Diagnostic::new(
+                        codes::MATCH_NOT_RESULT,
+                        "this is an Option — match it with `some(name)` and `none`",
+                        *pspan,
+                    ));
+                }
+                _ => {}
+            }
+            let mut inner_scope = scope.clone();
+            let mut frame = HashMap::new();
+            if let Pattern::Some(name, _) = &branch.pattern {
+                frame.insert(
+                    name.clone(),
+                    Binding {
+                        mutable: false,
+                        ty: (**inner).clone(),
+                        parameter: false,
+                    },
+                );
+            }
+            inner_scope.push(frame);
+            let branch_type = match &branch.body {
+                MatchBody::Expression(body) => type_of_expected(
+                    body,
+                    result_type.as_ref(),
+                    &inner_scope,
+                    functions,
+                    enclosing_return,
+                )?,
+                MatchBody::Block(statements) => {
+                    let mut ms = inner_scope.clone();
+                    let mut mf = functions.clone();
+                    check_block(
+                        statements,
+                        &mut ms,
+                        &mut mf,
+                        Context {
+                            loop_depth: 0,
+                            return_type: enclosing_return.cloned(),
+                            top_level: false,
+                        },
+                    )?;
+                    Type::Unit
+                }
+            };
+            match &result_type {
+                None => result_type = Some(branch_type),
+                Some(want) => {
+                    if !accepts(want, &branch_type) && branch_type != Type::Unit {
+                        return Err(Diagnostic::new(codes::TYPE_MISMATCH,
+                            format!("match branches must give the same type — this one gives {}, earlier branches give {}", branch_type.name(), want.name()), expr.span()));
+                    }
+                    if *want == Type::Unit && branch_type != Type::Unit {
+                        result_type = Some(branch_type);
+                    }
+                }
+            }
+        }
+        return Ok(result_type.unwrap_or(Type::Unit));
+    }
     let Type::Result(ok, err) = &value_type else {
         return Err(Diagnostic::new(
             codes::MATCH_NOT_RESULT,
             format!(
-                "`match` handles a Result or a record, but this is {} — match the result of a function that can fail",
+                "`match` handles a Result, an Option or a record, but this is {} — match the result of a function that can fail",
                 value_type.name()
             ),
             value.span(),
@@ -1140,10 +1327,17 @@ fn type_of_match(
     let mut result_type: Option<Type> = expected.cloned();
     for branch in branches {
         let mut inner_scope = scope.clone();
+        if let Pattern::Some(_, pspan) | Pattern::None(pspan) = &branch.pattern {
+            return Err(Diagnostic::new(codes::MATCH_NOT_RESULT,
+                "this is a Result — match it with `success(name)` and `failure(name)`, not `some`/`none`", *pspan));
+        }
         let binding = match &branch.pattern {
             Pattern::Success(name, _) => Some((name.clone(), (**ok).clone())),
             Pattern::Failure(name, _) => Some((name.clone(), (**err).clone())),
-            Pattern::Wildcard(_) | Pattern::Record { .. } => None,
+            Pattern::Wildcard(_)
+            | Pattern::Record { .. }
+            | Pattern::Some(..)
+            | Pattern::None(_) => None,
         };
         let mut frame = HashMap::new();
         if let Some((name, ty)) = binding {
@@ -1223,9 +1417,18 @@ fn type_of(
     let mut types: Vec<Type> = Vec::new();
     while let Some(work) = stack.pop() {
         match work {
-            Work::Visit(expr @ (Expr::Success { .. } | Expr::Failure { .. })) => types.push(
-                type_of_expected(expr, None, scope, functions, enclosing_return)?,
-            ),
+            Work::Visit(
+                expr @ (Expr::Success { .. }
+                | Expr::Failure { .. }
+                | Expr::Some { .. }
+                | Expr::None { .. }),
+            ) => types.push(type_of_expected(
+                expr,
+                None,
+                scope,
+                functions,
+                enclosing_return,
+            )?),
             Work::Visit(expr @ Expr::Match { .. }) => types.push(type_of_match(
                 expr,
                 None,
@@ -1389,9 +1592,9 @@ fn type_of(
                 for part in parts {
                     if let tango_syntax::TextPart::Value(value) = part {
                         let ty = type_of(value, scope, functions, enclosing_return)?;
-                        if ty == Type::Unit || matches!(ty, Type::Result(..)) {
+                        if ty == Type::Unit || matches!(ty, Type::Result(..) | Type::Option(_)) {
                             return Err(Diagnostic::new(codes::TYPE_MISMATCH,
-                                "this cannot go inside text directly — handle the Result with `match` first", value.span()));
+                                "this cannot go inside text directly — handle it with `match` first", value.span()));
                         }
                     }
                 }
@@ -1798,6 +2001,13 @@ fn type_of_call(
             ));
         }
         let arg_type = type_of(&args[0], scope, functions, enclosing_return)?;
+        if matches!(arg_type, Type::Option(_)) {
+            return Err(Diagnostic::new(
+                codes::OPTION_DROPPED,
+                "an Option cannot be shown directly — handle both cases with `match` and show the value inside",
+                args[0].span(),
+            ));
+        }
         if matches!(arg_type, Type::Result(..)) {
             return Err(Diagnostic::new(
                 codes::RESULT_DROPPED,
@@ -2196,10 +2406,10 @@ fn type_of_call(
             ));
         }
         let actual = type_of(&args[0], scope, functions, enclosing_return)?;
-        if actual == Type::Unit || matches!(actual, Type::Result(..)) {
+        if actual == Type::Unit || matches!(actual, Type::Result(..) | Type::Option(_)) {
             return Err(Diagnostic::new(
                 codes::TYPE_MISMATCH,
-                "this cannot become Text directly — handle the Result with `match` first",
+                "this cannot become Text directly — handle it with `match` first",
                 args[0].span(),
             ));
         }
@@ -2587,6 +2797,43 @@ mod tests {
             err("function f() -> Result<Int, Text> { success(1) }\nshow(try f())").code,
             codes::TRY_MISPLACED
         );
+    }
+
+    #[test]
+    fn option_match_and_context_check() {
+        let ok = "function find(flag: Bool) -> Option<Int> {\n if flag { return some(42) } else { return none }\n}\nshow(match find(true) { some(v) => v none => 0 })";
+        assert!(check_source(ok).is_ok());
+        assert!(check_source("define x: Option<Text> = none").is_ok());
+        assert!(check_source("define x: Option<Option<Int>> = some(none)").is_ok());
+        assert!(check_source("define xs: List<Option<Int>> = [some(1), none]").is_ok());
+        assert_eq!(err("define x = some(1)").code, codes::OPTION_NEEDS_CONTEXT);
+        assert_eq!(err("define x = none").code, codes::OPTION_NEEDS_CONTEXT);
+        assert_eq!(
+            err("define x: Option<Int> = some(\"hi\")").code,
+            codes::TYPE_MISMATCH
+        );
+        assert_eq!(err("define x: Int = none").code, codes::TYPE_MISMATCH);
+        assert_eq!(
+            err("function f() -> Option<Int> { some(1) }\nshow(f())").code,
+            codes::OPTION_DROPPED
+        );
+        assert_eq!(
+            err("function f() -> Option<Int> { none }\nf()").code,
+            codes::OPTION_DROPPED
+        );
+        assert_eq!(
+            err("function f() -> Option<Int> { none }\nmatch f() { some(x) => show(x) }").code,
+            codes::MATCH_NOT_EXHAUSTIVE
+        );
+        assert_eq!(
+            err("function f() -> Option<Int> { none }\nmatch f() { none => show(0) }").code,
+            codes::MATCH_NOT_EXHAUSTIVE
+        );
+        assert_eq!(
+            err("show(match 5 { some(x) => x none => 0 })").code,
+            codes::MATCH_NOT_RESULT
+        );
+        assert_eq!(err("function f() -> Option<Int> { none }\nmatch f() { success(x) => show(x) failure(e) => show(0) }").code, codes::MATCH_NOT_RESULT);
     }
 
     #[test]
