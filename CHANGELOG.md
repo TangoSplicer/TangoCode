@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.76.0 — JVM 17
+
 ## 0.75.0 — useAndroidX
 
 ## 0.74.0 — Kotlin 1.9.24
