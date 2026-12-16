@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.83.0 — Option
+- Option<T>, some(value)/none with expected-type context (TC228), exhaustive match some(name)/none (TC214), no silent show/drop (TC229). Mirrors Result. Equality deferred like Result; no try for Option; first/last/remove keep Result.
+
 ## 0.82.0 — Retry CI
 
 ## 0.81.0 — if/else final
