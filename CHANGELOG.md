@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.63.0 — Binding domain uk_tangocode
+- Per wry docs example form.
+
 ## 0.62.0 — wry android_binding
 - Generate crate::android_binding module.
 
