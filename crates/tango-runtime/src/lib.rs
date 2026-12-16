@@ -3703,6 +3703,83 @@ mod tests {
     }
 
     #[test]
+    fn calculator_equals_evaluates_and_clear_resets() {
+        // The real keypad program, tapped through a Session.
+        // Each case: taps, then the last line shown. 14 cases.
+        let source = include_str!("../../../apps/calculator/screen.tc");
+        let cases: &[(&[&str], &str)] = &[
+            (&["7", "+", "8", "="], "15"),
+            (&["2", "*", "3", "+", "4", "="], "10"), // * before +
+            (&["1", "0", "-", "2", "*", "3", "="], "4"),
+            (&["8", "/", "2", "/", "2", "="], "2"), // left to right
+            (&["-", "5", "+", "5", "="], "0"),      // leading minus
+            (&["5", "*", "-", "3", "="], "-15"),    // sign after operator
+            (&["0", ".", "1", "+", "0", ".", "2", "="], "0.3"), // exact Decimal
+            (&["9", "/", "4", "="], "2.25"),
+            (&["7", "+", "8", "=", "+", "5", "="], "20"), // chain from result
+            (&["7", "+", "8", "C"], "0"),                 // clear
+            (&["7", "+", "8", "C", "2", "+", "2", "="], "4"),
+            (&["="], "Type a sum first"),
+            (
+                &["7", "+", "="],
+                "That is not a sum I can work out — press C and try again",
+            ),
+            (
+                &["1", "/", "0", "="],
+                "Cannot divide by zero — press C and try again",
+            ),
+        ];
+        assert_eq!(cases.len(), 14);
+        for (taps, expected) in cases {
+            let mut host = RecordingHost::default();
+            let mut session = Session::start(source, &mut host).expect("start");
+            for tap in *taps {
+                session.tap(tap, &mut host).expect("tap");
+            }
+            assert_eq!(
+                host.lines.last().map(String::as_str),
+                Some(*expected),
+                "{taps:?}"
+            );
+        }
+        // After a bad sum the display clears, so the next sum is fresh.
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(source, &mut host).expect("start");
+        for tap in [".", ".", "=", "2", "+", "2", "="] {
+            session.tap(tap, &mut host).expect("tap");
+        }
+        assert_eq!(host.lines.last().map(String::as_str), Some("4"));
+    }
+
+    #[test]
+    fn screen_words_escape_html() {
+        let (result, lines) = run(
+            "use stdlib screen\nshow(screen.heading(\"<script>alert(1)</script>\"))\nshow(screen.paragraph(\"Fish & \\\"chips\\\" <b>\"))\nshow(screen.button(\"<script>\"))\nshow(screen.button(\"it's\"))\nshow(screen.page(\"<script>\", screen.paragraph(\"hi\")))",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "<h2>&lt;script&gt;alert(1)&lt;/script&gt;</h2>");
+        assert_eq!(lines[1], "<p>Fish &amp; &quot;chips&quot; &lt;b&gt;</p>");
+        assert!(lines[2].contains("tap:&lt;script&gt;"), "{}", lines[2]);
+        assert!(
+            lines[2].contains(">&lt;script&gt;</button>"),
+            "{}",
+            lines[2]
+        );
+        assert!(!lines[2].contains("<script>"), "{}", lines[2]);
+        assert!(lines[3].contains(r"tap:it\'s"), "{}", lines[3]);
+        assert!(lines[3].contains(">it&#39;s</button>"), "{}", lines[3]);
+        assert!(
+            lines[4].contains("<title>&lt;script&gt;</title>"),
+            "{}",
+            lines[4]
+        );
+        assert!(lines[4].contains("<h1>&lt;script&gt;</h1>"), "{}", lines[4]);
+        assert!(lines[4].contains("<p>hi</p>"), "{}", lines[4]);
+        assert!(!lines[4].contains("<script>"), "{}", lines[4]);
+    }
+
+    #[test]
     fn closures_and_events_run() {
         let source = "define double = function(x: Int) -> Int { x * 2 }\nshow(double(21))\nshow(map([1, 2], double))\nshow(filter([1, 2, 3], function(x: Int) -> Bool { x > 1 }))\nchange ticks = 0\ndefine ticker = when every(milliseconds(20)) { ticks = ticks + 1 }\nwait(milliseconds(75))\nstop ticker\nshow(ticks >= 2)";
         let mut host = RecordingHost::default();
