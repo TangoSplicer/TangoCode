@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.61.0 — android_binding domain/package
+- tao pattern domain, package, activity, setup, main.
+
 ## 0.60.0 — Fix android_binding macro
 - Single ident package per CI error.
 
