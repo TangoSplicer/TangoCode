@@ -375,6 +375,8 @@ fn explain(code: &str) -> ExitCode {
         "TC228" => "`some`/`none` need the full Option type — annotate it, like `define answer: Option<Int> = none`.",
         "TC229" => "An Option cannot be ignored or shown. `match` it with `some(name)` and `none`.",
         "TC215" => "A Result cannot be ignored. `match` it, or pass it on with `try`.",
+        "TC108" => "A list, map or text grew too large and was stopped to protect memory. Lists/maps hold at most 1,000,000 items; text at most 10,000,000 bytes.",
+        "TC109" => "Something went wrong inside TangoCode itself — a TangoCode bug, not your code.",
         "TC226" => "Tasks used to be experimental; they are stable now. Just run it.",
         _ => { println!("I don't have an explanation for `{code}` yet. The error message itself should say what to do."); return ExitCode::SUCCESS; }
     };
