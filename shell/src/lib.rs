@@ -39,6 +39,6 @@ fn start_app() {
 #[cfg(target_os = "android")]
 mod android {
     use super::start_app;
-    wry::android_binding!(uk_tangocode, shell);
-    tao::android_binding!(uk_tangocode, shell, WryActivity, wry::android_setup, start_app);
+    wry::android_binding! { uk_tangocode, shell }
+    tao::android_binding! { uk_tangocode, shell, WryActivity, wry::android_setup, start_app }
 }
