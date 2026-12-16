@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.64.0 — Binding macro delimiters
+- No semicolon after item macros.
+
 ## 0.63.0 — Binding domain uk_tangocode
 - Per wry docs example form.
 
