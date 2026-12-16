@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.80.0 — // comments
+- // alongside #; division unaffected.
+
 ## 0.79.0 — AndroidX WebKit
 
 ## 0.78.0 — BuildConfig
