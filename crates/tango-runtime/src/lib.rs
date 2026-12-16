@@ -302,6 +302,8 @@ pub enum Value {
     Unit,
     Success(Box<Value>),
     Failure(Box<Value>),
+    Some(Box<Value>),
+    None,
     /// An angle, stored as radians (ADR 0008). Constructed only
     /// via degrees()/radians(), so no hidden mode exists.
     Angle(f64),
@@ -344,6 +346,8 @@ impl PartialEq for Value {
             (Value::Unit, Value::Unit) => true,
             (Value::Success(a), Value::Success(b)) => a == b,
             (Value::Failure(a), Value::Failure(b)) => a == b,
+            (Value::Some(a), Value::Some(b)) => a == b,
+            (Value::None, Value::None) => true,
             (Value::Angle(a), Value::Angle(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Record(n1, f1), Value::Record(n2, f2)) => n1 == n2 && f1 == f2,
@@ -388,6 +392,8 @@ impl fmt::Display for Value {
             Value::Bool(value) => write!(f, "{value}"),
             Value::Success(value) => write!(f, "success({value})"),
             Value::Failure(value) => write!(f, "failure({value})"),
+            Value::Some(value) => write!(f, "some({value})"),
+            Value::None => write!(f, "none"),
             Value::Angle(radians) => write!(f, "{} degrees", format_float(radians.to_degrees())),
             Value::List(items) => {
                 write!(f, "[")?;
@@ -812,6 +818,9 @@ fn promote(value: Value, expected: TypeName) -> Value {
         (Value::Failure(inner), TypeName::Result(_, err)) => {
             Value::Failure(Box::new(promote(*inner, *err)))
         }
+        (Value::Some(inner), TypeName::Option(inner_ty)) => {
+            Value::Some(Box::new(promote(*inner, *inner_ty)))
+        }
         (value, _) => value,
     }
 }
@@ -1176,6 +1185,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             Show,
             Success,
             Failure,
+            SomeValue,
             Try(Span),
             Convert(&'x str, Span),
             Builtin(&'x str, usize, Span),
@@ -1232,6 +1242,11 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     stack.push(Work::Failure);
                     stack.push(Work::Visit(value));
                 }
+                Work::Visit(Expr::Some { value, .. }) => {
+                    stack.push(Work::SomeValue);
+                    stack.push(Work::Visit(value));
+                }
+                Work::Visit(Expr::None { .. }) => values.push(Value::None),
                 Work::Visit(Expr::Try { value, span }) => {
                     stack.push(Work::Try(*span));
                     stack.push(Work::Visit(value));
@@ -1249,6 +1264,10 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             (Pattern::Failure(name, _), Value::Failure(inner)) => {
                                 vec![(name.clone(), (**inner).clone())]
                             }
+                            (Pattern::Some(name, _), Value::Some(inner)) => {
+                                vec![(name.clone(), (**inner).clone())]
+                            }
+                            (Pattern::None(_), Value::None) => Vec::new(),
                             (
                                 Pattern::Record {
                                     name: pattern_name,
@@ -1592,6 +1611,10 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 Work::Failure => {
                     let value = values.pop().expect("failure value evaluated");
                     values.push(Value::Failure(Box::new(value)));
+                }
+                Work::SomeValue => {
+                    let value = values.pop().expect("some value evaluated");
+                    values.push(Value::Some(Box::new(value)));
                 }
                 Work::Try(span) => {
                     let value = values.pop().expect("try value evaluated");
@@ -2607,7 +2630,7 @@ fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
             rename_expr(index, private, prefix);
         }
         Expr::Property { target, .. } => rename_expr(target, private, prefix),
-        Expr::Success { value, .. } | Expr::Failure { value, .. } => {
+        Expr::Success { value, .. } | Expr::Failure { value, .. } | Expr::Some { value, .. } => {
             rename_expr(value, private, prefix)
         }
         Expr::Match {
@@ -2841,6 +2864,15 @@ mod tests {
         );
         assert!(result.is_ok());
         assert_eq!(lines, vec!["Jason", "14", "15"]);
+    }
+
+    #[test]
+    fn option_some_none_match_runs() {
+        let (result, lines) = run(
+            "function find(flag: Bool) -> Option<Int> {\n if flag { return some(42) } else { return none }\n}\ndefine nested: Option<Option<Int>> = some(none)\nshow(match find(true) { some(v) => v none => 0 })\nshow(match find(false) { some(v) => v none => 0 })\nshow(match nested { some(inner) => match inner { some(v) => v none => 99 } none => 0 })",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["42", "0", "99"]);
     }
 
     #[test]
