@@ -80,18 +80,19 @@ impl Decimal {
                 quotient
             };
             self.coefficient = rounded;
-            self.scale -= drop as i32;
+            self.scale = self.scale.saturating_sub(drop as i32);
             return self.normalized();
         }
         self
     }
 
     fn aligned(self, target_scale: i32) -> Option<i128> {
-        let diff = target_scale - self.scale;
+        let diff = target_scale as i64 - self.scale as i64;
         if diff >= 0 {
-            self.coefficient.checked_mul(pow10(diff as u32)?)
+            self.coefficient
+                .checked_mul(pow10(u32::try_from(diff).ok()?)?)
         } else {
-            Some(self.coefficient / pow10((-diff) as u32)?)
+            Some(self.coefficient / pow10(u32::try_from(-diff).ok()?)?)
         }
     }
 
@@ -99,7 +100,7 @@ impl Decimal {
         let scale = self.scale.max(other.scale);
         // A difference beyond 28 digits cannot affect the
         // 28-digit result.
-        if (self.scale - other.scale).abs() > 30 {
+        if (self.scale as i64 - other.scale as i64).abs() > 30 {
             return Some(
                 if self.scale < other.scale {
                     self
@@ -123,14 +124,14 @@ impl Decimal {
 
     pub fn multiply(self, other: Self) -> Option<Self> {
         match self.coefficient.checked_mul(other.coefficient) {
-            Some(coefficient) => Some(Self::new(coefficient, self.scale + other.scale)),
+            Some(coefficient) => Some(Self::new(coefficient, self.scale.checked_add(other.scale)?)),
             None => {
                 // Pre-round both to 14 digits and retry; the
                 // result is then rounded to 28 by normalized().
                 let a = Self::new(self.coefficient, self.scale).rounded_to(14);
                 let b = Self::new(other.coefficient, other.scale).rounded_to(14);
                 let coefficient = a.coefficient.checked_mul(b.coefficient)?;
-                Some(Self::new(coefficient, a.scale + b.scale))
+                Some(Self::new(coefficient, a.scale.checked_add(b.scale)?))
             }
         }
     }
@@ -152,7 +153,7 @@ impl Decimal {
         };
         Self {
             coefficient: rounded,
-            scale: self.scale - drop as i32,
+            scale: self.scale.saturating_sub(drop as i32),
         }
         .normalized()
     }
@@ -168,7 +169,7 @@ impl Decimal {
         let numerator = self.coefficient.abs();
         let denominator = other.coefficient.abs();
         // value = (numerator/denominator) * 10^(other.scale-self.scale)
-        let shift = other.scale - self.scale;
+        let shift = other.scale.checked_sub(self.scale)?;
         let mut digits = String::new();
         let mut scale: i32 = 0;
         let integer_part = numerator / denominator;
@@ -197,7 +198,7 @@ impl Decimal {
                 coefficient += 1;
             }
         }
-        Some(Self::new(sign * coefficient, scale - shift))
+        Some(Self::new(sign * coefficient, scale.checked_sub(shift)?))
     }
 
     pub fn compare(self, other: Self) -> std::cmp::Ordering {
@@ -211,8 +212,8 @@ impl Decimal {
             return Ordering::Equal;
         }
         // Adjusted exponent: position of the decimal point.
-        let left_exp = digit_count(self.coefficient) as i32 - self.scale;
-        let right_exp = digit_count(other.coefficient) as i32 - other.scale;
+        let left_exp = digit_count(self.coefficient) as i64 - self.scale as i64;
+        let right_exp = digit_count(other.coefficient) as i64 - other.scale as i64;
         if left_exp != right_exp {
             return if left_sign > 0 {
                 left_exp.cmp(&right_exp)
@@ -263,7 +264,7 @@ impl Decimal {
         }
         let scaled = value
             .coefficient
-            .checked_mul(pow10((-value.scale) as u32)?)?;
+            .checked_mul(pow10(u32::try_from(value.scale.checked_neg()?).ok()?)?)?;
         i64::try_from(scaled).ok()
     }
 }
@@ -276,6 +277,18 @@ impl fmt::Display for Decimal {
         }
         let sign = if value.coefficient < 0 { "-" } else { "" };
         let digits = value.coefficient.abs().to_string();
+        if value.scale.abs() > 1000 {
+            // Repeated multiplication can push scale far out;
+            // show scientific form instead of allocating a
+            // string of millions of zeros (memory budget).
+            let exponent = digits.len() as i64 - 1 - value.scale as i64;
+            let fraction = digits[1..].trim_end_matches('0');
+            return if !fraction.is_empty() {
+                write!(f, "{sign}{}.{fraction}e{exponent}", &digits[..1])
+            } else {
+                write!(f, "{sign}{}e{exponent}", &digits[..1])
+            };
+        }
         if value.scale <= 0 {
             write!(f, "{sign}{digits}{}", "0".repeat((-value.scale) as usize))
         } else if (digits.len() as i32) > value.scale {
@@ -366,7 +379,7 @@ fn format_float(value: f64) -> String {
         return "0.0".to_string();
     }
     let text = format!("{value:.12e}");
-    let (mantissa, exponent) = text.split_once('e').unwrap();
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
     if (-6..=15).contains(&exponent) {
@@ -505,6 +518,24 @@ pub const MAX_LOOP_ITERATIONS: usize = 1_000_000;
 /// Fuel budget: total statements per run. Runaway programs stop
 /// with a plain message instead of hanging (threat model).
 pub const MAX_STATEMENTS: usize = 50_000_000;
+/// Memory budget (0.85.0): one list/map may hold at most this
+/// many items, one text at most this many bytes. Growth past
+/// the cap is TC108, a plain diagnostic — never an OOM kill.
+/// Aligns with the 1,000,000 loop limit; nested structures can
+/// still sum past this, so it is a growth guard, not a total
+/// heap budget (documented limitation).
+pub const MAX_LIST_ITEMS: usize = 1_000_000;
+pub const MAX_TEXT_BYTES: usize = 10_000_000;
+
+fn memory_limit(span: Span, what: &str) -> Diagnostic {
+    Diagnostic::new(
+        codes::MEMORY_LIMIT,
+        format!(
+            "this {what} grew too large and was stopped to protect memory — lists and maps hold at most {MAX_LIST_ITEMS} items, text at most {MAX_TEXT_BYTES} bytes"
+        ),
+        span,
+    )
+}
 thread_local! { static FUEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// Maximum nested function calls. Runaway recursion is a plain
@@ -679,7 +710,13 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             .iter()
             .rev()
             .find_map(|inner| inner.get(name).cloned())
-            .or_else(|| self.globals.lock().unwrap().get(name).cloned())
+            .or_else(|| {
+                self.globals
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .cloned()
+            })
     }
 
     fn call_closure(
@@ -903,7 +940,10 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     None => value,
                 };
                 if top_level {
-                    self.globals.lock().unwrap().insert(name.clone(), value);
+                    self.globals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(name.clone(), value);
                 } else {
                     scopes
                         .last_mut()
@@ -912,7 +952,11 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Ok(Flow::Normal)
             }
-            Stmt::Assign { name, value, .. } => {
+            Stmt::Assign {
+                name,
+                name_span,
+                value,
+            } => {
                 // Fast path: `items = append(items, x)` where nothing
                 // else shares the list — grow it in place instead of
                 // copying every time (benchmark fix, 0.23.0).
@@ -937,6 +981,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                 let mut done = false;
                                 for inner in scopes.iter_mut().rev() {
                                     if let Some(Value::List(list)) = inner.get_mut(name) {
+                                        if list.len() >= MAX_LIST_ITEMS {
+                                            return Err(memory_limit(*name_span, "list"));
+                                        }
                                         if let Some(vec) = Arc::get_mut(list) {
                                             vec.push(item.clone());
                                             done = true;
@@ -945,8 +992,12 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                     }
                                 }
                                 if !done {
-                                    let mut globals = self.globals.lock().unwrap();
+                                    let mut globals =
+                                        self.globals.lock().unwrap_or_else(|e| e.into_inner());
                                     if let Some(Value::List(list)) = globals.get_mut(name) {
+                                        if list.len() >= MAX_LIST_ITEMS {
+                                            return Err(memory_limit(*name_span, "list"));
+                                        }
                                         if let Some(vec) = Arc::get_mut(list) {
                                             vec.push(item);
                                             done = true;
@@ -981,14 +1032,22 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     }
                 }
                 if !assigned {
-                    let existing = self.globals.lock().unwrap().get(name).cloned();
+                    let existing = self
+                        .globals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(name)
+                        .cloned();
                     if let Some(existing) = existing {
                         let value = if matches!(existing, Value::Decimal(_)) {
                             promote(value, TypeName::Decimal)
                         } else {
                             value
                         };
-                        self.globals.lock().unwrap().insert(name.clone(), value);
+                        self.globals
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(name.clone(), value);
                     }
                 }
                 Ok(Flow::Normal)
@@ -1012,7 +1071,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     }
                 }
                 if !done {
-                    let mut globals = self.globals.lock().unwrap();
+                    let mut globals = self.globals.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(Value::Record(_, fields)) = globals.get_mut(name) {
                         if let Some((_, slot)) = fields.iter_mut().find(|(n, _)| n == field) {
                             *slot = new_value;
@@ -1051,7 +1110,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     }
                 }
                 if !done {
-                    let mut globals = self.globals.lock().unwrap();
+                    let mut globals = self.globals.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(Value::List(list)) = globals.get_mut(name) {
                         if at < 0 || at as usize >= list.len() {
                             return Err(Diagnostic::new(codes::INDEX_OUT_OF_BOUNDS,
@@ -1425,7 +1484,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         .into());
                     }
                     let (sender, receiver) = mpsc::channel();
-                    *task.receiver.lock().unwrap() = Some(receiver);
+                    *task.receiver.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
                     if task.stopped.load(Ordering::SeqCst) {
                         let _ = sender.send(Err(Diagnostic::new(
                             codes::TASK_MISUSE,
@@ -1433,7 +1492,12 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             *span,
                         )));
                     } else {
-                        let args = task.args.lock().unwrap().take().unwrap_or_default();
+                        let args = task
+                            .args
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                            .unwrap_or_default();
                         let name = task.name.clone();
                         let globals = self.globals.clone();
                         let functions = self.functions.clone();
@@ -1482,7 +1546,11 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             "this task was never started — use `start` before `await`",
                         ));
                     } else {
-                        let receiver = task.receiver.lock().unwrap().take();
+                        let receiver = task
+                            .receiver
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take();
                         match receiver.and_then(|r| r.recv().ok()) {
                             Some(Ok(value)) => values.push(Value::Success(Box::new(value))),
                             Some(Err(diagnostic)) if task.stopped.load(Ordering::SeqCst) => {
@@ -1494,7 +1562,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         }
                     }
                 }
-                Work::Visit(Expr::Interpolated { parts, .. }) => {
+                Work::Visit(Expr::Interpolated { parts, span }) => {
                     let mut out = String::new();
                     for part in parts {
                         match part {
@@ -1502,6 +1570,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             tango_syntax::TextPart::Value(value) => {
                                 out.push_str(&self.evaluate(value, scopes, host)?.to_string());
                             }
+                        }
+                        if out.len() > MAX_TEXT_BYTES {
+                            return Err(memory_limit(*span, "text").into());
                         }
                     }
                     values.push(Value::Text(out));
@@ -1657,7 +1728,13 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         .rev()
                         .find_map(|inner| inner.get(name))
                         .cloned()
-                        .or_else(|| self.globals.lock().unwrap().get(name).cloned())
+                        .or_else(|| {
+                            self.globals
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(name)
+                                .cloned()
+                        })
                         .filter(|v| matches!(v, Value::Closure { .. }))
                     {
                         self.call_closure(&closure, args, span, host)?
@@ -1699,7 +1776,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Work::Show => {
                     let value = values.pop().expect("shown value evaluated");
-                    host.lock().unwrap().print_line(&value.to_string());
+                    host.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .print_line(&value.to_string());
                     values.push(Value::Unit);
                 }
             }
@@ -1870,7 +1949,7 @@ fn builtin<'e>(
             _ => return Err(type_error(span)),
         },
         "read_file" | "write_file" | "append_file" | "file_exists" => {
-            if !host.lock().unwrap().allow_files() {
+            if !host.lock().unwrap_or_else(|e| e.into_inner()).allow_files() {
                 let message = "files are not allowed — add `allow files` at the top of the program and agree when asked";
                 if name == "file_exists" {
                     return Ok(Value::Bool(false));
@@ -1892,6 +1971,9 @@ fn builtin<'e>(
             match name {
                 "file_exists" => Value::Bool(std::path::Path::new(path).exists()),
                 "read_file" => match std::fs::read_to_string(path) {
+                    Ok(text) if text.len() > MAX_TEXT_BYTES => {
+                        failure("that file is too large to read into memory")
+                    }
                     Ok(text) => Value::Success(Box::new(Value::Text(text))),
                     Err(error) => failure(&format!("could not read `{path}`: {error}")),
                 },
@@ -1920,7 +2002,10 @@ fn builtin<'e>(
             let Value::Text(prompt) = &args[0] else {
                 return Err(type_error(span));
             };
-            match host.lock().unwrap().ask(prompt) {
+            match host.lock().unwrap_or_else(|e| e.into_inner()).ask(prompt) {
+                Some(answer) if answer.len() > MAX_TEXT_BYTES => {
+                    failure("that answer is too large")
+                }
                 Some(answer) => Value::Success(Box::new(Value::Text(answer))),
                 None => failure("input ended"),
             }
@@ -1980,7 +2065,13 @@ fn builtin<'e>(
             }
             Value::Unit
         }
-        "text" => Value::Text(args[0].to_string()),
+        "text" => {
+            let text = args[0].to_string();
+            if text.len() > MAX_TEXT_BYTES {
+                return Err(memory_limit(span, "text"));
+            }
+            Value::Text(text)
+        }
         "length" => match &args[0] {
             Value::List(items) => Value::Integer(items.len() as i64),
             Value::Map(entries) => Value::Integer(entries.len() as i64),
@@ -1989,6 +2080,9 @@ fn builtin<'e>(
         },
         "append" => match args[0].clone() {
             Value::List(mut items) => {
+                if items.len() >= MAX_LIST_ITEMS {
+                    return Err(memory_limit(span, "list"));
+                }
                 Arc::make_mut(&mut items).push(args[1].clone());
                 Value::List(items)
             }
@@ -2038,11 +2132,22 @@ fn builtin<'e>(
         },
         "replace" => match (&args[0], &args[1]) {
             (Value::Text(text), Value::Text(from)) => match &args[2] {
-                Value::Text(to) => Value::Text(if from.is_empty() {
-                    text.clone()
-                } else {
-                    text.replace(from.as_str(), to)
-                }),
+                Value::Text(to) => {
+                    if !from.is_empty() && to.len() > from.len() {
+                        let hits = text.matches(from.as_str()).count();
+                        let grown = text
+                            .len()
+                            .saturating_add(hits.saturating_mul(to.len() - from.len()));
+                        if grown > MAX_TEXT_BYTES {
+                            return Err(memory_limit(span, "text"));
+                        }
+                    }
+                    Value::Text(if from.is_empty() {
+                        text.clone()
+                    } else {
+                        text.replace(from.as_str(), to)
+                    })
+                }
                 _ => return Err(type_error(span)),
             },
             (Value::List(items), Value::Integer(at)) => {
@@ -2075,6 +2180,9 @@ fn builtin<'e>(
                 if let Some(existing) = next.iter_mut().find(|(k, _)| *k == args[1]) {
                     existing.1 = args[2].clone();
                 } else {
+                    if next.len() >= MAX_LIST_ITEMS {
+                        return Err(memory_limit(span, "map"));
+                    }
                     next.push((args[1].clone(), args[2].clone()));
                 }
                 Value::Map(next)
@@ -2082,23 +2190,38 @@ fn builtin<'e>(
             _ => return Err(type_error(span)),
         },
         "split" => match (&args[0], &args[1]) {
-            (Value::Text(text), Value::Text(sep)) => Value::List(Arc::new(if sep.is_empty() {
-                text.chars().map(|c| Value::Text(c.to_string())).collect()
-            } else {
-                text.split(sep.as_str())
-                    .map(|p| Value::Text(p.to_string()))
-                    .collect()
-            })),
+            (Value::Text(text), Value::Text(sep)) => {
+                let count = if sep.is_empty() {
+                    text.chars().count()
+                } else {
+                    text.matches(sep.as_str()).count() + 1
+                };
+                if count > MAX_LIST_ITEMS {
+                    return Err(memory_limit(span, "list"));
+                }
+                Value::List(Arc::new(if sep.is_empty() {
+                    text.chars().map(|c| Value::Text(c.to_string())).collect()
+                } else {
+                    text.split(sep.as_str())
+                        .map(|p| Value::Text(p.to_string()))
+                        .collect()
+                }))
+            }
             _ => return Err(type_error(span)),
         },
         "join" => match (&args[0], &args[1]) {
-            (Value::List(items), Value::Text(sep)) => Value::Text(
-                items
+            (Value::List(items), Value::Text(sep)) => {
+                let parts: Vec<String> = items.iter().map(|v| v.to_string()).collect();
+                let total = parts
                     .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(sep),
-            ),
+                    .map(|part| part.len())
+                    .fold(0usize, |acc, len| acc.saturating_add(len))
+                    .saturating_add(sep.len().saturating_mul(parts.len().saturating_sub(1)));
+                if total > MAX_TEXT_BYTES {
+                    return Err(memory_limit(span, "text"));
+                }
+                Value::Text(parts.join(sep))
+            }
             _ => return Err(type_error(span)),
         },
         "trim" | "upper" | "lower" => match &args[0] {
@@ -2190,7 +2313,7 @@ fn parse_decimal_text(text: &str) -> Option<Decimal> {
     let coefficient: i128 = digits.trim_start_matches('0').parse().unwrap_or(0);
     Some(Decimal::new(
         sign * coefficient,
-        fraction.len() as i32 - exponent,
+        (fraction.len() as i32).checked_sub(exponent)?,
     ))
 }
 
@@ -2207,10 +2330,13 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
     match (&left, &right) {
         (Value::Text(_), Value::Text(_)) if op == BinaryOp::Add => {
             if let (Value::Text(mut left), Value::Text(right)) = (left, right) {
+                if left.len().saturating_add(right.len()) > MAX_TEXT_BYTES {
+                    return Err(memory_limit(span, "text"));
+                }
                 left.push_str(&right);
                 return Ok(Value::Text(left));
             }
-            unreachable!()
+            return Err(type_error(span));
         }
         (Value::Text(left), Value::Text(right)) => {
             return Ok(Value::Bool(compare(op, left.cmp(right))));
@@ -2263,7 +2389,8 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
             }
             _ => Ok(Value::Bool(compare(
                 op,
-                left.partial_cmp(&right).expect("finite floats compare"),
+                left.partial_cmp(&right)
+                    .unwrap_or(std::cmp::Ordering::Equal),
             ))),
         };
     }
@@ -2816,8 +2943,15 @@ pub fn run_source_with_loader_packs(
     // Frame sizes grew with Decimal/Float64 values in slice 2d
     // and overflowed default test-thread stacks on ARM64 and
     // Windows (CI run #43).
+    let internal = || {
+        Diagnostic::new(
+            codes::INTERNAL_ERROR,
+            "something went wrong inside TangoCode while running this program — this is a TangoCode bug, not your code",
+            Span::new(0, 0),
+        )
+    };
     std::thread::scope(|scope| {
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
                 let _ = experimental_modules; // graduated 0.15.0
@@ -2830,9 +2964,8 @@ pub fn run_source_with_loader_packs(
                 )?;
                 execute(&program, host)
             })
-            .expect("spawn interpreter thread")
-            .join()
-            .expect("interpreter thread panicked")
+            .map_err(|_| internal())?;
+        handle.join().map_err(|_| internal())?
     })
 }
 
@@ -3333,7 +3466,10 @@ mod tests {
 
     #[test]
     fn malformed_input_never_panics() {
-        for source in [
+        // Table-driven (0.85.0 panic audit): every case must be a
+        // plain diagnostic, never a panic/OOM. Count asserted so
+        // cases cannot silently drop out of the table.
+        let cases = [
             "show(",
             "show(1 +",
             "define = 5",
@@ -3348,10 +3484,103 @@ mod tests {
             "allow internet\nshow(1)",
             "show(1 $ 2)",
             "define x = {",
-            "while true { break } show(1)",
-        ] {
-            let _ = run(source);
+            "show()",
+            "show(1, 2)",
+            "define x = ",
+            "change = 3",
+            "x = 3",
+            "function f() -> Int { }",
+            "function f(x: Int) -> Int { f() }",
+            "show(unknown_name)",
+            "define x = 1\ndefine x = 2",
+            "define x = 1\nx = 2",
+            "show(\"a\" - \"b\")",
+            "show(true + 1)",
+            "if 1 { show(1) }",
+            "while 1 { break }",
+            "break",
+            "continue",
+            "return 5",
+            "show(1 / 0)",
+            "show(1 % 0)",
+            "show(9223372036854775807 + 1)",
+            "show(99999999999999999999999)",
+            "show(1.0e10000)",
+            "show(1.0e-10000)",
+            "change xs = [1]\nshow(xs[5])",
+            "change xs = [1]\nshow(xs[-1])",
+            "change xs = [1]\nxs[5] = 9",
+            "define xs = [1]\nxs[0] = 9",
+            "show(\"abc\"[0])",
+            "show(length(5))",
+            "show(append(5, 1))",
+            "show(first([]))",
+            "define x: Option<Int> = some(",
+            "define x = some(1)",
+            "define x = none",
+            "define x: Option<Int> = none\nshow(x)",
+            "define x: Option<Int> = some(1)\nmatch x { some(v) => show(v) }",
+            "define x: Result<Int, Text> = success(1)\nshow(x)",
+            "match success(1) { success(v) => show(v) }",
+            "show(try success(1))",
+            "record P { age: Int }\ndefine p = P { age: 1 }\nshow(p.name)",
+            "record P { age: Int }\ndefine p = P { age: 1 }\np.age = 2",
+            "record P { age: Int }\nchange p = P { age: 1 }\np.age = \"x\"",
+            "define m = {\"a\": 1}\nshow(m[\"b\"])",
+            "show({1: 2, true: 3})",
+            "show(\"hi {nope}\")",
+            "show(\"hi {1 +}\")",
+            "show(\"bad \\q escape\")",
+            "when 5 { show(1) }",
+            "define t = prepare 5",
+            "show(await 5)",
+            "use \"missing.tc\"\nshow(1)",
+            "show(1) use stdlib text",
+            "function f() -> Int { \"x\" }\nshow(f())",
+            "function f() -> Int { if true { 1 } }\nshow(f())",
+            "show(sin(30))",
+            "show(square_root(-1))",
+            "define f = function(x: Int) -> Int { x }\nshow(f(\"a\"))",
+            "change s = \"a\"\ns = s + 1",
+            "show(1 < 2 < 3)",
+            "show(not 1)",
+            "show(1 and true)",
+            "allow files files\nshow(1)",
+            "public show(1)",
+        ];
+        let mut checked = 0;
+        for source in cases {
+            let (result, _) = run(source);
+            assert!(result.is_err(), "expected diagnostic, got ok: {source:?}");
+            checked += 1;
         }
+        // Deep nesting: TC006, not a stack overflow.
+        let deep = format!("show({}1{})", "(".repeat(500), ")".repeat(500));
+        assert!(run(&deep).0.is_err());
+        checked += 1;
+        assert_eq!(checked, 78);
+    }
+
+    #[test]
+    fn memory_growth_guard_is_a_plain_diagnostic() {
+        // Text doubling hits TC108 in ~24 steps, not OOM.
+        let (result, _) = run(
+            "change s = \"0123456789\"\nchange i = 0\nwhile i < 40 { s = s + s\ni = i + 1 }\nshow(length(s))",
+        );
+        assert_eq!(result.expect_err("text cap").code, codes::MEMORY_LIMIT);
+        // Split of a >1M-char text hits the list cap.
+        let (result, _) = run(
+            "change s = \"0123456789\"\nchange i = 0\nwhile i < 17 { s = s + s\ni = i + 1 }\nshow(length(split(s, \"\")))",
+        );
+        assert_eq!(result.expect_err("split cap").code, codes::MEMORY_LIMIT);
+        // Decimal scale pushed far out displays scientifically,
+        // never as millions of zeros.
+        let (result, lines) =
+            run("change a = 1.0e100\nchange i = 0\nwhile i < 20 { a = a * a\ni = i + 1 }\nshow(a)");
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains('e'), "scientific display: {}", lines[0]);
+        assert!(lines[0].len() < 40, "short display: {}", lines[0]);
     }
 
     #[test]
