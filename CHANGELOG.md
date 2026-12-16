@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.73.0 — Modern Gradle DSL
+
 ## 0.72.0 — Gradle wrapper 8.7
 
 ## 0.71.0 — Kotlin out dir
