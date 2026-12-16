@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.86.0 — Calculator evaluation + screen escaping
+- Keypad `=` evaluates the display in TangoCode (no eval): + - * / with precedence, leading/sign-after-operator minus, exact Decimal, plain failures for bad sums and divide-by-zero, result chains into the next sum. `C` clear button added. Screen stdlib escapes HTML in page title/heading/paragraph/button labels and JavaScript-escapes tap labels, so `<script>` shows as words. Re-render still show-based.
+
 ## 0.85.0 — Panic audit + memory budget
 - User-reachable panic paths become plain diagnostics: mutex poison recovery, parser/interpreter thread failure TC109, unreachable sites removed, Decimal scale checked/scientific display. Memory growth guard TC108: list/map 1,000,000 items, text 10,000,000 bytes (append/put/split/join/replace/concat/interpolation/read_file/ask/text). Malformed-input table expanded.
 
