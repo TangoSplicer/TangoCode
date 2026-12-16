@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.82.0 — Retry CI
+
 ## 0.81.0 — if/else final
 - Both branches return satisfies function result.
 
