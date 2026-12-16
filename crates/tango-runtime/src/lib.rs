@@ -554,6 +554,7 @@ struct Interpreter<'s, 'e> {
 
 /// Execute a checked program.
 pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    FUEL.with(|f| f.set(0));
     execute_with_globals(program, host, Arc::new(Mutex::new(HashMap::new())))
 }
 
@@ -614,6 +615,7 @@ impl Session {
             .collect();
         statements.extend(call_program.statements);
         let combined = Program { statements };
+        FUEL.with(|f| f.set(0));
         execute_with_globals(&combined, host, self.globals.clone())
     }
 }
