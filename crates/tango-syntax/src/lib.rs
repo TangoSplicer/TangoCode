@@ -289,6 +289,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     i += 1;
                 }
             }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
             b'0'..=b'9' => {
                 while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                     i += 1;
