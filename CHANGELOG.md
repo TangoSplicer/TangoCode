@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.85.0 — Panic audit + memory budget
+- User-reachable panic paths become plain diagnostics: mutex poison recovery, parser/interpreter thread failure TC109, unreachable sites removed, Decimal scale checked/scientific display. Memory growth guard TC108: list/map 1,000,000 items, text 10,000,000 bytes (append/put/split/join/replace/concat/interpolation/read_file/ask/text). Malformed-input table expanded.
+
 ## 0.84.0 — Fuel reset
 - Per run/tap, not lifetime.
 
