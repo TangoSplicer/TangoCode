@@ -82,7 +82,7 @@ jobs:
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/debug/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
           ls -R shell/android/app/src/main/java
-          gradle -p shell/android assembleDebug --stacktrace
+          gradle wrapper --gradle-version 8.7 -p shell/android && shell/android/gradlew -p shell/android assembleDebug --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
