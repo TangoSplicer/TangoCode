@@ -64,7 +64,7 @@ jobs:
     name: Android APK (debug-signed proof)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -72,3 +72,9 @@ jobs:
         run: cargo install cargo-apk --locked
       - name: Build debug APK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-30" "build-tools;30.0.3" "ndk;25.2.9519653" && cargo apk build --lib --manifest-path shell/Cargo.toml
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tangocode-shell-debug-apk
+          path: shell/target/debug/apk/*.apk
+          if-no-files-found: error
