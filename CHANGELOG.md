@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.62.0 — wry android_binding
+- Generate crate::android_binding module.
+
 ## 0.61.0 — android_binding domain/package
 - tao pattern domain, package, activity, setup, main.
 
