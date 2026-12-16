@@ -1,7 +1,7 @@
 allow files
 use stdlib screen
 change buttons = ""
-for each label in ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
+for each label in ["C", "7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
   buttons = buttons + screen.button(label)
 }
 define body = screen.heading("0") + buttons + screen.paragraph("Scientific: sin cos tan log sqrt power — engine in calculator.tc")
@@ -10,6 +10,104 @@ match write_file("calculator.html", screen.page("Calculator", body)) {
   failure(problem) => show(problem)
 }
 change display = ""
+# Work out a sum typed on the keypad: numbers with + - * /,
+# * and / before + and -, a leading - for negative numbers.
+# Written in TangoCode on purpose — no eval, nothing runs
+# except this arithmetic. Anything else is a plain failure.
+function is_digit(letter: Text) -> Bool { contains("0123456789", letter) }
+function evaluate(expression: Text) -> Result<Decimal, Text> {
+  if length(expression) > 200 {
+    return failure("That sum is too long — press C and try a shorter one")
+  }
+  change numbers: List<Decimal> = []
+  change ops: List<Text> = []
+  change current = ""
+  change expect_number = true
+  for each letter in split(expression, "") {
+    if is_digit(letter) or letter == "." {
+      current = current + letter
+      expect_number = false
+    } else if letter == "+" or letter == "-" or letter == "*" or letter == "/" {
+      if expect_number {
+        if (letter == "-" or letter == "+") and current == "" {
+          current = letter
+        } else {
+          return failure("That is not a sum I can work out — press C and try again")
+        }
+      } else {
+        match parse_decimal(current) {
+          success(number) => { numbers = append(numbers, number) }
+          failure(problem) => { return failure("That is not a sum I can work out — press C and try again") }
+        }
+        ops = append(ops, letter)
+        current = ""
+        expect_number = true
+      }
+    } else {
+      return failure("That is not a sum I can work out — press C and try again")
+    }
+  }
+  if expect_number or current == "" or current == "-" or current == "+" {
+    return failure("That is not a sum I can work out — press C and try again")
+  }
+  match parse_decimal(current) {
+    success(number) => { numbers = append(numbers, number) }
+    failure(problem) => { return failure("That is not a sum I can work out — press C and try again") }
+  }
+  # First * and /, left to right.
+  change values = [numbers[0]]
+  change low_ops: List<Text> = []
+  change i = 0
+  while i < length(ops) {
+    define op = ops[i]
+    define next = numbers[i + 1]
+    if op == "*" {
+      values[length(values) - 1] = values[length(values) - 1] * next
+    } else if op == "/" {
+      if next == 0 {
+        return failure("Cannot divide by zero — press C and try again")
+      }
+      values[length(values) - 1] = values[length(values) - 1] / next
+    } else {
+      values = append(values, next)
+      low_ops = append(low_ops, op)
+    }
+    i = i + 1
+  }
+  # Then + and -, left to right.
+  change total = values[0]
+  i = 0
+  while i < length(low_ops) {
+    if low_ops[i] == "+" {
+      total = total + values[i + 1]
+    } else {
+      total = total - values[i + 1]
+    }
+    i = i + 1
+  }
+  success(total)
+}
 function on_tap(label: Text) -> Unit {
-  if label == "=" { show("= {display}") } else { display = display + label; show(display) }
+  if label == "C" {
+    display = ""
+    show("0")
+  } else if label == "=" {
+    if display == "" {
+      show("Type a sum first")
+    } else {
+      match evaluate(display) {
+        success(result) => {
+          display = text(result)
+          show(display)
+        }
+        failure(problem) => {
+          display = ""
+          show(problem)
+        }
+      }
+    }
+  } else {
+    display = display + label
+    show(display)
+  }
 }
