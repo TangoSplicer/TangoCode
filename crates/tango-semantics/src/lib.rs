@@ -1107,7 +1107,11 @@ fn type_of_match(
         span,
     } = expr
     else {
-        unreachable!()
+        return Err(Diagnostic::new(
+            codes::MATCH_NOT_RESULT,
+            "`match` needs a Result, Option or record value",
+            expr.span(),
+        ));
     };
     let value_type = type_of(value, scope, functions, enclosing_return)?;
     if let Type::Record(record_name, fields) = &value_type {
