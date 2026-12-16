@@ -1,6 +1,17 @@
-apply plugin: 'com.android.application'
-apply plugin: 'kotlin-android'
-android { namespace 'uk.tangocode.shell'; compileSdk 34
-  defaultConfig { applicationId 'uk.tangocode.shell'; minSdk 24; targetSdk 34; versionCode 1; versionName '0.1' }
-  sourceSets { main { jniLibs.srcDirs = ['src/main/jniLibs'] } } }
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+android {
+    namespace 'uk.tangocode.shell'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'uk.tangocode.shell'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+    sourceSets { main { jniLibs.srcDirs = ['src/main/jniLibs'] } }
+}
 dependencies { implementation 'androidx.appcompat:appcompat:1.7.0' }
