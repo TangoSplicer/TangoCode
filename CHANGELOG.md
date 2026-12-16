@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.69.0 — Gradle APK CI
+- WryActivity manifest, generated Kotlin, jniLibs, assembleDebug artefact.
+
 ## 0.68.0 — Bindings in const block
 
 ## 0.67.0 — Binding braces in module
