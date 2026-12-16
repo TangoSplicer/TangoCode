@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.57.0 — upload-artifact v6
+- v5 still Node 20 per CI annotation.
+
 ## 0.56.0 — upload-artifact v5
 - Remove remaining Node 20 annotation.
 
