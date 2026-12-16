@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.70.0 — SDK 30+34
+
 ## 0.69.0 — Gradle APK CI
 - WryActivity manifest, generated Kotlin, jniLibs, assembleDebug artefact.
 
