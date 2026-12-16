@@ -37,4 +37,6 @@ fn start_app() {
     run("<h1>TangoCode</h1>".into(), String::new());
 }
 #[cfg(target_os = "android")]
+wry::android_binding!(uk, tangocode_shell);
+#[cfg(target_os = "android")]
 tao::android_binding!(uk, tangocode_shell, WryActivity, wry::android_setup, start_app);
