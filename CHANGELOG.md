@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.79.0 — AndroidX WebKit
+
 ## 0.78.0 — BuildConfig
 
 ## 0.77.0 — Retry Gradle
