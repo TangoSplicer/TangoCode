@@ -9,8 +9,8 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 96
-        versionName '0.96.0'
+        versionCode 97
+        versionName '0.97.0'
     }
     // Consistent signing (0.95.0): when CI provides all four
     // TANGO_* secrets it decodes the keystore to a temp file and
@@ -47,5 +47,4 @@ android {
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = '17' }
 }
-dependencies { implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'androidx.webkit:webkit:1.12.1' }
+dependencies { implementation 'androidx.appcompat:appcompat:1.7.0' }
