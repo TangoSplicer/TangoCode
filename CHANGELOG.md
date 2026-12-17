@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.97.0 — Own minimal Android host
+- Breadcrumb proved panic cannot-unwind at wry/tao JNI IPC. Android drops wry/tao (ADR 0020): Kotlin MainActivity WebView, loadDataWithBaseURL, Tango.tap JavascriptInterface to UI thread to JNI nativeTap, evaluateJavascript. Rust catch_unwind, never panic across JNI. Desktop wry/tao unchanged.
+
 ## 0.96.0 — Breadcrumb diagnostic for the tap crash
 - 0.95 still crashes on tap, and Termux logcat cannot read another app's logs (READ_LOGS is privileged), so the shell now records its own furthest stage in app-private storage, flushed at each stage: stage 0 started, stage 1 ipc received, stage 2 event loop received, stage 3 tap done, stage 4 evaluate_script returned, plus a panic hook appending the panic message. On launch the status line shows the previous run's last stage (e.g. "last run reached: stage 2 event loop received"), so one fresh install, one tap and a reopen names the crashing step. Path: /data/data/uk.tangocode.shell/files/breadcrumb.txt on Android (tao/wry expose no filesDir), TANGO_BREADCRUMB_FILE override, $HOME fallback. Breadcrumb text is sanitised so the page still contains no # or %. Diagnostic only; keep-or-remove after the tap path is proven is Jason's call.
 ## 0.95.0 — Tap crash: event loop owns session and webview
