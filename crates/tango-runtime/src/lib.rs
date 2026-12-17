@@ -3797,4 +3797,191 @@ mod tests {
         assert!(host.lines[1].contains("already taken"));
         assert_eq!(host.lines[2], "this task was stopped");
     }
+    #[test]
+    fn golden_diagnostics_keep_their_code_and_plain_words() {
+        // Golden table: exact code + the key plain wording a
+        // beginner relies on. Wording may grow, but these words
+        // changing is a deliberate decision, not an accident.
+        let cases: &[(&str, &str, &str)] = &[
+            ("show(2 & 3)", "TC001", "unexpected character"),
+            ("show(1 +)", "TC003", "expected an expression here"),
+            ("show(\"unterminated)", "TC010", "this text is not closed"),
+            (
+                "show(9223372036854775807 + 1)",
+                "TC101",
+                "too large for Int",
+            ),
+            (
+                "change i = 0\nwhile true { i = i + 1 }",
+                "TC102",
+                "this loop ran more than 1000000 times and was stopped",
+            ),
+            (
+                "function f(n: Int) -> Int { f(n + 1) }\nshow(f(1))",
+                "TC103",
+                "called itself too many times",
+            ),
+            ("show(1 / 0)", "TC104", "cannot divide by zero"),
+            (
+                "change xs = [1]\nshow(xs[5])",
+                "TC107",
+                "indexes start at 0",
+            ),
+            ("show(nope)", "TC201", "define it before using it"),
+            (
+                "define x = 1\nx = 2",
+                "TC202",
+                "was defined with `define`, so it cannot change",
+            ),
+            ("show(\"a\" + 1)", "TC204", "cannot add Text and Int"),
+            (
+                "define x: Int = \"hi\"",
+                "TC204",
+                "is marked Int, but this value is Text",
+            ),
+            ("break", "TC207", "only works inside a `while` loop"),
+            (
+                "function f() -> Int { \"x\" }\nshow(f())",
+                "TC210",
+                "must return Int, but its final expression is Text",
+            ),
+            ("show(sin(30))", "TC211", "write the angle like `degrees(30)`"),
+            (
+                "define x = success(1)",
+                "TC212",
+                "needs to know the full Result type",
+            ),
+            (
+                "match 5 { success(v) => show(v) failure(p) => show(p) }",
+                "TC213",
+                "`match` handles a Result, an Option or a record",
+            ),
+            (
+                "define x: Option<Int> = some(1)\nmatch x { some(v) => show(v) }",
+                "TC214",
+                "this match forgets the `none` case",
+            ),
+            (
+                "change xs = []\nshow(first(xs))",
+                "TC215",
+                "a Result cannot be shown directly",
+            ),
+            (
+                "function g() -> Result<Int, Text> { success(1) }\nfunction f() -> Int { try g() }\nshow(f())",
+                "TC216",
+                "`try` only works inside a function that returns a Result",
+            ),
+            (
+                "use \"missing.tc\"\nshow(1)",
+                "TC219",
+                "I cannot find the module",
+            ),
+            (
+                "show(1)\nuse stdlib text",
+                "TC224",
+                "put `use` lines at the top of the file",
+            ),
+            (
+                "define t = prepare 5",
+                "TC227",
+                "`prepare` takes a function call",
+            ),
+            (
+                "define x = some(1)",
+                "TC228",
+                "needs to know the full Option type",
+            ),
+            (
+                "define x: Option<Int> = none\nshow(x)",
+                "TC229",
+                "an Option cannot be shown directly",
+            ),
+        ];
+        assert_eq!(cases.len(), 25);
+        for (source, code, wording) in cases {
+            let (result, _) = run(source);
+            let err = result.expect_err(source);
+            assert_eq!(err.code, *code, "{source}: {err:?}");
+            assert!(
+                err.message.contains(wording),
+                "{source}: message {:?} should contain {wording:?}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn async_never_started_stop_before_start_and_double_start() {
+        // Await never implicitly starts (ADR 0012).
+        let (result, lines) = run(
+            "function quick() -> Int { 42 }\ndefine a = prepare quick()\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec!["this task was never started — use `start` before `await`".to_string()]
+        );
+        // Stop before start: starting afterwards does not revive it.
+        let (result, lines) = run(
+            "function quick() -> Int { 42 }\ndefine a = prepare quick()\nstop a\nstart a\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["this task was stopped".to_string()]);
+        // Stopped mid-wait, then awaited twice: stopped, then
+        // already taken (single-use result).
+        let (result, lines) = run(
+            "function slow() -> Int { wait(milliseconds(200))\n7 }\ndefine a = prepare slow()\nstart a\nstop a\nmatch await a { success(n) => show(n) failure(p) => show(p) }\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "this task was stopped".to_string(),
+                "this task's result was already taken — a task can be awaited once".to_string(),
+            ]
+        );
+        // Double start is a plain diagnostic, not a second run.
+        let (result, _) = run(
+            "function quick() -> Int { 42 }\ndefine a = prepare quick()\nstart a\nstart a\nshow(1)",
+        );
+        let err = result.expect_err("double start");
+        assert_eq!(err.code, "TC227");
+        assert!(err.message.contains("already started"), "{err:?}");
+    }
+
+    #[test]
+    fn events_after_once_and_handler_fault_ends_subscription() {
+        // `when after` fires exactly once.
+        let (result, lines) = run(
+            "change hits = 0\ndefine sub = when after(milliseconds(30)) { hits = hits + 1 }\nwait(milliseconds(150))\nshow(hits)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["1".to_string()]);
+        // A faulting handler ends its subscription: hits stays 1
+        // however long we wait, and the program carries on.
+        let (result, lines) = run(
+            "change hits = 0\ndefine sub = when every(milliseconds(20)) { hits = hits + 1\nshow(1 / 0) }\nwait(milliseconds(150))\nstop sub\nshow(hits)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn session_reset_and_error_recovery() {
+        let source = "change count = 0\nfunction on_tap(label: Text) -> Unit {\n  if label == \"bad\" { show(1 / 0) } else { count = count + 1\nshow(count) }\n}\n";
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(source, &mut host).expect("start");
+        session.tap("good", &mut host).expect("tap 1");
+        // A faulting tap is a diagnostic, and state survives it.
+        let err = session.tap("bad", &mut host).expect_err("bad tap");
+        assert_eq!(err.code, "TC104");
+        session.tap("good", &mut host).expect("tap after error");
+        // Reset starts again from fresh state.
+        session.reset(&mut host).expect("reset");
+        session.tap("good", &mut host).expect("tap after reset");
+        assert_eq!(
+            host.lines,
+            vec!["1".to_string(), "2".to_string(), "1".to_string()]
+        );
+    }
 }
