@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.88.0 — Android bundled calculator
+- Android `start_app` now runs the bundled calculator: `apps/calculator/screen.tc` embedded with `include_str!` and a matching keypad page (C, digits, + - * /, ., =) instead of the `<h1>TangoCode</h1>` placeholder with an empty program. Taps route to `on_tap` through the existing persistent Session. Android versionCode 88 / versionName 0.88.0. Signing documented in `shell/android/README.md`: CI debug keystore is ephemeral, so updating over an earlier install will fail until a consistent keystore (CI secret or Jason's release key) is used — uninstall first for now; no key is committed. Page re-render is still show-based, so the heading does not update on tap yet.
+
 ## 0.87.0 — Formatter keeps indentation + golden/async tests
 - `tools/format.tc` no longer strips indentation: it removes only trailing whitespace and ends the file with one newline, same contract as `tango format` (which already trimmed trailing space only; now locked by an end-to-end test with an indented function, idempotent). Golden diagnostic table: 25 errors asserting exact code + key plain wording. Async/session tests: never-started, stop-before-start, stopped + double-await, double-start TC227, `when after` once, handler fault ends subscription, session reset + error recovery.
 
