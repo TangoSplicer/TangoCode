@@ -99,7 +99,12 @@ jobs:
           for dex in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*.dex$'); do unzip -p "$APK" "$dex" | strings; done > /tmp/dex-strings.txt
           grep -q "uk/tangocode/shell/MainActivity" /tmp/dex-strings.txt
           grep -q "uk/tangocode/shell/WryActivity" /tmp/dex-strings.txt
-          echo "APK contains MainActivity, WryActivity, dex and libtango_shell.so"
+          strings shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so > /tmp/so-strings.txt
+          grep -q "Calculator" /tmp/so-strings.txt
+          grep -q "class=keypad" /tmp/so-strings.txt
+          grep -q "id=status" /tmp/so-strings.txt
+          if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
+          echo "APK contains MainActivity, WryActivity, dex, libtango_shell.so and calculator page"
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
