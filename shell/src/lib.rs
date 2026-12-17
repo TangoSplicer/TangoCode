@@ -1,11 +1,10 @@
 //! Shared shell run logic for desktop and Android hosts.
-use std::sync::{Arc, Mutex};
 use tao::{
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
-use wry::{WebView, WebViewBuilder};
+use wry::WebViewBuilder;
 
 /// The bundled calculator program, embedded at compile time so a
 /// fresh Android install has a real TangoCode program to run —
@@ -105,21 +104,74 @@ impl tango_runtime::Host for CaptureHost {
     }
 }
 
+/// Run work on a 32 MiB stack, like `tango_runtime::run_source`.
+/// Session start/tap execute interpreter code whose frames
+/// overflowed default stacks on ARM64/Windows in CI #43, and
+/// Android's JavaBridge thread (where @JavascriptInterface IPC
+/// arrives) has a small stack: a stack overflow there is a
+/// native crash catch_unwind cannot catch. Returns None if the
+/// thread cannot spawn or panics.
+fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn_scoped(scope, work)
+            .ok()?
+            .join()
+            .ok()
+    })
+}
+
+/// One tap, start to finish, as a page script. Pure apart from
+/// the session: unit-tested without a webview. A panic or a
+/// diagnostic becomes the plain error line; the session is kept.
+pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> String {
+    if label.is_empty() || label.chars().count() > 64 {
+        return status_script("tap ignored");
+    }
+    let mut host = CaptureHost::default();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_big_stack(|| match session.as_mut() {
+            Some(session) => session.tap(label, &mut host).map_err(|d| format!("{d:?}")),
+            None => Err("program did not start".to_string()),
+        })
+    }));
+    match outcome {
+        Ok(Some(Ok(()))) => match host.lines.last() {
+            Some(line) => display_script(line),
+            None => status_script("tap received, no output"),
+        },
+        Ok(Some(Err(message))) => {
+            eprintln!("{message}");
+            display_and_status_script("Something went wrong — press C", "error — press C")
+        }
+        _ => {
+            eprintln!("tap panicked; session kept");
+            display_and_status_script("Something went wrong — press C", "error — press C")
+        }
+    }
+}
+
 pub fn run(html: String, program_source: String) {
-    let session = std::sync::Mutex::new({
+    // Architecture (0.95.0 tap-crash fix): the IPC handler runs
+    // synchronously on Android's JavaBridge thread via JNI
+    // (wry Ipc.kt @JavascriptInterface -> binding.rs ipc(), no
+    // panic guard in wry), so it must do almost nothing: parse
+    // the label and enqueue a user event. The event-loop thread
+    // owns the Session and the WebView and is the only place
+    // taps execute or scripts evaluate. The 0.91 blank screen
+    // was the '#' loadData truncation, not the user-event loop,
+    // so EventLoopBuilder::with_user_event is safe to use now.
+    let mut session = on_big_stack(|| {
         let mut host = CaptureHost::default();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tango_runtime::Session::start(&program_source, &mut host).ok()
         }))
         .unwrap_or(None)
-    });
-    // EventLoop::new is the known-working form on Android (0.89
-    // opened); the user-event builder form loaded blank (0.91).
-    let event_loop = EventLoop::new();
-    // Shared handle set after build; IPC handler updates display
-    // directly. Android eval marshals via wry MainPipe.
-    let webview_slot: Arc<Mutex<Option<WebView>>> = Arc::new(Mutex::new(None));
-    let handler_slot = Arc::clone(&webview_slot);
+    })
+    .flatten();
+    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("TangoCode")
         .build(&event_loop)
@@ -127,75 +179,26 @@ pub fn run(html: String, program_source: String) {
     let webview = WebViewBuilder::new(&window)
         .with_html(html)
         .with_ipc_handler(move |request| {
-            let body = request.body().to_string();
-            if let Some(label) = body.strip_prefix("tap:") {
-                let label = label.to_string();
-                let mut host = CaptureHost::default();
-                // A panic in program code must not kill the app:
-                // catch it, keep the session, show a plain line.
-                let outcome =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        match session.lock() {
-                            Ok(mut guard) => match guard.as_mut() {
-                                Some(session) => {
-                                    session.tap(&label, &mut host).map_err(|d| format!("{d:?}"))
-                                }
-                                None => Err("program did not start".to_string()),
-                            },
-                            Err(poisoned) => {
-                                let mut guard = poisoned.into_inner();
-                                match guard.as_mut() {
-                                    Some(session) => {
-                                        session.tap(&label, &mut host).map_err(|d| format!("{d:?}"))
-                                    }
-                                    None => Err("program did not start".to_string()),
-                                }
-                            }
-                        }
-                    }));
-                // Every tap updates the page, even when the
-                // program shows nothing, so the status line
-                // always proves the bridge is alive.
-                let script = match outcome {
-                    Ok(Ok(())) => match host.lines.last() {
-                        Some(line) => display_script(line),
-                        None => status_script("tap received, no output"),
-                    },
-                    Ok(Err(message)) => {
-                        eprintln!("{message}");
-                        display_and_status_script(
-                            "Something went wrong — press C",
-                            "error — press C",
-                        )
-                    }
-                    Err(_) => {
-                        eprintln!("tap panicked; session kept");
-                        display_and_status_script(
-                            "Something went wrong — press C",
-                            "error — press C",
-                        )
-                    }
-                };
-                if let Ok(guard) = handler_slot.lock() {
-                    if let Some(webview) = guard.as_ref() {
-                        let _ = webview.evaluate_script(&script);
-                    }
-                }
+            // Enqueue only. No session, no webview, no locks,
+            // no evaluate_script on the bridge thread.
+            if let Some(label) = request.body().strip_prefix("tap:") {
+                let _ = proxy.send_event(label.to_string());
             }
         })
         .build()
         .expect("webview");
-    if let Ok(mut guard) = webview_slot.lock() {
-        *guard = Some(webview);
-    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::UserEvent(label) => {
+                let script = tap_script(&mut session, &label);
+                let _ = webview.evaluate_script(&script);
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            _ => {}
         }
     });
 }
@@ -284,6 +287,28 @@ mod tests {
         // impossible to break by copying a script into the HTML.
         assert!(!both.contains('#') && !both.contains('%'));
         assert!(!script.contains('#') && !script.contains('%'));
+    }
+
+    #[test]
+    fn tap_script_runs_on_big_stack_and_reports() {
+        let mut session = {
+            let mut host = RecordingHost::default();
+            tango_runtime::Session::start(CALCULATOR_SOURCE, &mut host).ok()
+        };
+        assert!(session.is_some());
+        for tap in ["7", "+", "8"] {
+            let script = tap_script(&mut session, tap);
+            assert!(script.contains("tap received"), "{script}");
+            assert!(!script.contains('#') && !script.contains('%'));
+        }
+        let script = tap_script(&mut session, "=");
+        assert!(script.contains("\"15\""), "{script}");
+        // Malformed labels are ignored, never crash.
+        assert!(tap_script(&mut session, "").contains("tap ignored"));
+        assert!(tap_script(&mut session, &"x".repeat(65)).contains("tap ignored"));
+        // No session: plain error line, still a script.
+        let mut none: Option<tango_runtime::Session> = None;
+        assert!(tap_script(&mut none, "7").contains("error"));
     }
 
     #[test]
