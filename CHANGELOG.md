@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.93.0 — Blank screen root cause
+- Android loadData truncates HTML at #; removed #display selector, status line added.
+
 ## 0.92.0 — Blank screen fix
 - Revert to known-working EventLoop::new; display updates via shared WebView handle.
 
