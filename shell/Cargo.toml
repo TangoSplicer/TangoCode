@@ -8,11 +8,15 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 [dependencies]
+tango-runtime = { path = "../crates/tango-runtime" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 wry = "0.44"
 tao = "0.32"
-tango-runtime = { path = "../crates/tango-runtime" }
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [package.metadata.android]
 package = "uk.tangocode.shell"
 apk_name = "tangocode-shell"
-version = "0.96.0"
+version = "0.97.0"
