@@ -14,7 +14,7 @@ pub const CALCULATOR_SOURCE: &str = include_str!("../../apps/calculator/screen.t
 
 /// Keypad labels in the same order as `apps/calculator/screen.tc`.
 pub const CALCULATOR_BUTTONS: [&str; 17] = [
-    "C", "7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+",
+    "C", "/", "*", "-", "7", "8", "9", "+", "4", "5", "6", "=", "1", "2", "3", ".", "0",
 ];
 
 /// The calculator page, matching what `screen.tc` generates with
@@ -27,41 +27,106 @@ pub const CALCULATOR_BUTTONS: [&str; 17] = [
 pub fn calculator_html() -> String {
     let mut buttons = String::new();
     for label in CALCULATOR_BUTTONS {
+        let class = if label == "0" { " class=wide" } else { "" };
         buttons.push_str(&format!(
-            "<button onclick=\"window.ipc && window.ipc.postMessage('tap:{label}')\">{label}</button>"
+            "<button{class} onclick=\"window.ipc && window.ipc.postMessage('tap:{label}')\">{label}</button>"
         ));
     }
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Calculator</title>\
-         <style>body{{font-family:sans-serif;margin:2rem}}button{{font-size:1.2rem;padding:.6rem 1rem;margin:.2rem}}</style>\
-         <h1>Calculator</h1><h2>0</h2>{buttons}\
+         <style>body{{font-family:sans-serif;margin:1rem}}#display{{font-size:2.5rem;min-height:3rem;word-break:break-all}}.keypad{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;max-width:28rem}}button{{font-size:1.4rem;padding:1rem .5rem}}.wide{{grid-column:span 4}}</style>\
+         <h1>Calculator</h1><h2 id=display>0</h2><div class=keypad>{buttons}</div>\
          <p>Scientific: sin cos tan log sqrt power — engine in calculator.tc</p>"
     )
 }
 
+/// Script that puts one captured show line into the display.
+/// Escaped as a JS string so program output cannot inject script.
+pub fn display_script(text: &str) -> String {
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '<' => escaped.push_str("\\u003c"),
+            '>' => escaped.push_str("\\u003e"),
+            '&' => escaped.push_str("\\u0026"),
+            c if (c as u32) < 0x20 => escaped.push_str(&format!("\\u{:04x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
+    format!("document.getElementById('display').textContent=\"{escaped}\";")
+}
+
+#[derive(Default)]
+struct CaptureHost {
+    lines: Vec<String>,
+}
+impl tango_runtime::Host for CaptureHost {
+    fn print_line(&mut self, text: &str) {
+        self.lines.push(text.to_string());
+    }
+}
+
 pub fn run(html: String, program_source: String) {
     let session = std::sync::Mutex::new({
-        let mut host = tango_runtime::StdoutHost::default();
-        tango_runtime::Session::start(&program_source, &mut host).ok()
+        let mut host = CaptureHost::default();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tango_runtime::Session::start(&program_source, &mut host).ok()
+        }))
+        .unwrap_or(None)
     });
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoop::<String>::with_user_event();
+    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("TangoCode")
         .build(&event_loop)
         .expect("window");
-    let _webview = WebViewBuilder::new(&window)
+    let webview = WebViewBuilder::new(&window)
         .with_html(html)
         .with_ipc_handler(move |request| {
             let body = request.body().to_string();
             if let Some(label) = body.strip_prefix("tap:") {
-                let mut host = tango_runtime::StdoutHost::default();
-                if let Ok(mut guard) = session.lock() {
-                    if let Some(session) = guard.as_mut() {
-                        if let Err(diagnostic) = session.tap(label, &mut host) {
-                            eprintln!("{diagnostic:?}");
+                let label = label.to_string();
+                let mut host = CaptureHost::default();
+                // A panic in program code must not kill the app:
+                // catch it, keep the session, show a plain line.
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        match session.lock() {
+                            Ok(mut guard) => match guard.as_mut() {
+                                Some(session) => {
+                                    session.tap(&label, &mut host).map_err(|d| format!("{d:?}"))
+                                }
+                                None => Err("program did not start".to_string()),
+                            },
+                            Err(poisoned) => {
+                                let mut guard = poisoned.into_inner();
+                                match guard.as_mut() {
+                                    Some(session) => {
+                                        session.tap(&label, &mut host).map_err(|d| format!("{d:?}"))
+                                    }
+                                    None => Err("program did not start".to_string()),
+                                }
+                            }
                         }
+                    }));
+                let line = match outcome {
+                    Ok(Ok(())) => host.lines.last().cloned(),
+                    Ok(Err(message)) => {
+                        eprintln!("{message}");
+                        Some("Something went wrong — press C".to_string())
                     }
+                    Err(_) => {
+                        eprintln!("tap panicked; session kept");
+                        Some("Something went wrong — press C".to_string())
+                    }
+                };
+                if let Some(line) = line {
+                    let _ = proxy.send_event(line);
                 }
             }
         })
@@ -69,12 +134,17 @@ pub fn run(html: String, program_source: String) {
         .expect("webview");
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::UserEvent(line) => {
+                let _ = webview.evaluate_script(&display_script(&line));
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
         }
     });
 }
@@ -120,7 +190,9 @@ mod tests {
     fn calculator_page_has_every_keypad_button() {
         let html = calculator_html();
         assert!(html.contains("<title>Calculator</title>"));
-        assert!(html.contains("<h2>0</h2>"));
+        assert!(html.contains("<h2 id=display>0</h2>"));
+        assert!(html.contains("grid-template-columns:repeat(4,1fr)"));
+        assert!(html.contains("class=wide"));
         assert_eq!(CALCULATOR_BUTTONS.len(), 17);
         for label in CALCULATOR_BUTTONS {
             assert!(
@@ -133,6 +205,14 @@ mod tests {
             );
         }
         assert!(!html.contains("<h1>TangoCode</h1>"), "placeholder is gone");
+    }
+
+    #[test]
+    fn display_script_escapes_program_output() {
+        let script = display_script("</script><b>\"x\"\\n");
+        assert!(!script.contains("</script>"));
+        assert!(script.contains("\\u003c/script\\u003e"));
+        assert!(script.contains("getElementById('display')"));
     }
 
     #[test]
