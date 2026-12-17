@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.87.0 — Formatter keeps indentation + golden/async tests
+- `tools/format.tc` no longer strips indentation: it removes only trailing whitespace and ends the file with one newline, same contract as `tango format` (which already trimmed trailing space only; now locked by an end-to-end test with an indented function, idempotent). Golden diagnostic table: 25 errors asserting exact code + key plain wording. Async/session tests: never-started, stop-before-start, stopped + double-await, double-start TC227, `when after` once, handler fault ends subscription, session reset + error recovery.
+
 ## 0.86.0 — Calculator evaluation + screen escaping
 - Keypad `=` evaluates the display in TangoCode (no eval): + - * / with precedence, leading/sign-after-operator minus, exact Decimal, plain failures for bad sums and divide-by-zero, result chains into the next sum. `C` clear button added. Screen stdlib escapes HTML in page title/heading/paragraph/button labels and JavaScript-escapes tap labels, so `<script>` shows as words. Re-render still show-based.
 
