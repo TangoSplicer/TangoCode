@@ -1,10 +1,11 @@
 //! Shared shell run logic for desktop and Android hosts.
 use tao::{
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
+    event_loop::{ControlFlow, EventLoop},
     window::WindowBuilder,
 };
-use wry::WebViewBuilder;
+use std::sync::{Arc, Mutex};
+use wry::{WebView, WebViewBuilder};
 
 /// The bundled calculator program, embedded at compile time so a
 /// fresh Android install has a real TangoCode program to run —
@@ -79,8 +80,13 @@ pub fn run(html: String, program_source: String) {
         }))
         .unwrap_or(None)
     });
-    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
+    // EventLoop::new is the known-working form on Android (0.89
+    // opened); the user-event builder form loaded blank (0.91).
+    let event_loop = EventLoop::new();
+    // Shared handle set after build; IPC handler updates display
+    // directly. Android eval marshals via wry MainPipe.
+    let webview_slot: Arc<Mutex<Option<WebView>>> = Arc::new(Mutex::new(None));
+    let handler_slot = Arc::clone(&webview_slot);
     let window = WindowBuilder::new()
         .with_title("TangoCode")
         .build(&event_loop)
@@ -126,25 +132,27 @@ pub fn run(html: String, program_source: String) {
                     }
                 };
                 if let Some(line) = line {
-                    let _ = proxy.send_event(line);
+                    if let Ok(guard) = handler_slot.lock() {
+                        if let Some(webview) = guard.as_ref() {
+                            let _ = webview.evaluate_script(&display_script(&line));
+                        }
+                    }
                 }
             }
         })
         .build()
         .expect("webview");
+    if let Ok(mut guard) = webview_slot.lock() {
+        *guard = Some(webview);
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        match event {
-            Event::UserEvent(line) => {
-                let _ = webview.evaluate_script(&display_script(&line));
-            }
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => {
-                *control_flow = ControlFlow::Exit;
-            }
-            _ => {}
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *control_flow = ControlFlow::Exit;
         }
     });
 }
