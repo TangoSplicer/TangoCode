@@ -1,7 +1,7 @@
 //! Shared shell run logic for desktop and Android hosts.
 use tao::{
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
 use wry::WebViewBuilder;
@@ -79,7 +79,7 @@ pub fn run(html: String, program_source: String) {
         }))
         .unwrap_or(None)
     });
-    let event_loop = EventLoop::<String>::with_user_event();
+    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("TangoCode")
