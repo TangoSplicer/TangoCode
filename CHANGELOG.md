@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.95.0 — Tap crash: event loop owns session and webview
+- Diagnosis: wry Android IPC (@JavascriptInterface) calls the handler synchronously on the JavaBridge thread over JNI with no panic guard; 0.94 ran the interpreter and evaluate_script there. Session taps also lacked the 32 MiB stack run_source uses, so a native stack-overflow crash was possible and uncatchable.
+- Fix: IPC handler only enqueues the tap label as a tao user event; the event-loop thread owns the Session and WebView and alone executes taps/evaluates scripts. Start and tap run on a 32 MiB stack thread with panic guard. Malformed/over-long labels ignored with a status line. Page/scripts still contain no # or %.
+
 ## 0.94.0 — Consistent signing wiring, shell tests in CI, crash surface
 - CI signing: if all four secrets (TANGO_KEYSTORE_BASE64, TANGO_KEYSTORE_PASSWORD, TANGO_KEY_ALIAS, TANGO_KEY_PASSWORD) are set, the keystore is decoded to a runner temp file and Gradle signs with it via environment, so builds update over each other; if none are set, CI logs a clear debug-fallback warning and uses the ephemeral debug keystore; partial secrets fail the build. No key is committed. Jason's keystore/secrets steps are in shell/android/README.md. First consistently-signed build still needs one uninstall over ephemeral-debug installs.
 - Shell compile proof: Windows shell job now runs the shell unit tests (cargo test --lib), not just cargo check.
