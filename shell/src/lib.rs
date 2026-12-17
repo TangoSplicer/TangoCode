@@ -1,9 +1,11 @@
 //! Shared shell run logic for desktop and Android hosts.
+#[cfg(not(target_os = "android"))]
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
+#[cfg(not(target_os = "android"))]
 use wry::WebViewBuilder;
 
 /// The bundled calculator program, embedded at compile time so a
@@ -42,7 +44,7 @@ pub fn calculator_html_with_status(status: &str) -> String {
     for label in CALCULATOR_BUTTONS {
         let class = if label == "0" { " class=wide" } else { "" };
         buttons.push_str(&format!(
-            "<button{class} onclick=\"window.ipc && window.ipc.postMessage('tap:{label}')\">{label}</button>"
+            "<button{class} onclick=\"window.Tango?Tango.tap('{label}'):(window.ipc&&window.ipc.postMessage('tap:{label}'))\">{label}</button>"
         ));
     }
     format!(
@@ -296,6 +298,7 @@ fn begin_breadcrumbs() -> String {
     launch_status(previous.as_deref())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run(html: String, program_source: String) {
     // Architecture (0.95.0 tap-crash fix): the IPC handler runs
     // synchronously on Android's JavaBridge thread via JNI
@@ -353,27 +356,77 @@ pub fn run(html: String, program_source: String) {
     });
 }
 
+// ---- Own minimal Android host (0.97.0, ADR 0020) ----
+// Breadcrumb evidence: panic in a function that cannot unwind
+// at wry/tao JNI IPC. Android no longer uses wry/tao at all:
+// Kotlin MainActivity owns a WebView, @JavascriptInterface
+// tap(label) hops to UI thread, calls nativeTap, and
+// evaluateJavascript runs the returned script. These externs
+// catch_unwind and never panic across JNI.
 #[cfg(target_os = "android")]
-fn start_app() {
-    // Fresh install shows the calculator, not a placeholder:
-    // bundled page + bundled program, taps routed to on_tap
-    // through the persistent Session in run().
-    run(calculator_html(), CALCULATOR_SOURCE.to_string());
+static ANDROID_SESSION: std::sync::Mutex<Option<tango_runtime::Session>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "android")]
+fn android_start() -> String {
+    let status = begin_breadcrumbs();
+    let session = on_big_stack(|| {
+        let mut host = CaptureHost::default();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tango_runtime::Session::start(CALCULATOR_SOURCE, &mut host).ok()
+        }))
+        .unwrap_or(None)
+    })
+    .flatten();
+    if let Ok(mut guard) = ANDROID_SESSION.lock() {
+        *guard = session;
+    }
+    breadcrumb("stage 0 native start done");
+    calculator_html_with_status(&status)
 }
 
 #[cfg(target_os = "android")]
-mod android {
-    use super::start_app;
-    const _: () = {
-        wry::android_binding!(uk_tangocode, shell);
-        tao::android_binding!(
-            uk_tangocode,
-            shell,
-            WryActivity,
-            wry::android_setup,
-            start_app
-        );
+fn android_tap(label: &str) -> String {
+    breadcrumb(&format!("stage 1 native tap {label}"));
+    let script = match ANDROID_SESSION.lock() {
+        Ok(mut guard) => tap_script(&mut guard, label),
+        Err(poisoned) => tap_script(&mut poisoned.into_inner(), label),
     };
+    breadcrumb("stage 2 native tap done");
+    script
+}
+
+#[cfg(target_os = "android")]
+fn jni_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
+    match env.new_string(text) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeStart(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) -> jni::sys::jstring {
+    let html = std::panic::catch_unwind(android_start)
+        .unwrap_or_else(|_| calculator_html_with_status("error - press C"));
+    jni_string(&mut env, &html)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeTap(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    label: jni::objects::JString,
+) -> jni::sys::jstring {
+    let label: String = env.get_string(&label).map(|s| s.into()).unwrap_or_default();
+    let script = std::panic::catch_unwind(|| android_tap(&label)).unwrap_or_else(|_| {
+        display_and_status_script("Something went wrong — press C", "error — press C")
+    });
+    jni_string(&mut env, &script)
 }
 
 #[cfg(test)]
