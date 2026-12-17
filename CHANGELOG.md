@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.91.0 — Shell compile fix
+- Correct tao EventLoopBuilder API.
+
 ## 0.90.0 — Shell tap re-render and keypad layout
 - Calculator page is a 4-column grid with a display heading. Taps capture program output and update the display in the page; a panic in a tap no longer kills the app. versionCode 90.
 
