@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.89.0 — Android launcher activity fix
+- Fresh install closed immediately with no error: the manifest launched wry's generated `WryActivity` directly, but wry 0.44 generates it as an `abstract class`, which Android cannot instantiate. Added concrete `MainActivity : WryActivity()` and pointed the manifest at it. Kotlin generation dir corrected to the package directory `java/uk/tangocode/shell`. CI now lists generated Kotlin, `unzip -l` the APK, and fails unless `lib/arm64-v8a/libtango_shell.so`, a dex, and MainActivity/WryActivity class strings are present. versionCode 89.
+
 ## 0.88.0 — Android bundled calculator
 - Android `start_app` now runs the bundled calculator: `apps/calculator/screen.tc` embedded with `include_str!` and a matching keypad page (C, digits, + - * /, ., =) instead of the `<h1>TangoCode</h1>` placeholder with an empty program. Taps route to `on_tap` through the existing persistent Session. Android versionCode 88 / versionName 0.88.0. Signing documented in `shell/android/README.md`: CI debug keystore is ephemeral, so updating over an earlier install will fail until a consistent keystore (CI secret or Jason's release key) is used — uninstall first for now; no key is committed. Page re-render is still show-based, so the heading does not update on tap yet.
 
