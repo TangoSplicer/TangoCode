@@ -1,3 +1,8 @@
 /target
 **/*.rs.bk
 .DS_Store
+
+# Signing keys must never be committed (see shell/android/README.md)
+*.keystore
+*.jks
+key.properties
