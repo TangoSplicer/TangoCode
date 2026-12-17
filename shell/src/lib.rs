@@ -25,6 +25,11 @@ pub const CALCULATOR_BUTTONS: [&str; 17] = [
 /// writes `calculator.html` to a file, and a fresh install has
 /// no file to read back. Labels are fixed constants, so no
 /// escaping is needed; user text never reaches this page.
+// Android wry loads this via WebView.loadData(html, "text/html", null),
+// which URL-decodes the data: a '#' or '%' in the HTML truncates or
+// corrupts the page (0.90 added a '#display' CSS selector and every
+// build since loaded blank; 0.89 had no '#' and rendered). Keep this
+// page free of '#' and '%' characters. Tests assert it.
 pub fn calculator_html() -> String {
     let mut buttons = String::new();
     for label in CALCULATOR_BUTTONS {
@@ -36,8 +41,8 @@ pub fn calculator_html() -> String {
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Calculator</title>\
-         <style>body{{font-family:sans-serif;margin:1rem}}#display{{font-size:2.5rem;min-height:3rem;word-break:break-all}}.keypad{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;max-width:28rem}}button{{font-size:1.4rem;padding:1rem .5rem}}.wide{{grid-column:span 4}}</style>\
-         <h1>Calculator</h1><h2 id=display>0</h2><div class=keypad>{buttons}</div>\
+         <style>body{{font-family:sans-serif;margin:1rem}}.display{{font-size:2.5rem;min-height:3rem;word-break:break-all}}.status{{color:gray}}.keypad{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;max-width:28rem}}button{{font-size:1.4rem;padding:1rem .5rem}}.wide{{grid-column:span 4}}</style>\
+         <h1>Calculator</h1><h2 class=display id=display>0</h2><div class=keypad>{buttons}</div><p class=status id=status>shell ready</p>\
          <p>Scientific: sin cos tan log sqrt power — engine in calculator.tc</p>"
     )
 }
@@ -59,7 +64,10 @@ pub fn display_script(text: &str) -> String {
             c => escaped.push(c),
         }
     }
-    format!("document.getElementById('display').textContent=\"{escaped}\";")
+    format!(
+        "document.getElementById('display').textContent=\"{escaped}\";\
+         document.getElementById('status').textContent='tap received';"
+    )
 }
 
 #[derive(Default)]
@@ -198,7 +206,10 @@ mod tests {
     fn calculator_page_has_every_keypad_button() {
         let html = calculator_html();
         assert!(html.contains("<title>Calculator</title>"));
-        assert!(html.contains("<h2 id=display>0</h2>"));
+        assert!(html.contains("<h2 class=display id=display>0</h2>"));
+        assert!(html.contains("id=status"));
+        assert!(!html.contains('#'), "loadData truncates at #");
+        assert!(!html.contains('%'), "loadData URL-decodes %");
         assert!(html.contains("grid-template-columns:repeat(4,1fr)"));
         assert!(html.contains("class=wide"));
         assert_eq!(CALCULATOR_BUTTONS.len(), 17);
