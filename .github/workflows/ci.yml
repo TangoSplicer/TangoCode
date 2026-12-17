@@ -62,6 +62,11 @@ jobs:
         run: cargo check --manifest-path shell/Cargo.toml
   android-apk:
     name: Android APK (debug-signed proof)
+    # Signing: assembleDebug uses a debug keystore generated on
+    # the runner, so it differs every run. Same applicationId +
+    # different certificate = update-over-install fails; a fresh
+    # install (uninstall first) is the proof until a consistent
+    # keystore secret / release key exists. Never commit a key.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
