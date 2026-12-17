@@ -30,6 +30,14 @@ pub const CALCULATOR_BUTTONS: [&str; 17] = [
 // build since loaded blank; 0.89 had no '#' and rendered). Keep this
 // page free of '#' and '%' characters. Tests assert it.
 pub fn calculator_html() -> String {
+    calculator_html_with_status("shell ready")
+}
+
+/// Calculator page with a given status line. The status is
+/// sanitised (see `sanitise_breadcrumb`) so a previous run's
+/// breadcrumb can never put '#'/'%' or markup into the page.
+pub fn calculator_html_with_status(status: &str) -> String {
+    let status = sanitise_breadcrumb(status);
     let mut buttons = String::new();
     for label in CALCULATOR_BUTTONS {
         let class = if label == "0" { " class=wide" } else { "" };
@@ -41,7 +49,7 @@ pub fn calculator_html() -> String {
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Calculator</title>\
          <style>body{{font-family:sans-serif;margin:1rem}}.display{{font-size:2.5rem;min-height:3rem;word-break:break-all}}.status{{color:gray}}.keypad{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;max-width:28rem}}button{{font-size:1.4rem;padding:1rem .5rem}}.wide{{grid-column:span 4}}</style>\
-         <h1>Calculator</h1><h2 class=display id=display>0</h2><div class=keypad>{buttons}</div><p class=status id=status>shell ready</p>\
+         <h1>Calculator</h1><h2 class=display id=display>0</h2><div class=keypad>{buttons}</div><p class=status id=status>{status}</p>\
          <p>Scientific: sin cos tan log sqrt power — engine in calculator.tc</p>"
     )
 }
@@ -152,6 +160,142 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
     }
 }
 
+// ---- Breadcrumb diagnostic (0.96.0) ----
+// 0.95 still crashes on tap and Termux logcat can only read its
+// own logs (READ_LOGS is privileged), so the app records its
+// own furthest stage in private storage, flushed at each stage.
+// On the next launch the status line shows the previous run's
+// last stage, naming the crashing step in one install + one tap.
+//
+// Path: tao/wry expose no Android filesDir, and there is no JNI
+// dependency to ask Context.getFilesDir(), so on Android use
+// the app-private path for our fixed package id
+// (/data/data/uk.tangocode.shell/files, primary user). The
+// TANGO_BREADCRUMB_FILE env var overrides (desktop/tests);
+// otherwise fall back to $HOME. Writes never fail the app:
+// every error is ignored, the diagnostic must not be the crash.
+
+/// Where the breadcrumb file lives, if anywhere writable is
+/// known. Pure given the env values, so it is unit-testable.
+pub fn breadcrumb_path_from(
+    override_file: Option<&str>,
+    home: Option<&str>,
+    android: bool,
+) -> Option<std::path::PathBuf> {
+    if let Some(path) = override_file.filter(|p| !p.is_empty()) {
+        return Some(std::path::PathBuf::from(path));
+    }
+    if android {
+        return Some(std::path::PathBuf::from(
+            "/data/data/uk.tangocode.shell/files/breadcrumb.txt",
+        ));
+    }
+    home.filter(|h| !h.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".tangocode-breadcrumb.txt"))
+}
+
+fn breadcrumb_path() -> Option<std::path::PathBuf> {
+    breadcrumb_path_from(
+        std::env::var("TANGO_BREADCRUMB_FILE").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        cfg!(target_os = "android"),
+    )
+}
+
+/// One safe line: no '#', '%', markup or newlines, capped, so a
+/// breadcrumb can go into the loadData page status verbatim.
+pub fn sanitise_breadcrumb(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " .,:;()/_-+=*".contains(c) {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    cleaned.trim().chars().take(120).collect()
+}
+
+/// Append one flushed stage line. Creates parent dirs.
+pub fn write_breadcrumb_to(path: &std::path::Path, stage: &str) {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{}", sanitise_breadcrumb(stage));
+        let _ = file.flush();
+        let _ = file.sync_all();
+    }
+}
+
+fn breadcrumb(stage: &str) {
+    if let Some(path) = breadcrumb_path() {
+        write_breadcrumb_to(&path, stage);
+    }
+}
+
+/// Previous run's furthest stage: last non-empty line.
+pub fn read_previous_breadcrumb_from(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| sanitise_breadcrumb(line))
+}
+
+/// Status line for this launch naming the previous run.
+pub fn launch_status(previous: Option<&str>) -> String {
+    match previous {
+        Some(stage) if !stage.is_empty() => {
+            format!("last run reached: {}", sanitise_breadcrumb(stage))
+        }
+        _ => "shell ready".to_string(),
+    }
+}
+
+/// Read previous stage, start a fresh file with stage 0, and
+/// install a panic hook that appends the panic message (a Rust
+/// panic then leaves evidence even if it unwinds across JNI).
+/// Returns the launch status line.
+fn begin_breadcrumbs() -> String {
+    let path = breadcrumb_path();
+    let previous = path.as_deref().and_then(read_previous_breadcrumb_from);
+    if let Some(path) = &path {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, "");
+    }
+    breadcrumb("stage 0 started");
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            let location = info
+                .location()
+                .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            breadcrumb(&format!("panic: {message}{location}"));
+            previous_hook(info);
+        }));
+    });
+    launch_status(previous.as_deref())
+}
+
 pub fn run(html: String, program_source: String) {
     // Architecture (0.95.0 tap-crash fix): the IPC handler runs
     // synchronously on Android's JavaBridge thread via JNI
@@ -162,6 +306,8 @@ pub fn run(html: String, program_source: String) {
     // taps execute or scripts evaluate. The 0.91 blank screen
     // was the '#' loadData truncation, not the user-event loop,
     // so EventLoopBuilder::with_user_event is safe to use now.
+    let status = begin_breadcrumbs();
+    let html = html.replacen(">shell ready<", &format!(">{status}<"), 1);
     let mut session = on_big_stack(|| {
         let mut host = CaptureHost::default();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -182,6 +328,7 @@ pub fn run(html: String, program_source: String) {
             // Enqueue only. No session, no webview, no locks,
             // no evaluate_script on the bridge thread.
             if let Some(label) = request.body().strip_prefix("tap:") {
+                breadcrumb(&format!("stage 1 ipc received {label}"));
                 let _ = proxy.send_event(label.to_string());
             }
         })
@@ -191,8 +338,11 @@ pub fn run(html: String, program_source: String) {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(label) => {
+                breadcrumb(&format!("stage 2 event loop received {label}"));
                 let script = tap_script(&mut session, &label);
+                breadcrumb("stage 3 tap done");
                 let _ = webview.evaluate_script(&script);
+                breadcrumb("stage 4 evaluate_script returned");
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -323,5 +473,59 @@ mod tests {
         assert_eq!(host.lines.last().map(String::as_str), Some("15"));
         session.tap("C", &mut host).expect("clear");
         assert_eq!(host.lines.last().map(String::as_str), Some("0"));
+    }
+    #[test]
+    fn breadcrumb_path_prefers_override_then_android_then_home() {
+        assert_eq!(
+            breadcrumb_path_from(Some("/tmp/x.txt"), Some("/home/j"), true),
+            Some(std::path::PathBuf::from("/tmp/x.txt"))
+        );
+        assert_eq!(
+            breadcrumb_path_from(None, Some("/home/j"), true),
+            Some(std::path::PathBuf::from(
+                "/data/data/uk.tangocode.shell/files/breadcrumb.txt"
+            ))
+        );
+        assert_eq!(
+            breadcrumb_path_from(None, Some("/home/j"), false),
+            Some(std::path::PathBuf::from(
+                "/home/j/.tangocode-breadcrumb.txt"
+            ))
+        );
+        assert_eq!(breadcrumb_path_from(Some(""), None, false), None);
+    }
+
+    #[test]
+    fn breadcrumb_roundtrip_keeps_furthest_stage() {
+        let dir =
+            std::env::temp_dir().join(format!("tango-breadcrumb-test-{}", std::process::id()));
+        let path = dir.join("files/breadcrumb.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_previous_breadcrumb_from(&path), None);
+        write_breadcrumb_to(&path, "stage 0 started");
+        write_breadcrumb_to(&path, "stage 1 ipc received 7");
+        write_breadcrumb_to(&path, "stage 2 event loop received 7");
+        assert_eq!(
+            read_previous_breadcrumb_from(&path).as_deref(),
+            Some("stage 2 event loop received 7")
+        );
+        assert_eq!(
+            launch_status(read_previous_breadcrumb_from(&path).as_deref()),
+            "last run reached: stage 2 event loop received 7"
+        );
+        assert_eq!(launch_status(None), "shell ready");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn breadcrumb_status_cannot_break_the_page() {
+        let dirty = "stage 9 <script>#100%\nboom";
+        let clean = sanitise_breadcrumb(dirty);
+        assert!(!clean.contains('#') && !clean.contains('%'));
+        assert!(!clean.contains('<') && !clean.contains('\n'));
+        let html = calculator_html_with_status(&launch_status(Some(dirty)));
+        assert!(!html.contains('#') && !html.contains('%'));
+        assert!(html.contains("last run reached:"));
+        assert!(calculator_html().contains(">shell ready<"));
     }
 }
