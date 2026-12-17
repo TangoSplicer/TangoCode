@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "tango-runtime"
-version = "0.94.0"
+version = "0.95.0"
 dependencies = [
  "tango-semantics",
  "tango-syntax",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "tango-semantics"
-version = "0.94.0"
+version = "0.95.0"
 dependencies = [
  "tango-syntax",
 ]
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "tango-syntax"
-version = "0.94.0"
+version = "0.95.0"
 
 [[package]]
 name = "tao"
