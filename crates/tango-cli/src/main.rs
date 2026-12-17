@@ -457,15 +457,23 @@ fn build_for(platform: &str) -> ExitCode {
     }
 }
 
+/// The whole formatter, for now: trailing whitespace removed,
+/// file ends with a newline, indentation and everything else
+/// left exactly as written. One true style arrives only when
+/// it can be done without moving a beginner's code around.
+fn format_source(source: &str) -> String {
+    source
+        .lines()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
 fn format_file(path: &str) -> ExitCode {
     match std::fs::read_to_string(path) {
         Ok(source) => {
-            let formatted: String = source
-                .lines()
-                .map(|l| l.trim_end())
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
+            let formatted = format_source(&source);
             match std::fs::write(path, formatted) {
                 Ok(()) => {
                     println!("formatted {path}");
