@@ -53,20 +53,35 @@ jobs:
         run: cargo check --all-targets --target aarch64-linux-android
 
   shell-check:
-    name: Shell (wry+tao, Windows)
+    name: Shell tests (wry+tao, Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Check shell
-        run: cargo check --manifest-path shell/Cargo.toml
+        with:
+          components: rustfmt
+      # Compile proof (0.94.0): the shell cannot build on the
+      # Linux dev VM (no GTK/WebKitGTK), so CI must not just
+      # check it — run its unit tests here on Windows. The tests
+      # cover the calculator page (no '#'/'%' for Android
+      # loadData), display/status script escaping, and tapping
+      # the bundled calculator through a Session. They do not
+      # create a WebView.
+      - name: Format check shell
+        run: cargo fmt --manifest-path shell/Cargo.toml --check
+      - name: Test shell
+        run: cargo test --manifest-path shell/Cargo.toml --lib
   android-apk:
-    name: Android APK (debug-signed proof)
-    # Signing: assembleDebug uses a debug keystore generated on
-    # the runner, so it differs every run. Same applicationId +
-    # different certificate = update-over-install fails; a fresh
-    # install (uninstall first) is the proof until a consistent
-    # keystore secret / release key exists. Never commit a key.
+    name: Android APK
+    # Signing (0.94.0): if all four TANGO_* secrets are set, the
+    # keystore is decoded to a runner temp file and Gradle signs
+    # with that one certificate, so builds update over each
+    # other. If none are set, assembleDebug falls back to a
+    # debug keystore generated on the runner — a different
+    # certificate every run, so update-over-install fails and a
+    # fresh install (uninstall first) is needed; the log says so
+    # loudly. Partial secrets fail the build rather than silently
+    # falling back. Never commit a key or password.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -75,8 +90,33 @@ jobs:
           targets: aarch64-linux-android
       - name: Install cargo-apk
         run: cargo install cargo-apk --locked
-      - name: Build debug APK
+      - name: Prepare signing
         env:
+          TANGO_KEYSTORE_BASE64: ${{ secrets.TANGO_KEYSTORE_BASE64 }}
+          TANGO_KEYSTORE_PASSWORD: ${{ secrets.TANGO_KEYSTORE_PASSWORD }}
+          TANGO_KEY_ALIAS: ${{ secrets.TANGO_KEY_ALIAS }}
+          TANGO_KEY_PASSWORD: ${{ secrets.TANGO_KEY_PASSWORD }}
+        run: |
+          present=0
+          for name in TANGO_KEYSTORE_BASE64 TANGO_KEYSTORE_PASSWORD TANGO_KEY_ALIAS TANGO_KEY_PASSWORD; do
+            if [ -n "${!name}" ]; then present=$((present+1)); else echo "signing secret $name is not set"; fi
+          done
+          if [ "$present" -eq 4 ]; then
+            printf '%s' "$TANGO_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tango.keystore"
+            chmod 600 "$RUNNER_TEMP/tango.keystore"
+            echo "TANGO_KEYSTORE_FILE=$RUNNER_TEMP/tango.keystore" >> "$GITHUB_ENV"
+            echo "SIGNING: consistent keystore from secrets — this APK will update over previous consistently-signed builds."
+          elif [ "$present" -eq 0 ]; then
+            echo "::warning::SIGNING: no TANGO_* secrets set — falling back to ephemeral debug keystore. This APK will NOT update over previous installs; uninstall first. See shell/android/README.md."
+          else
+            echo "::error::SIGNING: only $present of 4 TANGO_* secrets are set. Set all four or none; refusing to silently fall back."
+            exit 1
+          fi
+      - name: Build APK
+        env:
+          TANGO_KEYSTORE_PASSWORD: ${{ secrets.TANGO_KEYSTORE_PASSWORD }}
+          TANGO_KEY_ALIAS: ${{ secrets.TANGO_KEY_ALIAS }}
+          TANGO_KEY_PASSWORD: ${{ secrets.TANGO_KEY_PASSWORD }}
           WRY_ANDROID_PACKAGE: uk.tangocode.shell
           WRY_ANDROID_LIBRARY: tango_shell
           WRY_ANDROID_KOTLIN_FILES_OUT_DIR: ${{ github.workspace }}/shell/android/app/src/main/java/uk/tangocode/shell
@@ -104,6 +144,9 @@ jobs:
           grep -q "class=keypad" /tmp/so-strings.txt
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
+          echo "== signing certificate =="
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK"
+          if [ -n "$TANGO_KEYSTORE_FILE" ]; then echo "SIGNING: consistent certificate (above) — updates over previous consistently-signed builds."; else echo "::warning::SIGNING: ephemeral debug certificate (above) — uninstall before installing over an old build."; fi
           echo "APK contains MainActivity, WryActivity, dex, libtango_shell.so and calculator page"
       - name: Upload APK
         uses: actions/upload-artifact@v6
