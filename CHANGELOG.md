@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.92.0 — Blank screen fix
+- Revert to known-working EventLoop::new; display updates via shared WebView handle.
+
 ## 0.91.0 — Shell compile fix
 - Correct tao EventLoopBuilder API.
 
