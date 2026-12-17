@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.90.0 — Shell tap re-render and keypad layout
+- Calculator page is a 4-column grid with a display heading. Taps capture program output and update the display in the page; a panic in a tap no longer kills the app. versionCode 90.
+
 ## 0.89.0 — Android launcher activity fix
 - Fresh install closed immediately with no error: the manifest launched wry's generated `WryActivity` directly, but wry 0.44 generates it as an `abstract class`, which Android cannot instantiate. Added concrete `MainActivity : WryActivity()` and pointed the manifest at it. Kotlin generation dir corrected to the package directory `java/uk/tangocode/shell`. CI now lists generated Kotlin, `unzip -l` the APK, and fails unless `lib/arm64-v8a/libtango_shell.so`, a dex, and MainActivity/WryActivity class strings are present. versionCode 89.
 
