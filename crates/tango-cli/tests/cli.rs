@@ -202,3 +202,22 @@ fn cli_is_forgiving_and_teaches() {
     let help = tango(&["help", "show"]);
     assert!(stdout(&help).contains("show(value)"));
 }
+
+#[test]
+fn format_preserves_indentation_and_only_trims_trailing_space() {
+    // Indented function, trailing spaces/tabs, a blank line with
+    // spaces on it, and no final newline. Formatting may remove
+    // the trailing space and add the newline — nothing else.
+    let messy =
+        "function double(score: Int) -> Int {   \n    score * 2\t\n}\n   \n\tshow(double(21))  ";
+    let expected = "function double(score: Int) -> Int {\n    score * 2\n}\n\n\tshow(double(21))\n";
+    let path = temp_program("format-indent", messy);
+    let output = tango(&["format", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), format!("formatted {}\n", path.display()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    // Formatting again changes nothing (idempotent).
+    let again = tango(&["format", path.to_str().unwrap()]);
+    assert!(again.status.success(), "stderr: {}", stderr(&again));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+}
