@@ -1,12 +1,41 @@
 allow files
 use stdlib text
+
+# Formatter in TangoCode (ADR 0013): only trailing whitespace is
+# removed and the file ends with one newline. Indentation and
+# everything else is left exactly as written — a formatter must
+# never move a beginner's code around. (No \r escape in the
+# language yet, so CRLF endings pass through unchanged here;
+# `tango format` normalises them to \n.)
+function without_trailing_space(line: Text) -> Text {
+  change kept = ""
+  change pending = ""
+  for each letter in text.characters(line) {
+    if letter == " " or letter == "\t" {
+      pending = pending + letter
+    } else {
+      kept = kept + pending + letter
+      pending = ""
+    }
+  }
+  kept
+}
+
 match ask("File to format: ") {
   success(path) => {
     match read_file(path) {
       success(source) => {
         change output = ""
-        for each line in text.lines(source) {
-          output = output + text.trim(line) + "\n"
+        define lines = text.lines(source)
+        change i = 0
+        while i < length(lines) {
+          # A final newline makes split produce one last empty
+          # line; that is the newline itself, not a blank line.
+          define is_final_newline = i == length(lines) - 1 and lines[i] == "" and ends_with(source, "\n")
+          if not is_final_newline {
+            output = output + without_trailing_space(lines[i]) + "\n"
+          }
+          i = i + 1
         }
         match write_file(path, output) {
           success(message) => show("formatted {path}")
