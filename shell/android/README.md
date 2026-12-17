@@ -5,6 +5,8 @@ Gradle host for the wry shell. CI builds the Rust cdylib, copies
 the WryActivity Kotlin via the `WRY_ANDROID_*` env vars, then runs
 `assembleDebug` and uploads `tangocode-shell-debug-apk`.
 
+Launcher activity is `MainActivity : WryActivity()` — wry generates WryActivity as abstract, so launching it directly closes instantly (0.88.0 defect, fixed 0.89.0).
+
 Since 0.88.0 the app is the bundled calculator, not a placeholder:
 `start_app` in `shell/src/lib.rs` embeds
 `apps/calculator/screen.tc` with `include_str!` and shows a
