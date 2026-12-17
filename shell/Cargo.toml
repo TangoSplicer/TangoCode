@@ -15,4 +15,4 @@ tango-runtime = { path = "../crates/tango-runtime" }
 [package.metadata.android]
 package = "uk.tangocode.shell"
 apk_name = "tangocode-shell"
-version = "0.91.0"
+version = "0.92.0"
