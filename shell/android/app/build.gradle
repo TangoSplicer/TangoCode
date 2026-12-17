@@ -9,8 +9,8 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '0.1'
+        versionCode 88
+        versionName '0.88.0'
     }
     sourceSets { main { jniLibs.srcDirs = ['src/main/jniLibs'] } }
     buildFeatures { buildConfig true }
