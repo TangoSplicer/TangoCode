@@ -1,10 +1,10 @@
 //! Shared shell run logic for desktop and Android hosts.
+use std::sync::{Arc, Mutex};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     window::WindowBuilder,
 };
-use std::sync::{Arc, Mutex};
 use wry::{WebView, WebViewBuilder};
 
 /// The bundled calculator program, embedded at compile time so a
@@ -47,9 +47,9 @@ pub fn calculator_html() -> String {
     )
 }
 
-/// Script that puts one captured show line into the display.
-/// Escaped as a JS string so program output cannot inject script.
-pub fn display_script(text: &str) -> String {
+/// Escape text as a JS double-quoted string body, so program
+/// output can never inject script into the page.
+fn escape_js(text: &str) -> String {
     let mut escaped = String::new();
     for ch in text.chars() {
         match ch {
@@ -64,10 +64,35 @@ pub fn display_script(text: &str) -> String {
             c => escaped.push(c),
         }
     }
+    escaped
+}
+
+/// Script that puts one captured show line into the display and
+/// a plain status into the status line. The status line is the
+/// in-app crash/error surface: it starts at "shell ready" in
+/// the page, then every tap reports what happened, so a dead
+/// bridge, a silent program and an error look different.
+pub fn display_and_status_script(text: &str, status: &str) -> String {
     format!(
-        "document.getElementById('display').textContent=\"{escaped}\";\
-         document.getElementById('status').textContent='tap received';"
+        "document.getElementById('display').textContent=\"{}\";\
+         document.getElementById('status').textContent=\"{}\";",
+        escape_js(text),
+        escape_js(status)
     )
+}
+
+/// Script that updates only the status line (tap arrived but
+/// the program showed nothing).
+pub fn status_script(status: &str) -> String {
+    format!(
+        "document.getElementById('status').textContent=\"{}\";",
+        escape_js(status)
+    )
+}
+
+/// Display line plus the usual "tap received" status.
+pub fn display_script(text: &str) -> String {
+    display_and_status_script(text, "tap received")
 }
 
 #[derive(Default)]
@@ -128,22 +153,32 @@ pub fn run(html: String, program_source: String) {
                             }
                         }
                     }));
-                let line = match outcome {
-                    Ok(Ok(())) => host.lines.last().cloned(),
+                // Every tap updates the page, even when the
+                // program shows nothing, so the status line
+                // always proves the bridge is alive.
+                let script = match outcome {
+                    Ok(Ok(())) => match host.lines.last() {
+                        Some(line) => display_script(line),
+                        None => status_script("tap received, no output"),
+                    },
                     Ok(Err(message)) => {
                         eprintln!("{message}");
-                        Some("Something went wrong — press C".to_string())
+                        display_and_status_script(
+                            "Something went wrong — press C",
+                            "error — press C",
+                        )
                     }
                     Err(_) => {
                         eprintln!("tap panicked; session kept");
-                        Some("Something went wrong — press C".to_string())
+                        display_and_status_script(
+                            "Something went wrong — press C",
+                            "error — press C",
+                        )
                     }
                 };
-                if let Some(line) = line {
-                    if let Ok(guard) = handler_slot.lock() {
-                        if let Some(webview) = guard.as_ref() {
-                            let _ = webview.evaluate_script(&display_script(&line));
-                        }
+                if let Ok(guard) = handler_slot.lock() {
+                    if let Some(webview) = guard.as_ref() {
+                        let _ = webview.evaluate_script(&script);
                     }
                 }
             }
@@ -232,6 +267,23 @@ mod tests {
         assert!(!script.contains("</script>"));
         assert!(script.contains("\\u003c/script\\u003e"));
         assert!(script.contains("getElementById('display')"));
+    }
+
+    #[test]
+    fn status_scripts_escape_and_report() {
+        let script = status_script("</script>\"boom\"");
+        assert!(!script.contains("</script>"));
+        assert!(script.contains("\\u003c/script\\u003e"));
+        assert!(script.contains("getElementById('status')"));
+        let both = display_and_status_script("15", "error — press C");
+        assert!(both.contains("getElementById('display')"));
+        assert!(both.contains("error — press C"));
+        assert!(display_script("7").contains("tap received"));
+        // Scripts go through evaluate_script, not loadData, but
+        // keep them free of '#'/'%' anyway so the page rule is
+        // impossible to break by copying a script into the HTML.
+        assert!(!both.contains('#') && !both.contains('%'));
+        assert!(!script.contains('#') && !script.contains('%'));
     }
 
     #[test]
