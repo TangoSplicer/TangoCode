@@ -1,0 +1,119 @@
+use stdlib game
+# Breakout slice 1: all state and rules in TangoCode.
+# The page sends tap labels: start, left, right, frame.
+# Each tap shows one draw: line for the shell canvas.
+change ball_x = 180
+change ball_y = 300
+change ball_dx = 3
+change ball_dy = -4
+change paddle_x = 145
+change score = 0
+change lives = 3
+change playing = false
+change bricks: List<Int> = []
+change setup_i = 0
+while setup_i < 24 {
+  bricks = append(bricks, 1)
+  setup_i = setup_i + 1
+}
+function reset_bricks() -> Unit {
+  change i = 0
+  while i < 24 {
+    bricks[i] = 1
+    i = i + 1
+  }
+}
+function draw() -> Unit {
+  change commands = game.clear("black")
+  change row = 0
+  while row < 4 {
+    change col = 0
+    while col < 6 {
+      if bricks[row * 6 + col] == 1 {
+        commands = commands + ";" + game.rectangle(10 + col * 58, 50 + row * 24, 52, 18, "orange")
+      }
+      col = col + 1
+    }
+    row = row + 1
+  }
+  commands = commands + ";" + game.rectangle(paddle_x, 450, 70, 10, "white")
+  commands = commands + ";" + game.circle(ball_x, ball_y, 8, "yellow")
+  commands = commands + ";" + game.text(10, 25, "Score {score} Lives {lives}", "white")
+  if not playing {
+    commands = commands + ";" + game.text(110, 260, "Tap Start", "white")
+  }
+  show(game.frame(commands))
+}
+function step() -> Unit {
+  if not playing {
+    draw()
+    return
+  }
+  ball_x = ball_x + ball_dx
+  ball_y = ball_y + ball_dy
+  if ball_x < 8 or ball_x > 352 {
+    ball_dx = 0 - ball_dx
+  }
+  if ball_y < 8 {
+    ball_dy = 0 - ball_dy
+  }
+  if ball_dy > 0 and ball_y + 8 >= 450 and ball_y < 465 and ball_x >= paddle_x and ball_x <= paddle_x + 70 {
+    ball_dy = 0 - ball_dy
+  }
+  change row = 0
+  while row < 4 {
+    change col = 0
+    while col < 6 {
+      define index = row * 6 + col
+      define brick_x = 10 + col * 58
+      define brick_y = 50 + row * 24
+      if bricks[index] == 1 and ball_x >= brick_x and ball_x <= brick_x + 52 and ball_y >= brick_y and ball_y <= brick_y + 18 {
+        bricks[index] = 0
+        score = score + 10
+        ball_dy = 0 - ball_dy
+      }
+      col = col + 1
+    }
+    row = row + 1
+  }
+  if score >= 240 {
+    playing = false
+  }
+  if ball_y > 480 {
+    lives = lives - 1
+    playing = false
+    ball_x = 180
+    ball_y = 300
+    ball_dx = 3
+    ball_dy = -4
+    paddle_x = 145
+  }
+  draw()
+}
+function on_tap(label: Text) -> Unit {
+  if label == "start" {
+    if lives <= 0 or score >= 240 {
+      lives = 3
+      score = 0
+      reset_bricks()
+    }
+    playing = true
+    draw()
+  } else if label == "left" {
+    paddle_x = paddle_x - 24
+    if paddle_x < 0 {
+      paddle_x = 0
+    }
+    draw()
+  } else if label == "right" {
+    paddle_x = paddle_x + 24
+    if paddle_x > 290 {
+      paddle_x = 290
+    }
+    draw()
+  } else if label == "frame" {
+    step()
+  } else {
+    draw()
+  }
+}
