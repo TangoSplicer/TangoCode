@@ -34,7 +34,7 @@ consistent signing, update-over), Breakout 2D (drag + sound).
 ## Must for 1.0 (the cut line)
 
 Language stability — semantics frozen and written down:
-- [ ] Language spec document: grammar, types, every word, every
+- [ ] Language spec document (started 0.103.0 docs/spec/language.md, TODOs remain): grammar, types, every word, every
       diagnostic code with example. Guide v0.3 refreshed to match.
 - [ ] Comment spelling decided by Jason (`#` only, `//` only, or
       both with `#` taught first) and locked.
@@ -48,7 +48,7 @@ Language stability — semantics frozen and written down:
       constants, parent imports — build the minimum a large
       multi-module app needs; packages/registry stay after 1.0
       unless the scale proof demands them.
-- [ ] Error consistency pass: every TC code reachable, worded in
+- [x] Error consistency pass (0.103.0 catalogue/explain/docs/spec test; wording audited plain): every TC code reachable, worded in
       one plain sentence, catalogued, golden-tested; retired
       codes marked retired.
 - [ ] Stdlib minimum: Option used where it fits (or ADR why not),
