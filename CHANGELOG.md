@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.101.0 — Stability phase starts: equality completed
+- ADR 0022 + docs/roadmap-to-1.0.md: stable language first, testing woven in, less reliance last; Must list is the 1.0 cut line. Jason: no 1.0 yet.
+- Result/Option/Angle/Duration compare by contents with ==/!=, recursively; functions/tasks/Unit (even nested) are TC204 instead of silently always-false. Semantics + runtime table tests (17 ok / 8 error cases).
+
 ## 0.100.0 — Breakout drag, sound, hardening
 - Canvas touch/mouse drag paddle (validated coords, clamped), beep on wall/paddle/brick/life via validated draw command (50-2000Hz), hardening tests edges/collision/lives/invalid draw. Jason: no 1.0 yet.
 
