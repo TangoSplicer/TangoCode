@@ -3145,4 +3145,66 @@ mod tests {
         assert!(format!("{:?}", program).contains("Interpolated"));
         assert!(parse("show(\"Hi {name\")").is_err());
     }
+
+    #[test]
+    fn seeded_fuzz_never_panics() {
+        // Deterministic LCG, no deps: random token soup + random bytes.
+        let mut state: u64 = 0x5441_4e47_4f00_0102;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let pieces = [
+            "show(",
+            "define x = ",
+            "function f(a: Int) -> Int {",
+            "}",
+            "(",
+            ")",
+            "[",
+            "]",
+            "{",
+            "match",
+            "=>",
+            "\"text {x}\"",
+            "123",
+            "1.5",
+            "+",
+            "-",
+            "*",
+            "/",
+            "==",
+            "if true {",
+            "else",
+            "for each i in [1] {",
+            "#c\n",
+            "//c\n",
+            "success(",
+            "some(",
+            "none",
+            "allow files",
+            "use stdlib text",
+            "@",
+            "\\",
+            "\u{1f600}",
+            "999999999999999999999999999",
+        ];
+        for _ in 0..4000 {
+            let n = next() % 24;
+            let mut src = String::new();
+            for _ in 0..n {
+                src.push_str(pieces[next() % pieces.len()]);
+                src.push(' ');
+            }
+            let _ = lex(&src);
+            let _ = parse(&src); // diagnostic or program, never panic/hang
+        }
+        for _ in 0..2000 {
+            let bytes: Vec<u8> = (0..next() % 64).map(|_| (next() % 128) as u8).collect();
+            let src = String::from_utf8_lossy(&bytes);
+            let _ = parse(&src);
+        }
+    }
 }
