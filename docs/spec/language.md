@@ -13,7 +13,7 @@ expression is the result; `return` exits early), `if`/`else`,
 `while`, `for each`, `break`, `continue`, `match` with `=>`,
 `success`/`failure`, `some`/`none`, `try`, `when`, tasks
 `prepare`/`start`/`stop`/`await`, `use "file.tc"`, `use stdlib text`,
-`public`, `record`, `allow files`, `and`/`or`/`not`, `true`/`false`.
+`public` (function/record/define), `record`, `allow files`, `and`/`or`/`not`, `true`/`false`.
 Comments: `#` and `//` both lex — spelling decision still Jason's,
 not frozen. TODO: full grammar productions.
 
@@ -26,6 +26,18 @@ keys), records, Result<T, E>, Option<T>, Angle (degrees/radians),
 Duration, Unit. No silent lossy conversion. Equality by contents
 incl. Result/Option/Angle/Duration (0.101.0); functions/tasks/Unit
 cannot be compared (TC204). TODO: inference rules, Function type.
+
+## Modules (0.104.0, ADR 0023)
+
+`use "helpers.tc"` imports public function/record/define names
+flat; private names are unreachable. `use "helpers.tc" as helpers`
+namespaces them (`helpers.double(...)`, `helpers.limit`,
+`helpers.Person` type/value/pattern); `use stdlib text as words`
+likewise. Same file under two namespaces = two copies; same
+namespace merges once. No re-export; parent imports resolve
+beside the importing file. Module top level: use/function/
+record/define only (TC223); constants immutable, evaluated in
+file order; flat clash TC222.
 
 ## Bounds (tested)
 
@@ -42,6 +54,6 @@ Full plain explanations and retired marks: docs/errors.md
 
 ## TODO before this spec can freeze
 
-Grammar productions; inference; module namespacing/public constants;
+Grammar productions; inference;
 stdlib surface per module; async/task semantics detail; comment
 spelling; guide v0.3 refresh to match.
