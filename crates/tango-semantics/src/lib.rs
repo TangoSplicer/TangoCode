@@ -1861,6 +1861,44 @@ fn type_of(
     Ok(types.pop().expect("one type remains"))
 }
 
+/// Values that can be compared with `==`/`!=` (0.101.0).
+/// Result/Option compare by contents, recursively. Functions,
+/// tasks and Unit have no honest equality: a function/task is an
+/// identity, and Unit is not a stored value, so comparing any of
+/// them — even nested inside a list/map/record/Result/Option —
+/// is a type error rather than a misleading always-false.
+fn is_equatable(ty: &Type) -> bool {
+    match ty {
+        Type::Int
+        | Type::Decimal
+        | Type::Float64
+        | Type::Text
+        | Type::Bool
+        | Type::Angle
+        | Type::Duration => true,
+        Type::List(inner) | Type::Option(inner) => is_equatable(inner),
+        Type::Map(key, value) | Type::Result(key, value) => {
+            is_equatable(key) && is_equatable(value)
+        }
+        Type::Record(_, fields) => fields.iter().all(|(_, field)| is_equatable(field)),
+        Type::Unit | Type::Task(_) | Type::Function(_, _) => false,
+    }
+}
+
+fn same_record_shape(left: &Type, right: &Type) -> bool {
+    match (left, right) {
+        (Type::Record(a, af), Type::Record(b, bf)) => {
+            a == b
+                && af.len() == bf.len()
+                && af
+                    .iter()
+                    .zip(bf)
+                    .all(|((an, at), (bn, bt))| an == bn && at == bt)
+        }
+        _ => left == right,
+    }
+}
+
 fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type, Diagnostic> {
     match (op, left.clone(), right.clone()) {
         // Numerics (ADR 0005): Int/Decimal mix gives Decimal,
@@ -1919,19 +1957,8 @@ fn binary_type(op: BinaryOp, left: Type, right: Type, span: Span) -> Result<Type
             Type::Float64,
         ) => Ok(Type::Bool),
         (BinaryOp::And | BinaryOp::Or, Type::Bool, Type::Bool) => Ok(Type::Bool),
-        (BinaryOp::Equal | BinaryOp::NotEqual, Type::Int, Type::Int)
-        | (BinaryOp::Equal | BinaryOp::NotEqual, Type::Text, Type::Text)
-        | (BinaryOp::Equal | BinaryOp::NotEqual, Type::Bool, Type::Bool) => Ok(Type::Bool),
-        (BinaryOp::Equal | BinaryOp::NotEqual, Type::List(a), Type::List(b)) if a == b => {
-            Ok(Type::Bool)
-        }
-        (BinaryOp::Equal | BinaryOp::NotEqual, Type::Map(a1, a2), Type::Map(b1, b2))
-            if a1 == b1 && a2 == b2 =>
-        {
-            Ok(Type::Bool)
-        }
-        (BinaryOp::Equal | BinaryOp::NotEqual, Type::Record(a, _), Type::Record(b, _))
-            if a == b =>
+        (BinaryOp::Equal | BinaryOp::NotEqual, _, _)
+            if same_record_shape(&left, &right) && is_equatable(&left) =>
         {
             Ok(Type::Bool)
         }
@@ -2838,6 +2865,38 @@ mod tests {
             codes::MATCH_NOT_RESULT
         );
         assert_eq!(err("function f() -> Option<Int> { none }\nmatch f() { success(x) => show(x) failure(e) => show(0) }").code, codes::MATCH_NOT_RESULT);
+    }
+
+    #[test]
+    fn result_option_and_value_equality_checks() {
+        for source in [
+            "define a: Result<Int, Text> = success(1)\ndefine b: Result<Int, Text> = failure(\"no\")\nshow(a == b)",
+            "define a: Result<Int, Text> = success(1)\nshow(a != a)",
+            "define a: Option<Int> = some(1)\ndefine b: Option<Int> = none\nshow(a == b)",
+            "define a: Option<Option<Int>> = some(none)\nshow(a == a)",
+            "define a: Result<Option<Int>, Text> = success(some(1))\nshow(a == a)",
+            "define a: List<Result<Int, Text>> = [success(1)]\nshow(a == a)",
+            "record Person { name: Text }\ndefine a: Option<Person> = some(Person { name: \"Jason\" })\nshow(a == a)",
+            "show(degrees(30) == degrees(30))",
+            "show(seconds(2) != milliseconds(2000))",
+        ] {
+            assert!(check_source(source).is_ok(), "should check: {source}");
+        }
+        for source in [
+            // Different payload types never compare.
+            "define a: Result<Int, Text> = success(1)\ndefine b: Result<Text, Text> = success(\"x\")\nshow(a == b)",
+            "define a: Option<Int> = some(1)\ndefine b: Option<Text> = some(\"x\")\nshow(a == b)",
+            "define a: Result<Int, Text> = success(1)\ndefine b: Option<Int> = some(1)\nshow(a == b)",
+            // No honest equality for functions/tasks/Unit, even nested.
+            "define fs = [function(x: Int) -> Int { x }]\nshow(fs == fs)",
+            "function work() -> Int { 1 }\ndefine a: Option<Task<Int>> = some(prepare work())\nshow(a == a)",
+            "function work() -> Int { 1 }\ndefine a: Result<Task<Int>, Text> = success(prepare work())\nshow(a == a)",
+            "show(show(1) == show(1))",
+            // Ordering is still not equality: Result/Option do not order.
+            "define a: Option<Int> = some(1)\nshow(a < a)",
+        ] {
+            assert_eq!(err(source).code, codes::TYPE_MISMATCH, "{source}");
+        }
     }
 
     #[test]
