@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.99.0 — Breakout slice 1
+- 2D proof starts (ADR 0021): stdlib game words, Breakout in TangoCode (ball/paddle/bricks/score/lives), canvas draw protocol validated by shell, 50ms frame taps. Bundled app switches calculator to Breakout; calculator retained. No sound/drag yet, 20fps slice not 60fps claim.
+
 ## 0.98.0 — Consistent signing proof
 - Version bump only to prove consistent Android signing: Jason created his keystore and set all four TANGO_* GitHub Actions secrets on 18 Dec 2026, so CI should sign with his key instead of the ephemeral debug keystore. First consistently-signed install needs one uninstall over the old debug-signed app; later builds should update over it. No language changes.
 
