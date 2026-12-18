@@ -105,6 +105,9 @@ jobs:
             printf '%s' "$TANGO_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tango.keystore"
             chmod 600 "$RUNNER_TEMP/tango.keystore"
             echo "TANGO_KEYSTORE_FILE=$RUNNER_TEMP/tango.keystore" >> "$GITHUB_ENV"
+            echo "TANGO_KEYSTORE_PASSWORD=$TANGO_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "TANGO_KEY_ALIAS=$TANGO_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "TANGO_KEY_PASSWORD=$TANGO_KEY_PASSWORD" >> "$GITHUB_ENV"
             echo "SIGNING: consistent keystore from secrets — this APK will update over previous consistently-signed builds."
           elif [ "$present" -eq 0 ]; then
             echo "::warning::SIGNING: no TANGO_* secrets set — falling back to ephemeral debug keystore. This APK will NOT update over previous installs; uninstall first. See shell/android/README.md."
