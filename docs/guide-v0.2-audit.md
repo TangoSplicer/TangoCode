@@ -21,3 +21,11 @@
 - [ ] Hot reload; AI assistant; self-hosting (ADR 0013)
 - [ ] Guide v0.3 from evidence
 - [ ] CLI later list: format/test/build --for/profile/debug/add/share/upgrade/permissions/learn/doctor
+
+## Update 18 Dec 2026 (0.97.0 tagged)
+- [x] Option some/none (0.83.0); benchmarks (0.23.0); UI host + Android APK
+  own Kotlin host (ADR 0020), calculator opens/taps/works device-verified
+- [x] Threat model, fuel reset, memory guard, path sandbox
+- [x] Guide v0.3; tango format/test
+- [ ] Signing secrets (Jason keystore), 2D game, package manager,
+  dynamic objects, collector decision, bytecode (if measured), 3D

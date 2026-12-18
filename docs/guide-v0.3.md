@@ -28,3 +28,13 @@ Forward references, index assignment, friendly floats,
 characters/title_case, bridge routing, persistent sessions,
 stateful calculator, fuel budget, threat model, path sandbox,
 tango format/test, Android spike config (ADR 0018).
+
+## Update 18 Dec 2026 (0.97.0, tagged Latest 9cc7907)
+Option some/none, fuel reset, panic audit + memory guard, calculator
+evaluates, formatter/golden/async tests: 126 core tests (32/28/49/17)
++ 8 shell tests. Android: own Kotlin WebView host (ADR 0020) replaces
+wry/tao on Android after panic across JNI/IPC; calculator APK opens,
+taps and works on Jason's Pixel (device-verified 17 Dec 23:09),
+artefact 2.41 MB. Signing secrets still owed (ephemeral debug,
+uninstall-first; first consistent build needs one uninstall).
+Next: signing, then 2D game proof.
