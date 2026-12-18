@@ -2570,6 +2570,7 @@ pub fn load_program(
                         }
                         "maths" => Some(include_str!("../../../stdlib/maths.tc").to_string()),
                         "screen" => Some(include_str!("../../../stdlib/screen.tc").to_string()),
+                        "game" => Some(include_str!("../../../stdlib/game.tc").to_string()),
                         _ => None,
                     });
                     let Some(module_source) = embedded.or_else(|| loader(&resolved)) else {
@@ -3749,6 +3750,34 @@ mod tests {
             session.tap(tap, &mut host).expect("tap");
         }
         assert_eq!(host.lines.last().map(String::as_str), Some("4"));
+    }
+
+    #[test]
+    fn breakout_taps_move_ball_and_paddle() {
+        let source = include_str!("../../../apps/breakout/screen.tc");
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(source, &mut host).expect("start");
+        session.tap("left", &mut host).expect("left");
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 121 450 70 10 white"));
+        session.tap("start", &mut host).expect("start tap");
+        session.tap("frame", &mut host).expect("frame");
+        let line = host.lines.last().unwrap().clone();
+        assert!(line.starts_with("draw:clear black;"), "{line}");
+        assert!(line.contains("circle 183 296 8 yellow"), "{line}");
+        assert!(line.contains("Score 0 Lives 3"), "{line}");
+        // Many frames: ball bounces, never panics, always draws.
+        for _ in 0..200 {
+            session.tap("frame", &mut host).expect("frame loop");
+            assert!(host.lines.last().unwrap().starts_with("draw:"));
+        }
+        let (result, lines) = run("use stdlib game\nshow(game.canvas(360, 480))\nshow(game.frame(game.circle(1, 2, 3, \"red\")))");
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines[0], "<canvas id=game width=360 height=480></canvas>");
+        assert_eq!(lines[1], "draw:circle 1 2 3 red");
     }
 
     #[test]
