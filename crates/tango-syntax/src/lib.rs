@@ -113,6 +113,8 @@ impl std::error::Error for Diagnostic {}
 /// - TC209 `return`/nested function in the wrong place
 /// - TC210 function result missing or wrong type
 /// - TC211 wrong arguments in a call
+/// - TC212-TC229 Result/Option/match/try, modules, tasks;
+///   TC217/TC218/TC221/TC226 retired experimental (see CATALOGUE)
 ///
 /// Runtime (TC1xx):
 /// - TC101 integer overflow
@@ -182,6 +184,77 @@ pub mod codes {
     pub const INDEX_OUT_OF_BOUNDS: &str = "TC107";
     pub const MEMORY_LIMIT: &str = "TC108";
     pub const INTERNAL_ERROR: &str = "TC109";
+    /// Every diagnostic code: (code, short name, plain explanation, retired).
+    /// Single source for `tango explain`, docs/errors.md and the spec;
+    /// tests keep all three in step. Retired codes stay listed forever
+    /// so old messages remain explainable; they are never raised again.
+    pub const CATALOGUE: &[(&str, &str, &str, bool)] = &[
+        ("TC001", "Unexpected character", "That character is not part of TangoCode here. Remove it or check for a typo.", false),
+        ("TC002", "Integer too large", "That whole number is too large. Use a smaller number or Decimal.", false),
+        ("TC003", "Expected a value", "A value is missing here, like a number, text or name.", false),
+        ("TC004", "Expected end of program", "Extra writing follows the end of the program. Remove it.", false),
+        ("TC005", "Expected closing bracket", "A closing bracket ) is missing.", false),
+        ("TC006", "Nested too deeply", "This is nested too deeply. Split it into smaller named steps.", false),
+        ("TC007", "Expected a name", "A name is missing here.", false),
+        ("TC008", "Expected equals", "Use = to give the name its value, like define score = 0.", false),
+        ("TC009", "Expected end of statement", "Something extra follows this statement. Check for a missing bracket or operator.", false),
+        ("TC010", "Text not closed", "Text needs a closing quote mark.", false),
+        ("TC011", "Unknown escape in text", "That backslash escape is not one TangoCode knows. Check the text.", false),
+        ("TC012", "Expected call brackets", "Calls use brackets, like show(score), and separate values with commas.", false),
+        ("TC013", "Word not available yet", "That word is reserved for later and does not work yet.", false),
+        ("TC014", "Expected a block", "A block in braces { ... } is expected here.", false),
+        ("TC015", "Expected closing brace", "A closing brace } is missing.", false),
+        ("TC016", "Chained comparison", "Comparisons cannot be chained. Write them separately with and.", false),
+        ("TC017", "Expected a type", "A type is expected here, like Int, Decimal, Float64, Text or Bool.", false),
+        ("TC018", "Expected function header", "A function header needs : types and -> result type.", false),
+        ("TC019", "Malformed number", "That number is written in a way TangoCode cannot read. Check it.", false),
+        ("TC101", "Integer overflow", "That whole-number answer is too large and was stopped instead of wrapping round.", false),
+        ("TC102", "Loop or step limit", "The program took too many steps and was stopped. Check for a loop that never ends.", false),
+        ("TC103", "Call depth limit", "Functions called each other too deeply. Check for recursion with no stopping case.", false),
+        ("TC104", "Division by zero", "Cannot divide by zero.", false),
+        ("TC105", "Maths domain error", "That maths has no real answer here, like the square root of a negative number.", false),
+        ("TC106", "Conversion failed", "That value cannot be converted that way. Only numbers convert, and only when they fit.", false),
+        ("TC107", "Index out of bounds", "That position is outside the list. Positions start at 0.", false),
+        ("TC108", "Memory limit", "A list, map or text grew too large and was stopped to protect memory.", false),
+        ("TC109", "Internal error", "Something went wrong inside TangoCode itself. That is a TangoCode bug, not your code.", false),
+        ("TC201", "Unknown name", "Check the spelling, or define it first with define name = ... .", false),
+        ("TC202", "Cannot change define", "define never changes. Use change if it needs to. tango fix can do this for you.", false),
+        ("TC203", "Name already defined", "That name is already defined here. Pick a new name or remove one.", false),
+        ("TC204", "Type mismatch", "Types do not match. TangoCode never silently converts; convert explicitly, like Decimal(x).", false),
+        ("TC205", "show needs one value", "show needs exactly one value in brackets, like show(score).", false),
+        ("TC206", "Calling a value", "Only a function can be called with brackets. That name holds a value.", false),
+        ("TC207", "break or continue outside loop", "break and continue only work inside a while or for each loop.", false),
+        ("TC208", "Condition is not Bool", "A condition must be true or false, not a number or text.", false),
+        ("TC209", "return in wrong place", "return only works inside a function.", false),
+        ("TC210", "Function result mismatch", "A function final expression must match its declared -> Type.", false),
+        ("TC211", "Wrong call arguments", "Wrong arguments in a call. Check how many values it takes and their types.", false),
+        ("TC212", "Result needs context", "success and failure need the full Result type. Annotate it, like define r: Result<Int, Text> = success(1).", false),
+        ("TC213", "match needs Result, Option or record", "match needs a Result, Option or record value.", false),
+        ("TC214", "match not exhaustive", "A match must cover every case: success and failure, or some and none.", false),
+        ("TC215", "Result dropped", "A Result cannot be ignored or shown. match it, or pass it on with try.", false),
+        ("TC216", "try in wrong place", "try only works inside a function that returns a Result with the same error type.", false),
+        ("TC217", "Retired: experimental pack", "Retired code. That feature is stable now; just run it without trying.", true),
+        ("TC218", "Retired: modules experimental", "Retired code. Modules are stable now; just run it.", true),
+        ("TC219", "Module not found", "That module file cannot be found. Check the name and that it sits beside the file that uses it.", false),
+        ("TC220", "Module cycle", "Modules use each other in a circle. Break the circle.", false),
+        ("TC221", "Retired: text experimental", "Retired code. Text features are stable now; just run it.", true),
+        ("TC222", "Module name clash", "Two modules provide the same public name. Rename one.", false),
+        ("TC223", "Module top level", "A module file may only contain use, function and record. Move the rest into your main program.", false),
+        ("TC224", "use not at top", "use lines must sit at the top of the file.", false),
+        ("TC225", "Module limit", "Too many modules, or modules nested too deeply.", false),
+        ("TC226", "Retired: async experimental", "Retired code. Tasks are stable now; just run it.", true),
+        ("TC227", "Task misuse", "That task was used in a way tasks do not allow, like awaiting it twice.", false),
+        ("TC228", "Option needs context", "some and none need the full Option type. Annotate it, like define answer: Option<Int> = none.", false),
+        ("TC229", "Option dropped", "An Option cannot be ignored or shown. match it with some(name) and none.", false),
+    ];
+
+    /// Plain explanation for a code, case-insensitive. None if unknown.
+    pub fn explain_code(code: &str) -> Option<&'static str> {
+        CATALOGUE
+            .iter()
+            .find(|(c, _, _, _)| c.eq_ignore_ascii_case(code))
+            .map(|(_, _, text, _)| *text)
+    }
 }
 
 /// Words reserved by the agreed design. `define`/`change`/`show`
@@ -3205,6 +3278,28 @@ mod tests {
             let bytes: Vec<u8> = (0..next() % 64).map(|_| (next() % 128) as u8).collect();
             let src = String::from_utf8_lossy(&bytes);
             let _ = parse(&src);
+        }
+    }
+    #[test]
+    fn error_catalogue_is_complete_plain_and_in_docs() {
+        let mut seen = std::collections::HashSet::new();
+        for (code, name, text, retired) in codes::CATALOGUE {
+            assert!(seen.insert(*code), "duplicate {code}");
+            assert!(!name.is_empty() && text.len() > 20, "{code} wording");
+            assert!(text.ends_with('.'), "{code} one plain sentence ending");
+            assert_eq!(codes::explain_code(&code.to_lowercase()), Some(*text));
+            if *retired {
+                assert!(name.starts_with("Retired"), "{code} retired marked");
+            }
+        }
+        assert_eq!(codes::CATALOGUE.len(), 57);
+        assert_eq!(codes::explain_code("TC999"), None);
+        // Docs stay in step: every code catalogued in errors.md + spec.
+        let errors = include_str!("../../../docs/errors.md");
+        let spec = include_str!("../../../docs/spec/language.md");
+        for (code, _, _, _) in codes::CATALOGUE {
+            assert!(errors.contains(code), "{code} missing from docs/errors.md");
+            assert!(spec.contains(code), "{code} missing from spec");
         }
     }
 }
