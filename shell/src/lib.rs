@@ -13,6 +13,7 @@ use wry::WebViewBuilder;
 /// no files need to exist on the phone first. This is the same
 /// source the runtime tests tap through a Session.
 pub const CALCULATOR_SOURCE: &str = include_str!("../../apps/calculator/screen.tc");
+pub const BREAKOUT_SOURCE: &str = include_str!("../../apps/breakout/screen.tc");
 
 /// Keypad labels in the same order as `apps/calculator/screen.tc`.
 pub const CALCULATOR_BUTTONS: [&str; 17] = [
@@ -54,6 +55,77 @@ pub fn calculator_html_with_status(status: &str) -> String {
          <h1>Calculator</h1><h2 class=display id=display>0</h2><div class=keypad>{buttons}</div><p class=status id=status>{status}</p>\
          <p>Scientific: sin cos tan log sqrt power — engine in calculator.tc</p>"
     )
+}
+
+/// Breakout page (0.99.0 slice 1): canvas, status/display ids
+/// reused so existing scripts still work, left/start/right
+/// buttons, and a 50ms frame timer started by Start. No '#'
+/// or '%' (page rule). Colours are names, never hex.
+pub fn breakout_html_with_status(status: &str) -> String {
+    let status = sanitise_breadcrumb(status);
+    format!(
+        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Breakout</title>\
+         <style>body{{font-family:sans-serif;margin:1rem;text-align:center}}canvas{{background:black;max-width:100%}}.status{{color:gray}}button{{font-size:1.4rem;padding:1rem 1.4rem;margin:.3rem}}</style>\
+         <h1>Breakout</h1><canvas id=game width=360 height=480></canvas>\
+         <h2 class=display id=display>Score 0 Lives 3</h2>\
+         <div><button onclick=\"sendTap('left')\">Left</button><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('right')\">Right</button></div>\
+         <p class=status id=status>{status}</p>\
+         <script>function sendTap(l){{if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
+         var timer=null;function startGame(){{sendTap('start');if(!timer){{timer=setInterval(function(){{sendTap('frame')}},50)}}}}</script>"
+    )
+}
+pub fn breakout_html() -> String {
+    breakout_html_with_status("shell ready")
+}
+
+fn valid_colour(c: &str) -> bool {
+    matches!(
+        c,
+        "black" | "white" | "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
+    )
+}
+fn int_token(s: &str) -> Option<i64> {
+    let n: i64 = s.parse().ok()?;
+    (-1000..=2000).contains(&n).then_some(n)
+}
+/// Validate a draw: line from the program and turn it into a
+/// canvas script. Anything malformed is ignored (None), never
+/// injected: numbers are range-checked ints, colours are a
+/// whitelist, text is escaped.
+pub fn draw_script(line: &str) -> Option<String> {
+    let body = line.strip_prefix("draw:")?;
+    let mut js = String::from("var c=document.getElementById('game');if(c){var x=c.getContext('2d');x.font='18px sans-serif';");
+    for command in body.split(';') {
+        let parts: Vec<&str> = command.split_whitespace().collect();
+        match parts.as_slice() {
+            ["clear", colour] if valid_colour(colour) => {
+                js.push_str(&format!("x.fillStyle='{colour}';x.fillRect(0,0,360,480);"))
+            }
+            ["rect", a, b, w, h, colour] if valid_colour(colour) => {
+                let (a, b, w, h) = (int_token(a)?, int_token(b)?, int_token(w)?, int_token(h)?);
+                js.push_str(&format!(
+                    "x.fillStyle='{colour}';x.fillRect({a},{b},{w},{h});"
+                ))
+            }
+            ["circle", a, b, r, colour] if valid_colour(colour) => {
+                let (a, b, r) = (int_token(a)?, int_token(b)?, int_token(r)?);
+                js.push_str(&format!(
+                    "x.fillStyle='{colour}';x.beginPath();x.arc({a},{b},{r},0,6.283);x.fill();"
+                ))
+            }
+            ["text", a, b, colour, words @ ..] if valid_colour(colour) && !words.is_empty() => {
+                let (a, b) = (int_token(a)?, int_token(b)?);
+                js.push_str(&format!(
+                    "x.fillStyle='{colour}';x.fillText(\"{}\",{a},{b});",
+                    escape_js(&words.join(" "))
+                ));
+            }
+            _ => return None,
+        }
+    }
+    js.push_str("}document.getElementById('status').textContent=\"tap received\";");
+    Some(js)
 }
 
 /// Escape text as a JS double-quoted string body, so program
@@ -148,6 +220,9 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
     }));
     match outcome {
         Ok(Some(Ok(()))) => match host.lines.last() {
+            Some(line) if line.starts_with("draw:") => {
+                draw_script(line).unwrap_or_else(|| status_script("draw ignored"))
+            }
             Some(line) => display_script(line),
             None => status_script("tap received, no output"),
         },
@@ -373,7 +448,7 @@ fn android_start() -> String {
     let session = on_big_stack(|| {
         let mut host = CaptureHost::default();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tango_runtime::Session::start(CALCULATOR_SOURCE, &mut host).ok()
+            tango_runtime::Session::start(BREAKOUT_SOURCE, &mut host).ok()
         }))
         .unwrap_or(None)
     })
@@ -382,7 +457,7 @@ fn android_start() -> String {
         *guard = session;
     }
     breadcrumb("stage 0 native start done");
-    calculator_html_with_status(&status)
+    breakout_html_with_status(&status)
 }
 
 #[cfg(target_os = "android")]
@@ -496,7 +571,7 @@ mod tests {
     fn tap_script_runs_on_big_stack_and_reports() {
         let mut session = {
             let mut host = RecordingHost::default();
-            tango_runtime::Session::start(CALCULATOR_SOURCE, &mut host).ok()
+            tango_runtime::Session::start(BREAKOUT_SOURCE, &mut host).ok()
         };
         assert!(session.is_some());
         for tap in ["7", "+", "8"] {
@@ -526,6 +601,31 @@ mod tests {
         assert_eq!(host.lines.last().map(String::as_str), Some("15"));
         session.tap("C", &mut host).expect("clear");
         assert_eq!(host.lines.last().map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn breakout_page_and_draw_script_are_safe() {
+        let html = breakout_html();
+        assert!(html.contains("<canvas id=game width=360 height=480>"));
+        assert!(html.contains("sendTap('left')") && html.contains("startGame()"));
+        assert!(html.contains("setInterval") && html.contains(",50)"));
+        assert!(!html.contains('#') && !html.contains('%'));
+        assert!(BREAKOUT_SOURCE.contains("function on_tap"));
+        let script = draw_script(
+            "draw:clear black;rect 1 2 3 4 red;circle 5 6 7 yellow;text 1 2 white Score 0",
+        )
+        .unwrap();
+        assert!(script.contains("fillRect(1,2,3,4)") && script.contains("arc(5,6,7"));
+        assert!(draw_script("draw:rect 1 2 3 4 evil;alert(1)").is_none());
+        assert!(draw_script("draw:text 1 2 white </script>")
+            .unwrap()
+            .contains("\\u003c"));
+        let mut session = {
+            let mut host = RecordingHost::default();
+            tango_runtime::Session::start(BREAKOUT_SOURCE, &mut host).ok()
+        };
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        assert!(tap_script(&mut session, "frame").contains("arc(183,296,8"));
     }
     #[test]
     fn breadcrumb_path_prefers_override_then_android_then_home() {
