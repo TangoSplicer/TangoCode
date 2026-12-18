@@ -58,7 +58,7 @@ a test keeps this file, the spec and the code in step.
 | TC220 | Module cycle | Modules use each other in a circle. Break the circle. |
 | TC221 | Retired: text experimental | Retired code. Text features are stable now; just run it. |
 | TC222 | Module name clash | Two modules provide the same public name. Rename one. |
-| TC223 | Module top level | A module file may only contain use, function and record. Move the rest into your main program. |
+| TC223 | Module top level | A module file may only contain use, function, record and define. Move the rest into your main program. |
 | TC224 | use not at top | use lines must sit at the top of the file. |
 | TC225 | Module limit | Too many modules, or modules nested too deeply. |
 | TC226 | Retired: async experimental | Retired code. Tasks are stable now; just run it. |

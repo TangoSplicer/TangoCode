@@ -44,10 +44,11 @@ Language stability — semantics frozen and written down:
       `Function<...>` annotation — build it or explicitly defer
       past 1.0 in an ADR. Empty-collection context propagation
       fixed or documented as a rule with teaching diagnostics.
-- [ ] Module story decided for 1.0: user namespaces, public
-      constants, parent imports — build the minimum a large
-      multi-module app needs; packages/registry stay after 1.0
-      unless the scale proof demands them.
+- [x] Module story decided for 1.0 (0.104.0, ADR 0023): public
+      define constants, opt-in `use ... as name` namespaces
+      (flat use unchanged), parent imports tested, no re-export;
+      packages/registry stay after 1.0 unless the scale proof
+      demands them.
 - [x] Error consistency pass (0.103.0 catalogue/explain/docs/spec test; wording audited plain): every TC code reachable, worded in
       one plain sentence, catalogued, golden-tested; retired
       codes marked retired.

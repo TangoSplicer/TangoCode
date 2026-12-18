@@ -38,3 +38,10 @@ taps and works on Jason's Pixel (device-verified 17 Dec 23:09),
 artefact 2.41 MB. Signing secrets still owed (ephemeral debug,
 uninstall-first; first consistent build needs one uninstall).
 Next: signing, then 2D game proof.
+
+## Update 18 Dec 2026 (0.104.0, modules minimum)
+`public define` constants + private module defines; opt-in
+`use "helpers.tc" as helpers` namespace (flat use unchanged,
+stdlib alias too); qualified record type/value/pattern; no
+re-export (ADR 0023). Stability phase ADR 0022, roadmap Must
+list is the 1.0 cut line; no 1.0 yet.
