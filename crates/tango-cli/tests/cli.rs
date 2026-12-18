@@ -199,6 +199,14 @@ fn cli_is_forgiving_and_teaches() {
     assert!(stderr(&typo).contains("Did you mean `tango run`?"));
     let explain = tango(&["explain", "TC202"]);
     assert!(stdout(&explain).contains("tango fix"));
+    // Every catalogue code explains, incl. retired; unknown is plain.
+    for code in ["TC001", "tc109", "TC217", "TC226", "TC229"] {
+        let out = tango(&["explain", code]);
+        assert!(out.status.success(), "{code}");
+        assert!(!stdout(&out).contains("don't have"), "{code}");
+    }
+    assert!(stdout(&tango(&["explain", "TC217"])).contains("Retired"));
+    assert!(stdout(&tango(&["explain", "TC999"])).contains("don't have"));
     let help = tango(&["help", "show"]);
     assert!(stdout(&help).contains("show(value)"));
 }
