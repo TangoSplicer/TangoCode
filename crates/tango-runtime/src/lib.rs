@@ -3778,6 +3778,32 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lines[0], "<canvas id=game width=360 height=480></canvas>");
         assert_eq!(lines[1], "draw:circle 1 2 3 red");
+        // Drag clamps at both edges; bad drag is ignored safely.
+        let mut host = RecordingHost::default();
+        let mut s = Session::start(source, &mut host).expect("start");
+        s.tap("drag:180", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().contains("rect 145 450"));
+        s.tap("drag:9999", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().contains("rect 290 450"));
+        s.tap("drag:-50", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().contains("rect 0 450"));
+        s.tap("drag:evil", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().starts_with("draw:"));
+        // Long play: lives/win/reset never panic, beeps appear.
+        let mut beeps = 0;
+        s.tap("start", &mut host).unwrap();
+        for _ in 0..3000 {
+            s.tap("frame", &mut host).unwrap();
+            let l = host.lines.last().unwrap();
+            assert!(l.starts_with("draw:"), "{l}");
+            if l.contains("beep ") {
+                beeps += 1;
+            }
+            if l.contains("Tap Start") {
+                s.tap("start", &mut host).unwrap();
+            }
+        }
+        assert!(beeps > 0, "bounce/brick beeps expected");
     }
 
     #[test]
