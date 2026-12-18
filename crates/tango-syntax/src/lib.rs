@@ -239,7 +239,7 @@ pub mod codes {
         ("TC220", "Module cycle", "Modules use each other in a circle. Break the circle.", false),
         ("TC221", "Retired: text experimental", "Retired code. Text features are stable now; just run it.", true),
         ("TC222", "Module name clash", "Two modules provide the same public name. Rename one.", false),
-        ("TC223", "Module top level", "A module file may only contain use, function and record. Move the rest into your main program.", false),
+        ("TC223", "Module top level", "A module file may only contain use, function, record and define. Move the rest into your main program.", false),
         ("TC224", "use not at top", "use lines must sit at the top of the file.", false),
         ("TC225", "Module limit", "Too many modules, or modules nested too deeply.", false),
         ("TC226", "Retired: async experimental", "Retired code. Tasks are stable now; just run it.", true),
@@ -910,6 +910,7 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stmt {
     Define {
+        public: bool,
         name: String,
         name_span: Span,
         annotation: Option<TypeName>,
@@ -960,6 +961,7 @@ pub enum Stmt {
     },
     Use {
         path: String,
+        alias: Option<String>,
         span: Span,
     },
     Allow {
@@ -1164,58 +1166,16 @@ impl Parser {
 
     fn parse_statement(&mut self) -> Result<Stmt, Diagnostic> {
         match self.peek_kind().cloned() {
-            Some(TokenKind::Use) => {
-                let keyword = self.advance().expect("peeked");
-                if matches!(self.peek_kind(), Some(TokenKind::Name(name)) if name == "stdlib") {
-                    self.advance();
-                    return match self.advance() {
-                        Some(Token {
-                            kind: TokenKind::Name(module),
-                            ..
-                        }) => Ok(Stmt::Use {
-                            path: format!("stdlib:{module}"),
-                            span: keyword.span,
-                        }),
-                        Some(token) => Err(Diagnostic::new(
-                            codes::EXPECTED_NAME,
-                            "write the standard library module like `use stdlib text`",
-                            token.span,
-                        )),
-                        None => Err(Diagnostic::new(
-                            codes::EXPECTED_NAME,
-                            "write the standard library module like `use stdlib text`",
-                            self.end_span(),
-                        )),
-                    };
-                }
-                match self.advance() {
-                    Some(Token {
-                        kind: TokenKind::Text(path),
-                        ..
-                    }) => Ok(Stmt::Use {
-                        path,
-                        span: keyword.span,
-                    }),
-                    Some(token) => Err(Diagnostic::new(
-                        codes::EXPECTED_NAME,
-                        "write the module like `use \"helpers.tc\"`",
-                        token.span,
-                    )),
-                    None => Err(Diagnostic::new(
-                        codes::EXPECTED_NAME,
-                        "write the module like `use \"helpers.tc\"`",
-                        self.end_span(),
-                    )),
-                }
-            }
+            Some(TokenKind::Use) => self.parse_use(),
             Some(TokenKind::Public) => {
                 self.advance();
                 match self.peek_kind().cloned() {
                     Some(TokenKind::Function) => self.parse_function(true),
                     Some(TokenKind::Record) => self.parse_record(true),
+                    Some(TokenKind::Define) => self.parse_define(true),
                     _ => Err(Diagnostic::new(
                         codes::EXPECTED_NAME,
-                        "`public` goes before a function or record, like `public function double(...)`",
+                        "`public` goes before a function, record or define, like `public define limit = 10`",
                         self.peek_span(),
                     )),
                 }
@@ -1275,24 +1235,7 @@ impl Parser {
                 })
             }
             Some(TokenKind::Record) => self.parse_record(false),
-            Some(TokenKind::Define) => {
-                self.advance();
-                let (name, name_span) = self.expect_name("define")?;
-                let annotation = if matches!(self.peek_kind(), Some(TokenKind::Colon)) {
-                    self.advance();
-                    Some(self.parse_type_name(false)?)
-                } else {
-                    None
-                };
-                self.expect_equals(&name)?;
-                let value = self.parse_expression(0)?;
-                Ok(Stmt::Define {
-                    name,
-                    name_span,
-                    annotation,
-                    value,
-                })
-            }
+            Some(TokenKind::Define) => self.parse_define(false),
             Some(TokenKind::Change) => {
                 self.advance();
                 let (name, name_span) = self.expect_name("change")?;
@@ -1453,6 +1396,107 @@ impl Parser {
             }
             _ => Ok(Stmt::Expression(self.parse_expression(0)?)),
         }
+    }
+
+    fn parse_use(&mut self) -> Result<Stmt, Diagnostic> {
+        let keyword = self.advance().expect("peeked");
+        let path = if matches!(self.peek_kind(), Some(TokenKind::Name(name)) if name == "stdlib") {
+            self.advance();
+            match self.advance() {
+                Some(Token {
+                    kind: TokenKind::Name(module),
+                    ..
+                }) => format!("stdlib:{module}"),
+                Some(token) => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the standard library module like `use stdlib text`",
+                        token.span,
+                    ))
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the standard library module like `use stdlib text`",
+                        self.end_span(),
+                    ))
+                }
+            }
+        } else {
+            match self.advance() {
+                Some(Token {
+                    kind: TokenKind::Text(path),
+                    ..
+                }) => path,
+                Some(token) => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the module like `use \"helpers.tc\"`",
+                        token.span,
+                    ))
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the module like `use \"helpers.tc\"`",
+                        self.end_span(),
+                    ))
+                }
+            }
+        };
+        // Optional namespace: `use "helpers.tc" as helpers`, then
+        // public names are helpers.double / helpers.limit. Plain
+        // `as` is a normal English word; no new symbol to learn.
+        let alias = if matches!(self.peek_kind(), Some(TokenKind::Name(name)) if name == "as") {
+            self.advance();
+            match self.advance() {
+                Some(Token {
+                    kind: TokenKind::Name(name),
+                    ..
+                }) => Some(name),
+                Some(token) => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the namespace like `use \"helpers.tc\" as helpers`",
+                        token.span,
+                    ))
+                }
+                None => {
+                    return Err(Diagnostic::new(
+                        codes::EXPECTED_NAME,
+                        "write the namespace like `use \"helpers.tc\" as helpers`",
+                        self.end_span(),
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        Ok(Stmt::Use {
+            path,
+            alias,
+            span: keyword.span,
+        })
+    }
+
+    fn parse_define(&mut self, public: bool) -> Result<Stmt, Diagnostic> {
+        self.advance(); // define
+        let (name, name_span) = self.expect_name("define")?;
+        let annotation = if matches!(self.peek_kind(), Some(TokenKind::Colon)) {
+            self.advance();
+            Some(self.parse_type_name(false)?)
+        } else {
+            None
+        };
+        self.expect_equals(&name)?;
+        let value = self.parse_expression(0)?;
+        Ok(Stmt::Define {
+            public,
+            name,
+            name_span,
+            annotation,
+            value,
+        })
     }
 
     fn parse_record(&mut self, public: bool) -> Result<Stmt, Diagnostic> {
@@ -1733,6 +1777,15 @@ impl Parser {
                 }
                 _ if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) => {
                     Ok(TypeName::Named(word.clone()))
+                }
+                // Namespaced record type: helpers.Person
+                _ if matches!(self.peek_kind(), Some(TokenKind::Dot))
+                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::Name(member)) if member.chars().next().is_some_and(|c| c.is_ascii_uppercase())) =>
+                {
+                    self.advance(); // dot
+                    let member = self.expect_name("type")?.0;
+                    Ok(TypeName::Named(format!("{word}.{member}")))
                 }
                 _ => Err(Diagnostic::new(
                     codes::EXPECTED_TYPE,
@@ -2309,9 +2362,18 @@ impl Parser {
             Some(Token {
                 kind: TokenKind::Name(name),
                 span,
-            }) if name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                && matches!(self.peek_kind(), Some(TokenKind::OpenBrace)) =>
+            }) if (name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && matches!(self.peek_kind(), Some(TokenKind::OpenBrace)))
+                || (matches!(self.peek_kind(), Some(TokenKind::Dot))
+                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::Name(member)) if member.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                    && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        Some(TokenKind::OpenBrace))) =>
             {
+                let name = if matches!(self.peek_kind(), Some(TokenKind::Dot)) {
+                    self.advance();
+                    format!("{name}.{}", self.expect_name("match")?.0)
+                } else { name };
                 self.advance();
                 let mut fields = Vec::new();
                 loop {
@@ -2553,8 +2615,25 @@ impl Parser {
                 self.tokens.get(self.pos + 1).map(|t| &t.kind),
                 Some(TokenKind::OpenBrace)
             );
-            if next_is_brace && name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            let qualified_record = matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Dot)
+            ) && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                    Some(TokenKind::Name(member)) if member.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                && matches!(
+                    self.tokens.get(self.pos + 3).map(|t| &t.kind),
+                    Some(TokenKind::OpenBrace)
+                );
+            if qualified_record
+                || (next_is_brace && name.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+            {
                 self.advance();
+                let name = if qualified_record {
+                    self.advance(); // dot
+                    format!("{name}.{}", self.expect_name("record value")?.0)
+                } else {
+                    name
+                };
                 self.advance();
                 let mut fields = Vec::new();
                 loop {
@@ -3203,6 +3282,31 @@ mod tests {
             parse("use \"helpers.tc\"\npublic function double(score: Int) -> Int { score * 2 }")
                 .expect("should parse");
         assert_eq!(program.statements.len(), 2);
+    }
+
+    #[test]
+    fn parses_public_define_and_namespace_alias() {
+        // 0.104 modules minimum: public constants + opt-in
+        // namespace. Flat use stays valid (back compatible).
+        let program = parse(
+            "use \"helpers.tc\" as helpers\nuse stdlib text as words\npublic define limit: Int = 10\ndefine secret = 1",
+        )
+        .expect("should parse");
+        assert!(matches!(&program.statements[0],
+            Stmt::Use { alias: Some(alias), .. } if alias == "helpers"));
+        assert!(matches!(&program.statements[1],
+            Stmt::Use { alias: Some(alias), .. } if alias == "words"));
+        assert!(matches!(&program.statements[2],
+            Stmt::Define { public: true, name, .. } if name == "limit"));
+        assert!(matches!(&program.statements[3],
+            Stmt::Define { public: false, name, .. } if name == "secret"));
+        for bad in [
+            "public change x = 1",
+            "use \"helpers.tc\" as",
+            "use \"helpers.tc\" as 5",
+        ] {
+            assert!(parse(bad).is_err(), "expected diagnostic: {bad}");
+        }
     }
 
     #[test]
