@@ -1637,6 +1637,22 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     field,
                     span,
                 }) => {
+                    // Namespaced module constant (helpers.limit):
+                    // merged define, not a record field. A local
+                    // binding with the namespace name shadows it.
+                    if let Expr::Name {
+                        name: namespace, ..
+                    } = target.as_ref()
+                    {
+                        let qualified = format!("{namespace}.{field}");
+                        let shadowed = scopes.iter().any(|s| s.contains_key(namespace));
+                        if !shadowed {
+                            if let Some(value) = self.lookup(&qualified, scopes) {
+                                values.push(value);
+                                continue;
+                            }
+                        }
+                    }
                     let target = self.evaluate(target, scopes, host)?;
                     match target {
                         Value::Record(_, fields) => {
@@ -2548,7 +2564,7 @@ pub fn load_program(
         let mut seen_other = false;
         for statement in program.statements {
             match statement {
-                Stmt::Use { path, span } => {
+                Stmt::Use { path, alias, span } => {
                     if seen_other {
                         return Err(Diagnostic::new(
                             codes::USE_NOT_AT_TOP,
@@ -2567,8 +2583,14 @@ pub fn load_program(
                             span,
                         ));
                     }
-                    if loaded.contains(&resolved) {
-                        continue; // diamond: already merged once
+                    // Same file under a different namespace is a
+                    // separate copy (a.double and b.double); same
+                    // file + same namespace merges once (diamond).
+                    let stdlib_name = path.strip_prefix("stdlib:").map(|name| name.to_string());
+                    let namespace = alias.clone().or_else(|| stdlib_name.clone());
+                    let load_key = format!("{resolved}\0{}", namespace.as_deref().unwrap_or(""));
+                    if loaded.contains(&load_key) {
+                        continue;
                     }
                     if loaded.len() >= 100 || stack.len() >= 32 {
                         return Err(Diagnostic::new(
@@ -2577,7 +2599,6 @@ pub fn load_program(
                             span,
                         ));
                     }
-                    let stdlib_name = path.strip_prefix("stdlib:").map(|name| name.to_string());
                     let embedded = stdlib_name.as_deref().and_then(|name| match name {
                         "text" => Some(include_str!("../../../stdlib/text.tc").to_string()),
                         "collections" => {
@@ -2592,7 +2613,7 @@ pub fn load_program(
                         return Err(Diagnostic::new(codes::MODULE_NOT_FOUND,
                             format!("I cannot find the module `{path}` — check the file name and that it sits beside the file that uses it"), span));
                     };
-                    loaded.push(resolved.clone());
+                    loaded.push(load_key);
                     let module_dir = resolved
                         .rsplit_once('/')
                         .map(|(d, _)| d.to_string())
@@ -2616,7 +2637,9 @@ pub fn load_program(
                     let private: Vec<String> = module_statements
                         .iter()
                         .filter_map(|stmt| match stmt {
-                            Stmt::Function { name, .. } | Stmt::RecordDecl { name, .. }
+                            Stmt::Function { name, .. }
+                            | Stmt::RecordDecl { name, .. }
+                            | Stmt::Define { name, .. }
                                 if !module_public.contains(name) =>
                             {
                                 Some(name.clone())
@@ -2625,14 +2648,20 @@ pub fn load_program(
                         })
                         .collect();
                     for stmt in &mut module_statements {
-                        rename_private(stmt, &private, &prefix);
+                        rename_private(stmt, &private, &prefix, &mut Vec::new(), true);
                     }
-                    if let Some(namespace) = &stdlib_name {
-                        // Namespace publics: text.shout, maths.factorial.
-                        // Internal calls rename too, so stdlib code
-                        // keeps working and user names never clash.
+                    if let Some(namespace) = &namespace {
+                        // Namespace publics: text.shout, helpers.limit.
+                        // Internal references rename too, so module
+                        // code keeps working and names never clash.
                         for stmt in &mut module_statements {
-                            rename_private(stmt, &module_public, &format!("{namespace}."));
+                            rename_private(
+                                stmt,
+                                &module_public,
+                                &format!("{namespace}."),
+                                &mut Vec::new(),
+                                true,
+                            );
                         }
                     }
                     merged.extend(module_statements);
@@ -2642,10 +2671,13 @@ pub fn load_program(
                         seen_other = true;
                     }
                     if is_module
-                        && !matches!(other, Stmt::Function { .. } | Stmt::RecordDecl { .. })
+                        && !matches!(
+                            other,
+                            Stmt::Function { .. } | Stmt::RecordDecl { .. } | Stmt::Define { .. }
+                        )
                     {
                         return Err(Diagnostic::new(codes::MODULE_TOP_LEVEL,
-                            "a module file may only contain `use`, `function` and `record` — move this into your main program",
+                            "a module file may only contain `use`, `function`, `record` and `define` — move this into your main program",
                             other.span()));
                     }
                     match &other {
@@ -2653,6 +2685,9 @@ pub fn load_program(
                             public: true, name, ..
                         }
                         | Stmt::RecordDecl {
+                            public: true, name, ..
+                        }
+                        | Stmt::Define {
                             public: true, name, ..
                         } => own_public.push(name.clone()),
                         _ => {}
@@ -2680,7 +2715,13 @@ pub fn load_program(
     let mut seen: Vec<String> = Vec::new();
     for stmt in &statements {
         let (name, span) = match stmt {
-            Stmt::Function { name, span, .. } | Stmt::RecordDecl { name, span, .. } => (name, span),
+            Stmt::Function { name, span, .. }
+            | Stmt::RecordDecl { name, span, .. }
+            | Stmt::Define {
+                name,
+                name_span: span,
+                ..
+            } => (name, span),
             _ => continue,
         };
         if name.contains('$') {
@@ -2695,15 +2736,15 @@ pub fn load_program(
     Ok(tango_syntax::Program { statements })
 }
 
-fn rename_name(name: &mut String, private: &[String], prefix: &str) {
-    if private.contains(name) {
+fn rename_name(name: &mut String, private: &[String], prefix: &str, shadowed: &[String]) {
+    if private.contains(name) && !shadowed.iter().any(|s| s == name) {
         *name = format!("{prefix}{name}");
     }
 }
 
 fn rename_type(ty: &mut tango_syntax::TypeName, private: &[String], prefix: &str) {
     match ty {
-        tango_syntax::TypeName::Named(name) => rename_name(name, private, prefix),
+        tango_syntax::TypeName::Named(name) => rename_name(name, private, prefix, &[]),
         tango_syntax::TypeName::List(inner) => rename_type(inner, private, prefix),
         tango_syntax::TypeName::Map(key, value) => {
             rename_type(key, private, prefix);
@@ -2713,33 +2754,50 @@ fn rename_type(ty: &mut tango_syntax::TypeName, private: &[String], prefix: &str
             rename_type(ok, private, prefix);
             rename_type(err, private, prefix);
         }
+        tango_syntax::TypeName::Option(inner) => rename_type(inner, private, prefix),
+        tango_syntax::TypeName::Task(inner) => rename_type(inner, private, prefix),
         _ => {}
     }
 }
 
-fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
+fn rename_block(stmts: &mut [Stmt], private: &[String], prefix: &str, shadowed: &mut Vec<String>) {
+    let base = shadowed.len();
+    for stmt in stmts {
+        rename_private(stmt, private, prefix, shadowed, false);
+        // A local define/change shadows a module name of the same
+        // spelling for the rest of this block.
+        match stmt {
+            Stmt::Define { name, .. } | Stmt::Change { name, .. } => shadowed.push(name.clone()),
+            _ => {}
+        }
+    }
+    shadowed.truncate(base);
+}
+
+fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str, shadowed: &mut Vec<String>) {
     match expr {
+        Expr::Name { name, .. } => rename_name(name, private, prefix, shadowed),
         Expr::Call { name, args, .. } => {
-            rename_name(name, private, prefix);
+            rename_name(name, private, prefix, shadowed);
             for arg in args {
-                rename_expr(arg, private, prefix);
+                rename_expr(arg, private, prefix, shadowed);
             }
         }
         Expr::RecordValue { name, fields, .. } => {
-            rename_name(name, private, prefix);
+            rename_name(name, private, prefix, &[]);
             for (_, value) in fields {
-                rename_expr(value, private, prefix);
+                rename_expr(value, private, prefix, shadowed);
             }
         }
         Expr::Binary { left, right, .. } => {
-            rename_expr(left, private, prefix);
-            rename_expr(right, private, prefix);
+            rename_expr(left, private, prefix, shadowed);
+            rename_expr(right, private, prefix, shadowed);
         }
-        Expr::Unary { inner, .. } => rename_expr(inner, private, prefix),
+        Expr::Unary { inner, .. } => rename_expr(inner, private, prefix, shadowed),
         Expr::Interpolated { parts, .. } => {
             for part in parts {
                 if let tango_syntax::TextPart::Value(value) = part {
-                    rename_expr(value, private, prefix);
+                    rename_expr(value, private, prefix, shadowed);
                 }
             }
         }
@@ -2747,143 +2805,201 @@ fn rename_expr(expr: &mut Expr, private: &[String], prefix: &str) {
         | Expr::Prepare { value, .. }
         | Expr::Start { value, .. }
         | Expr::Stop { value, .. }
-        | Expr::Await { value, .. } => rename_expr(value, private, prefix),
-        Expr::Closure { body, .. } => {
-            for statement in body {
-                rename_private(statement, private, prefix);
+        | Expr::Await { value, .. } => rename_expr(value, private, prefix, shadowed),
+        Expr::Closure {
+            params,
+            return_type,
+            body,
+            ..
+        } => {
+            for param in params.iter_mut() {
+                rename_type(&mut param.ty, private, prefix);
             }
+            rename_type(return_type, private, prefix);
+            let base = shadowed.len();
+            shadowed.extend(params.iter().map(|param| param.name.clone()));
+            rename_block(body, private, prefix, shadowed);
+            shadowed.truncate(base);
         }
         Expr::When { source, body, .. } => {
-            rename_expr(source, private, prefix);
-            for statement in body {
-                rename_private(statement, private, prefix);
-            }
+            rename_expr(source, private, prefix, shadowed);
+            rename_block(body, private, prefix, shadowed);
         }
         Expr::List { items, .. } => {
             for item in items {
-                rename_expr(item, private, prefix);
+                rename_expr(item, private, prefix, shadowed);
             }
         }
         Expr::Map { entries, .. } => {
             for (key, value) in entries {
-                rename_expr(key, private, prefix);
-                rename_expr(value, private, prefix);
+                rename_expr(key, private, prefix, shadowed);
+                rename_expr(value, private, prefix, shadowed);
             }
         }
         Expr::Index { target, index, .. } => {
-            rename_expr(target, private, prefix);
-            rename_expr(index, private, prefix);
+            rename_expr(target, private, prefix, shadowed);
+            rename_expr(index, private, prefix, shadowed);
         }
-        Expr::Property { target, .. } => rename_expr(target, private, prefix),
+        Expr::Property {
+            target,
+            field,
+            span,
+        } => {
+            // Transitive namespaced constant (b.limit used inside a
+            // module that is itself imported): becomes one mangled
+            // name, since Property cannot hold the prefix.
+            let qualified = match target.as_ref() {
+                Expr::Name { name, .. } if !shadowed.iter().any(|s| s == name) => {
+                    Some(format!("{name}.{field}"))
+                }
+                _ => None,
+            };
+            if let Some(qualified) = qualified.filter(|q| private.contains(q)) {
+                *expr = Expr::Name {
+                    name: format!("{prefix}{qualified}"),
+                    span: *span,
+                };
+            } else {
+                rename_expr(target, private, prefix, shadowed);
+            }
+        }
         Expr::Success { value, .. } | Expr::Failure { value, .. } | Expr::Some { value, .. } => {
-            rename_expr(value, private, prefix)
+            rename_expr(value, private, prefix, shadowed)
         }
         Expr::Match {
             value, branches, ..
         } => {
-            rename_expr(value, private, prefix);
+            rename_expr(value, private, prefix, shadowed);
             for branch in branches {
-                if let Pattern::Record { name, .. } = &mut branch.pattern {
-                    rename_name(name, private, prefix);
+                let base = shadowed.len();
+                match &mut branch.pattern {
+                    Pattern::Record { name, fields, .. } => {
+                        rename_name(name, private, prefix, &[]);
+                        shadowed.extend(fields.iter().map(|(_, binding)| binding.clone()));
+                    }
+                    Pattern::Success(binding, _)
+                    | Pattern::Failure(binding, _)
+                    | Pattern::Some(binding, _) => shadowed.push(binding.clone()),
+                    _ => {}
                 }
                 match &mut branch.body {
-                    MatchBody::Expression(body) => rename_expr(body, private, prefix),
+                    MatchBody::Expression(body) => rename_expr(body, private, prefix, shadowed),
                     MatchBody::Block(statements) => {
-                        for stmt in statements {
-                            rename_private(stmt, private, prefix);
-                        }
+                        rename_block(statements, private, prefix, shadowed)
                     }
                 }
+                shadowed.truncate(base);
             }
         }
         _ => {}
     }
 }
 
-fn rename_private(stmt: &mut Stmt, private: &[String], prefix: &str) {
+fn rename_private(
+    stmt: &mut Stmt,
+    private: &[String],
+    prefix: &str,
+    shadowed: &mut Vec<String>,
+    top: bool,
+) {
     match stmt {
         Stmt::Function {
-            public,
             name,
             params,
             return_type,
             body,
             ..
         } => {
-            let _ = public;
-            rename_name(name, private, prefix);
-            for param in params {
+            if top {
+                rename_name(name, private, prefix, &[]);
+            }
+            for param in params.iter_mut() {
                 rename_type(&mut param.ty, private, prefix);
             }
             rename_type(return_type, private, prefix);
-            for inner in body {
-                rename_private(inner, private, prefix);
-            }
+            let base = shadowed.len();
+            shadowed.extend(params.iter().map(|param| param.name.clone()));
+            rename_block(body, private, prefix, shadowed);
+            shadowed.truncate(base);
         }
-        Stmt::RecordDecl {
-            public,
-            name,
-            fields,
-            ..
-        } => {
-            let _ = public;
-            rename_name(name, private, prefix);
+        Stmt::RecordDecl { name, fields, .. } => {
+            if top {
+                rename_name(name, private, prefix, &[]);
+            }
             for field in fields {
                 rename_type(&mut field.ty, private, prefix);
             }
         }
         Stmt::Define {
-            annotation, value, ..
+            name,
+            annotation,
+            value,
+            ..
+        } => {
+            if let Some(ty) = annotation {
+                rename_type(ty, private, prefix);
+            }
+            rename_expr(value, private, prefix, shadowed);
+            if top {
+                rename_name(name, private, prefix, &[]);
+            }
         }
-        | Stmt::Change {
+        Stmt::Change {
             annotation, value, ..
         } => {
             if let Some(ty) = annotation {
                 rename_type(ty, private, prefix);
             }
-            rename_expr(value, private, prefix);
+            rename_expr(value, private, prefix, shadowed);
         }
-        Stmt::Assign { value, .. } => rename_expr(value, private, prefix),
-        Stmt::FieldAssign { value, .. } => {
-            rename_expr(value, private, prefix);
+        Stmt::Assign { name, value, .. } => {
+            rename_name(name, private, prefix, shadowed);
+            rename_expr(value, private, prefix, shadowed);
         }
-        Stmt::IndexAssign { index, value, .. } => {
-            rename_expr(index, private, prefix);
-            rename_expr(value, private, prefix);
+        Stmt::FieldAssign { name, value, .. } => {
+            rename_name(name, private, prefix, shadowed);
+            rename_expr(value, private, prefix, shadowed);
         }
-        Stmt::Expression(expr) => rename_expr(expr, private, prefix),
+        Stmt::IndexAssign {
+            name, index, value, ..
+        } => {
+            rename_name(name, private, prefix, shadowed);
+            rename_expr(index, private, prefix, shadowed);
+            rename_expr(value, private, prefix, shadowed);
+        }
+        Stmt::Expression(expr) => rename_expr(expr, private, prefix, shadowed),
         Stmt::If {
             condition,
             then_block,
             else_block,
         } => {
-            rename_expr(condition, private, prefix);
-            for inner in then_block {
-                rename_private(inner, private, prefix);
-            }
+            rename_expr(condition, private, prefix, shadowed);
+            rename_block(then_block, private, prefix, shadowed);
             if let Some(block) = else_block {
-                for inner in block {
-                    rename_private(inner, private, prefix);
-                }
+                rename_block(block, private, prefix, shadowed);
             }
         }
         Stmt::While {
             condition, body, ..
         } => {
-            rename_expr(condition, private, prefix);
-            for inner in body {
-                rename_private(inner, private, prefix);
-            }
+            rename_expr(condition, private, prefix, shadowed);
+            rename_block(body, private, prefix, shadowed);
         }
-        Stmt::ForEach { iterable, body, .. } => {
-            rename_expr(iterable, private, prefix);
-            for inner in body {
-                rename_private(inner, private, prefix);
-            }
+        Stmt::ForEach {
+            name,
+            iterable,
+            body,
+            ..
+        } => {
+            rename_expr(iterable, private, prefix, shadowed);
+            let base = shadowed.len();
+            shadowed.push(name.clone());
+            rename_block(body, private, prefix, shadowed);
+            shadowed.truncate(base);
         }
         Stmt::Return {
             value: Some(value), ..
-        } => rename_expr(value, private, prefix),
+        } => rename_expr(value, private, prefix, shadowed),
         _ => {}
     }
 }
@@ -3486,6 +3602,67 @@ mod tests {
                 .code,
             codes::USE_NOT_AT_TOP
         );
+    }
+
+    #[test]
+    fn modules_minimum_public_define_and_namespace() {
+        // 0.104: public define constants (flat + namespaced),
+        // private define hidden, opt-in `as` namespace, qualified
+        // record type/value/pattern, shadowing, transitive alias
+        // not re-exported, parent-directory import.
+        let loader = |path: &str| {
+            match path {
+            "helpers.tc" => Some(
+                "define secret = 1\npublic define limit = 10\npublic record Person { age: Int }\npublic function double(x: Int) -> Int { x * 2 + secret }\npublic function shadow(limit: Int) -> Int { limit + 1 }"
+                    .to_string(),
+            ),
+            "sub/a.tc" => Some(
+                "use \"../helpers.tc\" as h\npublic function via(x: Int) -> Int { h.double(x) + h.limit }"
+                    .to_string(),
+            ),
+            "change.tc" => Some("change x = 1".to_string()),
+            _ => None,
+        }
+        };
+        let ok_cases: &[(&str, &[&str])] = &[
+            ("use \"helpers.tc\"\nshow(limit)\nshow(double(20))\nshow(shadow(5))", &["10", "41", "6"]),
+            ("use \"helpers.tc\" as helpers\nuse \"helpers.tc\" as other\nshow(helpers.limit)\nshow(helpers.double(20))\nshow(other.limit)", &["10", "41", "10"]),
+            ("use \"helpers.tc\" as helpers\ndefine p: helpers.Person = helpers.Person { age: 9 }\nshow(p.age)\nmatch p { helpers.Person { age: years } => show(years) }", &["9", "9"]),
+            // Local binding shadows the namespace name afterwards.
+            ("use \"helpers.tc\" as helpers\nshow(helpers.limit)\ndefine helpers = 5\nshow(helpers)", &["10", "5"]),
+            ("use \"sub/a.tc\"\nshow(via(20))", &["51"]),
+            ("use stdlib text as words\nshow(words.shout(\"hi\"))", &["HI!"]),
+        ];
+        for (source, expected) in ok_cases {
+            let mut host = RecordingHost::default();
+            run_source_with_loader(source, &mut host, false, &loader)
+                .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+            assert_eq!(host.lines, *expected, "{source}");
+        }
+        let err_cases: &[(&str, &str)] = &[
+            ("use \"helpers.tc\"\nshow(secret)", codes::UNKNOWN_NAME),
+            (
+                "use \"helpers.tc\" as helpers\nshow(limit)",
+                codes::UNKNOWN_NAME,
+            ),
+            ("use \"helpers.tc\"\nlimit = 3", codes::CANNOT_CHANGE_DEFINE),
+            (
+                "use \"helpers.tc\"\ndefine limit = 3",
+                codes::MODULE_NAME_CLASH,
+            ),
+            ("use \"sub/a.tc\"\nshow(h.limit)", codes::UNKNOWN_NAME),
+            ("use \"change.tc\"", codes::MODULE_TOP_LEVEL),
+        ];
+        for (source, code) in err_cases {
+            let mut host = RecordingHost::default();
+            assert_eq!(
+                run_source_with_loader(source, &mut host, false, &loader)
+                    .unwrap_err()
+                    .code,
+                *code,
+                "{source}"
+            );
+        }
     }
 
     #[test]
