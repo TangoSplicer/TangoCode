@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.102.0 — Fuzz/property + examples in CI
+- Deterministic seeded fuzz (6000 cases, no new deps): token soup + random bytes never panic lexer/parser. Seeded arithmetic property (200 cases) matches Rust.
+- Every example runs in tests with expected output (12 golden + screen denied-safe + modules loader), so CI proves them.
+
 ## 0.101.0 — Stability phase starts: equality completed
 - ADR 0022 + docs/roadmap-to-1.0.md: stable language first, testing woven in, less reliance last; Must list is the 1.0 cut line. Jason: no 1.0 yet.
 - Result/Option/Angle/Duration compare by contents with ==/!=, recursively; functions/tasks/Unit (even nested) are TC204 instead of silently always-false. Semantics + runtime table tests (17 ok / 8 error cases).
