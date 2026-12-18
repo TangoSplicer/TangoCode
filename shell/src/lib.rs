@@ -641,9 +641,9 @@ mod tests {
         assert!(draw_script("draw:beep evil").is_none());
         assert!(draw_script("draw:rect 99999 0 1 1 red").is_none());
         assert!(draw_script("draw:clear pink").is_none());
-        assert!(tap_script(&mut session, "drag:180").contains("rect 145 450"));
-        assert!(tap_script(&mut session, "drag:9999").contains("rect 290 450"));
-        assert!(tap_script(&mut session, "drag:-50").contains("rect 0 450"));
+        assert!(tap_script(&mut session, "drag:180").contains("fillRect(145,450,70,10)"));
+        assert!(tap_script(&mut session, "drag:9999").contains("fillRect(290,450,70,10)"));
+        assert!(tap_script(&mut session, "drag:-50").contains("fillRect(0,450,70,10)"));
         assert!(tap_script(&mut session, "drag:evil").contains("fillRect"));
     }
     #[test]
