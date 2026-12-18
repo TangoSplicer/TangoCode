@@ -1,0 +1,17 @@
+# Game words: plain draw commands as text. The shell validates
+# every number and colour name before drawing on a canvas, so
+# game text can never inject script into the page.
+public function canvas(width: Int, height: Int) -> Text {
+  "<canvas id=game width={width} height={height}></canvas>"
+}
+public function clear(colour: Text) -> Text { "clear {colour}" }
+public function rectangle(x: Int, y: Int, width: Int, height: Int, colour: Text) -> Text {
+  "rect {x} {y} {width} {height} {colour}"
+}
+public function circle(x: Int, y: Int, radius: Int, colour: Text) -> Text {
+  "circle {x} {y} {radius} {colour}"
+}
+public function text(x: Int, y: Int, words: Text, colour: Text) -> Text {
+  "text {x} {y} {colour} {words}"
+}
+public function frame(commands: Text) -> Text { "draw:{commands}" }
