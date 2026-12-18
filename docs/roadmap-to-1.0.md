@@ -59,9 +59,9 @@ Language stability — semantics frozen and written down:
       never panic across JNI.
 
 Testing adequacy:
-- [ ] Fuzz/property harness for lexer/parser (deterministic seed,
+- [x] Fuzz/property harness (0.102.0) for lexer/parser (deterministic seed,
       no new dependency unless justified) + malformed corpus.
-- [ ] Every example and proof app runs in CI with expected output.
+- [x] Every example (0.102.0; proof apps device/CI) and proof app runs in CI with expected output.
 - [ ] Coverage measured at least once; riskiest untested paths
       named and closed or accepted in writing.
 - [ ] Shell/Android: shell tests green in CI every slice; device
