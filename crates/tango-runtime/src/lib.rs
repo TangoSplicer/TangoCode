@@ -4076,4 +4076,120 @@ mod tests {
             vec!["1".to_string(), "2".to_string(), "1".to_string()]
         );
     }
+
+    #[test]
+    fn every_example_runs_with_expected_output() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let cases: &[(&str, &[&str])] = &[
+            ("add.tc", &["9"]),
+            ("hello.tc", &["Jason", "14", "15"]),
+            ("decisions.tc", &["You win", "3", "2", "1", "Done"]),
+            ("functions.tc", &["42", "120"]),
+            ("numerics.tc", &["0.3", "3.5", "1", "2.5", "0.25"]),
+            ("results.tc", &["3.5", "Cannot divide by zero"]),
+            (
+                "calculator.tc",
+                &[
+                    "0.3",
+                    "14",
+                    "9.0",
+                    "1",
+                    "cannot take the square root of a negative number",
+                    "0.5",
+                    "1.0",
+                    "0.5",
+                    "Answer: 42",
+                ],
+            ),
+            (
+                "collections.tc",
+                &[
+                    "Jason is 36",
+                    "Jen is 35",
+                    "3",
+                    "30",
+                    "true",
+                    "[10, 20, 30]",
+                    "36",
+                    "no entry for Nobody in this map (404)",
+                    "Jason matched at 36",
+                    "[Jason, Jen]",
+                    "true",
+                ],
+            ),
+            (
+                "text.tc",
+                &[
+                    "Hello Jason, score 15",
+                    "literal {braces}",
+                    "a + b + c",
+                    "padded",
+                    "TANGO",
+                    "true",
+                    "Tango",
+                    "43",
+                ],
+            ),
+            (
+                "async.tc",
+                &[
+                    "making toast meanwhile",
+                    "kettle boiled",
+                    "this task was never started — use `start` before `await`",
+                ],
+            ),
+            (
+                "closures-events.tc",
+                &["42", "30", "[2, 4, 6]", "[3, 4]", "true", "after fired"],
+            ),
+            ("stdlib-namespaces.tc", &["HELLO!", "mine", "120", "2"]),
+        ];
+        for (name, expected) in cases {
+            let src = std::fs::read_to_string(dir.join(name)).unwrap();
+            let (result, lines) = run(&src);
+            assert!(result.is_ok(), "{name}: {result:?}");
+            assert_eq!(
+                lines,
+                expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+        // screen.tc needs file permission: denied host must fail safely, not write.
+        let src = std::fs::read_to_string(dir.join("screen.tc")).unwrap();
+        let (result, lines) = run(&src);
+        assert!(result.is_ok(), "screen: {result:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("not allowed")),
+            "screen denied: {lines:?}"
+        );
+        // modules example via loader
+        let main = std::fs::read_to_string(dir.join("modules/main.tc")).unwrap();
+        let mut host = RecordingHost::default();
+        let base = dir.join("modules");
+        let result = run_source_with_loader(&main, &mut host, true, &|path| {
+            std::fs::read_to_string(base.join(path)).ok()
+        });
+        assert!(result.is_ok(), "modules: {result:?}");
+        assert_eq!(host.lines, vec!["42".to_string()]);
+    }
+
+    #[test]
+    fn seeded_arithmetic_property_matches_rust() {
+        let mut state: u64 = 0x0102_0304_0506_0708;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 33) % 2001) as i64 - 1000
+        };
+        for _ in 0..200 {
+            let (a, b, c) = (next(), next(), next());
+            let src = format!("show({a} + {b} * {c})\nshow(({a} - {b}) * {c})");
+            let (result, lines) = run(&src);
+            assert!(result.is_ok(), "{src}: {result:?}");
+            assert_eq!(
+                lines,
+                vec![(a + b * c).to_string(), ((a - b) * c).to_string()],
+                "{src}"
+            );
+        }
+    }
 }
