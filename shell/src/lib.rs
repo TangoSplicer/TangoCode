@@ -72,7 +72,7 @@ pub fn breakout_html_with_status(status: &str) -> String {
          <div><button onclick=\"sendTap('left')\">Left</button><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('right')\">Right</button></div>\
          <p class=status id=status>{status}</p>\
          <script>function sendTap(l){{if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
-         var timer=null;function startGame(){{sendTap('start');if(!timer){{timer=setInterval(function(){{sendTap('frame')}},50)}}}}</script>"
+         var timer=null;function startGame(){{sendTap('start');if(!timer){{timer=setInterval(function(){{sendTap('frame')}},50)}}}}var cv=document.getElementById('game');function drag(e){{var r=cv.getBoundingClientRect();var cx=(e.touches?e.touches[0].clientX:e.clientX);var x=Math.round((cx-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}cv.addEventListener('touchmove',function(e){{e.preventDefault();drag(e)}},{{passive:false}});cv.addEventListener('mousemove',function(e){{if(e.buttons){{drag(e)}}}});cv.addEventListener('touchstart',drag);cv.addEventListener('mousedown',drag);</script>"
     )
 }
 pub fn breakout_html() -> String {
@@ -120,6 +120,13 @@ pub fn draw_script(line: &str) -> Option<String> {
                     "x.fillStyle='{colour}';x.fillText(\"{}\",{a},{b});",
                     escape_js(&words.join(" "))
                 ));
+            }
+            ["beep", freq] => {
+                let freq = int_token(freq)?;
+                if !(50..=2000).contains(&freq) {
+                    return None;
+                }
+                js.push_str(&format!("try{{var A=window.AudioContext||window.webkitAudioContext;if(A){{window._ac=window._ac||new A();var o=window._ac.createOscillator();var g=window._ac.createGain();o.frequency.value={freq};g.gain.value=0.05;o.connect(g);g.connect(window._ac.destination);o.start();o.stop(window._ac.currentTime+0.07)}}}}catch(e){{}}"));
             }
             _ => return None,
         }
@@ -626,6 +633,18 @@ mod tests {
         };
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         assert!(tap_script(&mut session, "frame").contains("arc(183,296,8"));
+        assert!(html.contains("touchmove") && html.contains("drag:"));
+        assert!(draw_script("draw:beep 880")
+            .unwrap()
+            .contains("frequency.value=880"));
+        assert!(draw_script("draw:beep 99999").is_none());
+        assert!(draw_script("draw:beep evil").is_none());
+        assert!(draw_script("draw:rect 99999 0 1 1 red").is_none());
+        assert!(draw_script("draw:clear pink").is_none());
+        assert!(tap_script(&mut session, "drag:180").contains("rect 145 450"));
+        assert!(tap_script(&mut session, "drag:9999").contains("rect 290 450"));
+        assert!(tap_script(&mut session, "drag:-50").contains("rect 0 450"));
+        assert!(tap_script(&mut session, "drag:evil").contains("fillRect"));
     }
     #[test]
     fn breadcrumb_path_prefers_override_then_android_then_home() {
