@@ -2348,9 +2348,24 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
                 _ => Err(type_error(span)),
             };
         }
+        // Equality-only value types (0.101.0): Result/Option
+        // compare by contents across variants (success vs
+        // failure, some vs none); Angle/Duration by amount.
+        // Semantics has already rejected functions/tasks/Unit
+        // nested inside, so Value equality is honest here.
         (Value::List(_), Value::List(_))
         | (Value::Map(_), Value::Map(_))
-        | (Value::Record(..), Value::Record(..)) => {
+        | (Value::Record(..), Value::Record(..))
+        | (Value::Success(_), Value::Success(_))
+        | (Value::Success(_), Value::Failure(_))
+        | (Value::Failure(_), Value::Success(_))
+        | (Value::Failure(_), Value::Failure(_))
+        | (Value::Some(_), Value::Some(_))
+        | (Value::Some(_), Value::None)
+        | (Value::None, Value::Some(_))
+        | (Value::None, Value::None)
+        | (Value::Angle(_), Value::Angle(_))
+        | (Value::Duration(_), Value::Duration(_)) => {
             return match op {
                 BinaryOp::Equal => Ok(Value::Bool(left == right)),
                 BinaryOp::NotEqual => Ok(Value::Bool(left != right)),
@@ -3009,6 +3024,28 @@ mod tests {
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lines, vec!["42", "0", "99"]);
+    }
+
+    #[test]
+    fn result_option_and_value_equality_runs() {
+        let cases: &[(&str, &str)] = &[
+            ("define a: Result<Int, Text> = success(1)\ndefine b: Result<Int, Text> = success(1)\nshow(a == b)", "true"),
+            ("define a: Result<Int, Text> = success(1)\ndefine b: Result<Int, Text> = failure(\"no\")\nshow(a == b)", "false"),
+            ("define a: Result<Int, Text> = failure(\"no\")\ndefine b: Result<Int, Text> = failure(\"no\")\nshow(a != b)", "false"),
+            ("define a: Option<Int> = some(1)\ndefine b: Option<Int> = none\nshow(a == b)", "false"),
+            ("define a: Option<Int> = none\ndefine b: Option<Int> = none\nshow(a == b)", "true"),
+            ("define a: Option<Option<Int>> = some(none)\ndefine b: Option<Option<Int>> = some(some(1))\nshow(a == b)", "false"),
+            ("define a: List<Option<Int>> = [some(1), none]\nshow(a == a)", "true"),
+            ("record Person { name: Text }\ndefine a: Option<Person> = some(Person { name: \"Jason\" })\ndefine b: Option<Person> = some(Person { name: \"Jason\" })\nshow(a == b)", "true"),
+            ("show(degrees(30) == degrees(30))", "true"),
+            ("show(seconds(2) == milliseconds(2000))", "true"),
+            ("show(seconds(2) != seconds(3))", "true"),
+        ];
+        for (source, expected) in cases {
+            let (result, lines) = run(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert_eq!(lines, vec![expected.to_string()], "{source}");
+        }
     }
 
     #[test]
