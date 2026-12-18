@@ -66,7 +66,7 @@ pub fn breakout_html_with_status(status: &str) -> String {
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Breakout</title>\
-         <style>body{{font-family:sans-serif;margin:1rem;text-align:center}}canvas{{background:black;max-width:100%}}.status{{color:gray}}button{{font-size:1.4rem;padding:1rem 1.4rem;margin:.3rem}}</style>\
+         <style>body{{font-family:sans-serif;margin:1rem;text-align:center}}canvas{{background:black;width:90vw;max-width:360px}}.status{{color:gray}}button{{font-size:1.4rem;padding:1rem 1.4rem;margin:.3rem}}</style>\
          <h1>Breakout</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
          <div><button onclick=\"sendTap('left')\">Left</button><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('right')\">Right</button></div>\
@@ -571,7 +571,7 @@ mod tests {
     fn tap_script_runs_on_big_stack_and_reports() {
         let mut session = {
             let mut host = RecordingHost::default();
-            tango_runtime::Session::start(BREAKOUT_SOURCE, &mut host).ok()
+            tango_runtime::Session::start(CALCULATOR_SOURCE, &mut host).ok()
         };
         assert!(session.is_some());
         for tap in ["7", "+", "8"] {
