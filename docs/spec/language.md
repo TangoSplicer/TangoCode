@@ -1,0 +1,47 @@
+# TangoCode language specification (start)
+
+Status: **started 0.103.0, not complete.** This is the stability-phase
+spec the roadmap requires; sections marked TODO are not yet frozen
+and must not be relied on. Where this disagrees with live code and
+tests, code wins and this file is fixed in the same slice.
+
+## Words
+
+`define` (never changes), `change` (may change), `show(value)`,
+`ask("...")`, `function name(x: Int) -> Int { ... }` (final
+expression is the result; `return` exits early), `if`/`else`,
+`while`, `for each`, `break`, `continue`, `match` with `=>`,
+`success`/`failure`, `some`/`none`, `try`, `when`, tasks
+`prepare`/`start`/`stop`/`await`, `use "file.tc"`, `use stdlib text`,
+`public`, `record`, `allow files`, `and`/`or`/`not`, `true`/`false`.
+Comments: `#` and `//` both lex — spelling decision still Jason's,
+not frozen. TODO: full grammar productions.
+
+## Types
+
+Int (checked, overflow is TC101, never wraps), Decimal (exact,
+division always Decimal), Float64 (explicit only, no silent mixing),
+Text (interpolation `"Hello {name}"`), Bool, List, Map (Text/Int
+keys), records, Result<T, E>, Option<T>, Angle (degrees/radians),
+Duration, Unit. No silent lossy conversion. Equality by contents
+incl. Result/Option/Angle/Duration (0.101.0); functions/tasks/Unit
+cannot be compared (TC204). TODO: inference rules, Function type.
+
+## Bounds (tested)
+
+Fuel/step limit TC102, call depth TC103, parser nesting TC006,
+list/map/text growth TC108, module count/depth TC225, file paths
+stay in the program folder. Malformed input gives a diagnostic,
+never a panic (fuzz-proven 0.102.0).
+
+## Diagnostics
+
+First error only. Every code: TC001, TC002, TC003, TC004, TC005, TC006, TC007, TC008, TC009, TC010, TC011, TC012, TC013, TC014, TC015, TC016, TC017, TC018, TC019, TC101, TC102, TC103, TC104, TC105, TC106, TC107, TC108, TC109, TC201, TC202, TC203, TC204, TC205, TC206, TC207, TC208, TC209, TC210, TC211, TC212, TC213, TC214, TC215, TC216, TC217, TC218, TC219, TC220, TC221, TC222, TC223, TC224, TC225, TC226, TC227, TC228, TC229.
+Full plain explanations and retired marks: docs/errors.md
+(`tango explain <code>` prints the same text).
+
+## TODO before this spec can freeze
+
+Grammar productions; inference; module namespacing/public constants;
+stdlib surface per module; async/task semantics detail; comment
+spelling; guide v0.3 refresh to match.
