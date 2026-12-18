@@ -10,6 +10,7 @@ change paddle_x = 145
 change score = 0
 change lives = 3
 change playing = false
+change pending_beep = 0
 change bricks: List<Int> = []
 change setup_i = 0
 while setup_i < 24 {
@@ -42,6 +43,10 @@ function draw() -> Unit {
   if not playing {
     commands = commands + ";" + game.text(110, 260, "Tap Start", "white")
   }
+  if pending_beep > 0 {
+    commands = commands + ";" + game.beep(pending_beep)
+    pending_beep = 0
+  }
   show(game.frame(commands))
 }
 function step() -> Unit {
@@ -53,12 +58,15 @@ function step() -> Unit {
   ball_y = ball_y + ball_dy
   if ball_x < 8 or ball_x > 352 {
     ball_dx = 0 - ball_dx
+    pending_beep = 440
   }
   if ball_y < 8 {
     ball_dy = 0 - ball_dy
+    pending_beep = 440
   }
   if ball_dy > 0 and ball_y + 8 >= 450 and ball_y < 465 and ball_x >= paddle_x and ball_x <= paddle_x + 70 {
     ball_dy = 0 - ball_dy
+    pending_beep = 660
   }
   change row = 0
   while row < 4 {
@@ -71,6 +79,7 @@ function step() -> Unit {
         bricks[index] = 0
         score = score + 10
         ball_dy = 0 - ball_dy
+        pending_beep = 880
       }
       col = col + 1
     }
@@ -81,6 +90,7 @@ function step() -> Unit {
   }
   if ball_y > 480 {
     lives = lives - 1
+    pending_beep = 220
     playing = false
     ball_x = 180
     ball_y = 300
@@ -109,6 +119,16 @@ function on_tap(label: Text) -> Unit {
     paddle_x = paddle_x + 24
     if paddle_x > 290 {
       paddle_x = 290
+    }
+    draw()
+  } else if starts_with(label, "drag:") {
+    match parse_int(replace(label, "drag:", "")) {
+      success(x) => {
+        paddle_x = x - 35
+        if paddle_x < 0 { paddle_x = 0 }
+        if paddle_x > 290 { paddle_x = 290 }
+      }
+      failure(problem) => { }
     }
     draw()
   } else if label == "frame" {
