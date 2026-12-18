@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.98.0 — Consistent signing proof
+- Version bump only to prove consistent Android signing: Jason created his keystore and set all four TANGO_* GitHub Actions secrets on 18 Dec 2026, so CI should sign with his key instead of the ephemeral debug keystore. First consistently-signed install needs one uninstall over the old debug-signed app; later builds should update over it. No language changes.
+
 ## 0.97.0 — Own minimal Android host
 - Breadcrumb proved panic cannot-unwind at wry/tao JNI IPC. Android drops wry/tao (ADR 0020): Kotlin MainActivity WebView, loadDataWithBaseURL, Tango.tap JavascriptInterface to UI thread to JNI nativeTap, evaluateJavascript. Rust catch_unwind, never panic across JNI. Desktop wry/tao unchanged.
 
