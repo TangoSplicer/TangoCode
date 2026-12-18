@@ -1,0 +1,100 @@
+# Roadmap to TangoCode 1.0 — stability phase
+
+Started 18 Dec 2026 at Jason's direction, after v0.100.0 Breakout
+(device-verified). Jason: finish implementing, get the language to
+stable ground, reduce reliance on other languages, adequate testing
+across all areas. Jason also said **no to 1.0 yet** — realistically
+not there. This file is the cut line that stops "finish" sprawling
+forever: 1.0 means the **Must** list below is done and proven;
+anything not on it is after 1.0 by default.
+
+Order is binding (ADR 0022): **stable language first, testing woven
+in, less reliance last where possible.** Self-hosting an unstable
+language means rewriting twice.
+
+## Audit at 0.100.0 (evidence, not memory)
+
+Core: 4 Rust crates, zero external dependencies, 127 tests
+(syntax 32, semantics 28, runtime 50, CLI 17) + 9 shell tests.
+Proofs done: calculator, notes app, Android APK (own Kotlin host,
+consistent signing, update-over), Breakout 2D (drag + sound).
+
+| Area | State at 0.100 | Gap |
+|---|---|---|
+| Inference | Local `define`/`change` infer from first value; annotations checked | Function/closure params + returns always explicit; no private-function inference; no `Function<...>` annotation; empty list/map need expected type and context does not propagate everywhere (e.g. map values) |
+| Equality | Int/Text/Bool/List/Map/Record + numeric mixes | Result/Option/Angle/Duration rejected by semantics though runtime could compare them; nested function/task equality silently always-false. **Fixed 0.101.0** |
+| Modules | `use "file.tc"`, `public`, cycles/limits/clash diagnostics, stdlib namespaces (`use stdlib text`) | User modules flat-named only (no `helpers.double`); no `public define` constants; no re-export; no parent-directory imports; no packages/versioning |
+| Errors | TC001–TC019, TC101–TC109, TC201–TC229; plain teaching wording; golden table (25 cases) | TC217/TC218/TC221/TC226 are retired experimental codes kept only for `explain`; no single diagnostic catalogue/spec; wording consistency unaudited across all codes; first-error-only |
+| Comments | `#` and `//` both lex | Dual spelling unsettled (Jason flagged 16 Dec; no keep/revert decision). One-way beginner simplicity vs familiarity |
+| Stdlib | In TangoCode: text, collections, maths, screen, game, demo | Small and Int-heavy (collections helpers are `List<Int>` only — no generics); Option unused in stdlib; `first`/`last`/`remove` return Result, not Option; no dates/JSON/random; demo not a namespace |
+| Testing | Table-driven batches, malformed-input table, golden diagnostics, async/session/shell tests, CI Linux x86-64+ARM64/Windows/Android-target/APK | **No fuzz/property tests**; examples (13 files) not run in CI except `add.tc`; shell tests CI-only (no local GTK); Android host Kotlin untested except by device; async tests use real short waits (no deterministic scheduler); coverage unmeasured |
+| Reliance | Stdlib + proof apps + formatter/test tools in TangoCode; core zero-dep Rust | Compiler/interpreter/CLI Rust; desktop wry+tao; Android Kotlin/JNI + JS canvas/page glue; Gradle/cargo-apk build chain |
+| Language surface | Result/Option/match/try, records, closures, async prepare/start/stop/await, when, allow files | No dynamic objects/`?.`; no user generics; no user overloads (parked); expression-`if` only as final if/else; memory collector undecided; total heap budget open; symlink sandbox untested |
+
+## Must for 1.0 (the cut line)
+
+Language stability — semantics frozen and written down:
+- [ ] Language spec document: grammar, types, every word, every
+      diagnostic code with example. Guide v0.3 refreshed to match.
+- [ ] Comment spelling decided by Jason (`#` only, `//` only, or
+      both with `#` taught first) and locked.
+- [ ] Equality complete and consistent (0.101.0 slice; verify no
+      other value type is left inconsistent).
+- [ ] Inference decision: private-function inference and/or
+      `Function<...>` annotation — build it or explicitly defer
+      past 1.0 in an ADR. Empty-collection context propagation
+      fixed or documented as a rule with teaching diagnostics.
+- [ ] Module story decided for 1.0: user namespaces, public
+      constants, parent imports — build the minimum a large
+      multi-module app needs; packages/registry stay after 1.0
+      unless the scale proof demands them.
+- [ ] Error consistency pass: every TC code reachable, worded in
+      one plain sentence, catalogued, golden-tested; retired
+      codes marked retired.
+- [ ] Stdlib minimum: Option used where it fits (or ADR why not),
+      collections helpers not Int-only where generics allow, each
+      stdlib module example-tested.
+- [ ] Security/safety bounds stated and tested: fuel, memory,
+      path sandbox incl. symlinks, no panic on malformed input,
+      never panic across JNI.
+
+Testing adequacy:
+- [ ] Fuzz/property harness for lexer/parser (deterministic seed,
+      no new dependency unless justified) + malformed corpus.
+- [ ] Every example and proof app runs in CI with expected output.
+- [ ] Coverage measured at least once; riskiest untested paths
+      named and closed or accepted in writing.
+- [ ] Shell/Android: shell tests green in CI every slice; device
+      proof per release stays the rule.
+
+Less reliance (only on the frozen language):
+- [ ] Tools in TangoCode where they pass the same tests
+      (formatter/test runner already; extend, don't duplicate).
+- [ ] Compiler front end (lexer/parser) in TangoCode behind the
+      same test suite; Rust remains bootstrap until parity proven.
+- [ ] Shell glue shrunk to the narrow boundary (ADR 0018);
+      calculator page generated from `screen.tc`, no Rust drift.
+
+Release gate:
+- [ ] 1.0 only when Must list is checked, CI green on final head,
+      Jason device-verified, records current. Tagging rule unchanged.
+
+## Should (only if a Must item needs it)
+
+- Deterministic async scheduler/clock for tests.
+- Bytecode VM **only if** measured frame/benchmark numbers demand.
+- Large multi-module scale proof app (also tests module story).
+- Breadcrumb keep/remove decision; keystore backup confirmed.
+
+## Explicitly after 1.0 (parked, do not build early)
+
+3D, package registry, dynamic objects/`?.`, user generics beyond
+stdlib need, user overloads, native compilation/JIT, hot reload,
+AI-native compilation, CLA (flag before any outside contribution),
+trademark, licence change.
+
+## First slice
+
+0.101.0: Result/Option/Angle/Duration equality by contents,
+recursively; functions/tasks/Unit (even nested) are a type error
+instead of always-false. Semantics + runtime table tests.
