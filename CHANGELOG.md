@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.100.0 — Breakout drag, sound, hardening
+- Canvas touch/mouse drag paddle (validated coords, clamped), beep on wall/paddle/brick/life via validated draw command (50-2000Hz), hardening tests edges/collision/lives/invalid draw. Jason: no 1.0 yet.
+
 ## 0.99.0 — Breakout slice 1
 - 2D proof starts (ADR 0021): stdlib game words, Breakout in TangoCode (ball/paddle/bricks/score/lives), canvas draw protocol validated by shell, 50ms frame taps. Bundled app switches calculator to Breakout; calculator retained. No sound/drag yet, 20fps slice not 60fps claim.
 
