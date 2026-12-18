@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.103.0 — Error catalogue + spec start
+- All 57 TC codes catalogued in code (single source), docs/errors.md and docs/spec/language.md; tango explain now covers every code incl. retired TC217/TC218/TC221/TC226 marked retired. Permanent test keeps code/docs/spec in step.
+- Language spec started honestly (words/types/bounds/diagnostics; TODOs named, not frozen).
+
 ## 0.102.0 — Fuzz/property + examples in CI
 - Deterministic seeded fuzz (6000 cases, no new deps): token soup + random bytes never panic lexer/parser. Seeded arithmetic property (200 cases) matches Rust.
 - Every example runs in tests with expected output (12 golden + screen denied-safe + modules loader), so CI proves them.
