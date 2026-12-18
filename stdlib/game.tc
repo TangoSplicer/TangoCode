@@ -14,4 +14,5 @@ public function circle(x: Int, y: Int, radius: Int, colour: Text) -> Text {
 public function text(x: Int, y: Int, words: Text, colour: Text) -> Text {
   "text {x} {y} {colour} {words}"
 }
+public function beep(frequency: Int) -> Text { "beep {frequency}" }
 public function frame(commands: Text) -> Text { "draw:{commands}" }
