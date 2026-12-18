@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use tango_runtime::{
     check_source_with_loader_packs, run_source_with_loader_packs, Host, StdoutHost,
 };
-use tango_syntax::Diagnostic;
+use tango_syntax::{codes, Diagnostic};
 
 const USAGE: &str = "\
 TangoCode — a beginner-approachable programming language (early development)
@@ -363,24 +363,12 @@ fn fix(path: &str) -> ExitCode {
     }
 }
 fn explain(code: &str) -> ExitCode {
-    let text = match code.to_uppercase().as_str() {
-        "TC201" => "Unknown name. Check the spelling, or define it first with `define name = ...`.",
-        "TC202" => "You tried to change a `define` value. `define` never changes; use `change` if it needs to. `tango fix` can do this for you.",
-        "TC203" => "That name is already defined here. Pick a new name or remove one.",
-        "TC204" => "Types do not match. TangoCode never silently converts; convert explicitly, e.g. Decimal(x).",
-        "TC208" => "A condition must be true or false (Bool), not a number or text.",
-        "TC210" => "A function's final expression must match its declared `-> Type`.",
-        "TC211" => "Wrong arguments in a call — check how many values it takes and their types.",
-        "TC214" => "A `match` must cover every case: success and failure, or some and none.",
-        "TC228" => "`some`/`none` need the full Option type — annotate it, like `define answer: Option<Int> = none`.",
-        "TC229" => "An Option cannot be ignored or shown. `match` it with `some(name)` and `none`.",
-        "TC215" => "A Result cannot be ignored. `match` it, or pass it on with `try`.",
-        "TC108" => "A list, map or text grew too large and was stopped to protect memory. Lists/maps hold at most 1,000,000 items; text at most 10,000,000 bytes.",
-        "TC109" => "Something went wrong inside TangoCode itself — a TangoCode bug, not your code.",
-        "TC226" => "Tasks used to be experimental; they are stable now. Just run it.",
-        _ => { println!("I don't have an explanation for `{code}` yet. The error message itself should say what to do."); return ExitCode::SUCCESS; }
-    };
-    println!("{code}: {text}");
+    match codes::explain_code(code) {
+        Some(text) => println!("{}: {text}", code.to_uppercase()),
+        None => println!(
+            "I don't have an explanation for `{code}` yet. The error message itself should say what to do."
+        ),
+    }
     ExitCode::SUCCESS
 }
 fn help_word(word: &str) -> ExitCode {
