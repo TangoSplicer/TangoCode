@@ -305,6 +305,7 @@ fn check_statement(
             name_span,
             annotation,
             value,
+            ..
         } => define_binding(
             name,
             *name_span,
@@ -1711,6 +1712,22 @@ fn type_of(
                 field,
                 span,
             }) => {
+                // Namespaced module constant: `helpers.limit` is a
+                // merged define named "helpers.limit", not a record
+                // field. Only when no local binding shadows the
+                // namespace name, so record fields keep working.
+                if let Expr::Name {
+                    name: namespace, ..
+                } = target.as_ref()
+                {
+                    let qualified = format!("{namespace}.{field}");
+                    if !scope.iter().any(|s| s.contains_key(namespace))
+                        && scope.iter().any(|s| s.contains_key(&qualified))
+                    {
+                        types.push(lookup(&qualified, *span, scope, functions, false)?.ty);
+                        continue;
+                    }
+                }
                 require_experimental(*span)?;
                 let target_type = type_of(target, scope, functions, enclosing_return)?;
                 match target_type {
