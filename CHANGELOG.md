@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.104.0 — Modules minimum: public define + namespaces
+- Module top level may contain define: `public define limit = 10` exports an immutable constant, plain define stays private. `public change` rejected; module change is TC223.
+- Opt-in namespace `use "helpers.tc" as helpers` (helpers.double / helpers.limit / helpers.Person type, value and pattern); flat use unchanged; `use stdlib text as words` aliases stdlib. Same file under two namespaces = two copies, same namespace merges once. No re-export; parent imports tested; scope-aware renaming so locals shadow module names. ADR 0023.
+
 ## 0.103.0 — Error catalogue + spec start
 - All 57 TC codes catalogued in code (single source), docs/errors.md and docs/spec/language.md; tango explain now covers every code incl. retired TC217/TC218/TC221/TC226 marked retired. Permanent test keeps code/docs/spec in step.
 - Language spec started honestly (words/types/bounds/diagnostics; TODOs named, not frozen).
