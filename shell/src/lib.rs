@@ -120,6 +120,16 @@ pub fn draw_script(line: &str) -> Option<String> {
                     "x.fillStyle='{colour}';x.fillText(\"{}\",{a},{b});",
                     escape_js(&words.join(" "))
                 ));
+                // The page heading mirrors the game's score line.
+                // It was static HTML ("Score 0 Lives 3") and never
+                // updated, so lives looked stuck at 3 on device
+                // even though the program decremented them.
+                if let ["Score", score, "Lives", lives] = words {
+                    let (score, lives) = (int_token(score)?, int_token(lives)?);
+                    js.push_str(&format!(
+                        "document.getElementById('display').textContent=\"Score {score} Lives {lives}\";"
+                    ));
+                }
             }
             ["beep", freq] => {
                 let freq = int_token(freq)?;
@@ -648,6 +658,15 @@ mod tests {
         assert!(draw_script("draw:beep evil").is_none());
         assert!(draw_script("draw:rect 99999 0 1 1 red").is_none());
         assert!(draw_script("draw:clear pink").is_none());
+        // Score line updates the page heading, not only canvas:
+        // static heading made lives look stuck at 3 on device.
+        let score_script =
+            draw_script("draw:clear black;text 10 25 white Score 20 Lives 2").unwrap();
+        assert!(
+            score_script.contains("getElementById('display').textContent=\"Score 20 Lives 2\""),
+            "{score_script}"
+        );
+        assert!(draw_script("draw:text 10 25 white Score evil Lives 2").is_none());
         assert!(tap_script(&mut session, "drag:180").contains("fillRect(145,450,70,10)"));
         assert!(tap_script(&mut session, "drag:9999").contains("fillRect(290,450,70,10)"));
         assert!(tap_script(&mut session, "drag:-50").contains("fillRect(0,450,70,10)"));
