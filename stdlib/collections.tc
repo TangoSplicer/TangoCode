@@ -36,3 +36,21 @@ public function reversed_numbers(numbers: List<Int>) -> List<Int> {
   while i >= 0 { out = append(out, numbers[i]); i = i - 1 }
   out
 }
+public function maybe_largest(numbers: List<Int>) -> Option<Int> {
+  if length(numbers) == 0 { return none }
+  change best = numbers[0]
+  for each n in numbers { if n > best { best = n } }
+  some(best)
+}
+public function maybe_smallest(numbers: List<Int>) -> Option<Int> {
+  if length(numbers) == 0 { return none }
+  change best = numbers[0]
+  for each n in numbers { if n < best { best = n } }
+  some(best)
+}
+public function sum_decimals(numbers: List<Decimal>) -> Decimal {
+  change total: Decimal = 0
+  for each n in numbers { total = total + n }
+  total
+}
+public function reversed_text(words: List<Text>) -> List<Text> { reverse(words) }
