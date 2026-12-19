@@ -4282,6 +4282,31 @@ mod tests {
             }
         }
         assert!(beeps > 0, "bounce/brick beeps expected");
+        // Lives drop 3 -> 2 -> 1 -> 0 with paddle left alone,
+        // then Start resets to 3. Regression: lives looked stuck
+        // at 3 on device (static page heading, fixed in shell).
+        let mut host = RecordingHost::default();
+        let mut game = Session::start(source, &mut host).expect("start");
+        for expected_lives in [2, 1, 0] {
+            game.tap("start", &mut host).unwrap();
+            let mut dropped = false;
+            for _ in 0..1000 {
+                game.tap("frame", &mut host).unwrap();
+                let line = host.lines.last().unwrap();
+                if line.contains(&format!("Lives {expected_lives}")) {
+                    assert!(line.contains("Tap Start"), "{line}");
+                    dropped = true;
+                    break;
+                }
+            }
+            assert!(dropped, "lives never reached {expected_lives}");
+        }
+        game.tap("start", &mut host).unwrap();
+        assert!(
+            host.lines.last().unwrap().contains("Score 0 Lives 3"),
+            "{}",
+            host.lines.last().unwrap()
+        );
     }
 
     #[test]
