@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.106.0 — Stdlib minimum: Option for absence
+- Generic `maybe_first`/`maybe_last` return Option, generic `reverse`; first/last/remove keep Result. Collections gains maybe_largest/maybe_smallest/sum_decimals/reversed_text. Every stdlib module example-tested. ADR 0025.
+
 ## 0.105.0 — Inference decision: Function type annotation
 - `Function<(Int) -> Int>` type written in annotations, parameters, results and nested types; mismatches teach. Closure as a function final expression now parses.
 - ADR 0024: locals infer, function contracts stay explicit for 1.0, private-function inference deferred past 1.0.
