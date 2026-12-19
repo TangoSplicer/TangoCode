@@ -467,17 +467,28 @@ pub trait Host {
     fn allow_files(&self) -> bool {
         false
     }
+    /// Folder file access is sandboxed to. Hosts running a
+    /// program file set this to that program's folder.
+    fn file_root(&self) -> std::path::PathBuf {
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+    }
 }
 
 /// Host that writes to standard output (used by the CLI).
 #[derive(Default)]
 pub struct StdoutHost {
     pub allow_files: bool,
+    pub file_root: Option<std::path::PathBuf>,
 }
 
 impl Host for StdoutHost {
     fn allow_files(&self) -> bool {
         self.allow_files
+    }
+    fn file_root(&self) -> std::path::PathBuf {
+        self.file_root
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()))
     }
     fn print_line(&mut self, text: &str) {
         use std::io::Write;
@@ -488,7 +499,9 @@ impl Host for StdoutHost {
         print!("{prompt}");
         let _ = std::io::stdout().flush();
         let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
+        use std::io::{BufRead, Read};
+        let mut bounded = std::io::stdin().lock().take((MAX_TEXT_BYTES + 2) as u64);
+        match bounded.read_line(&mut line) {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
         }
@@ -526,6 +539,46 @@ pub const MAX_STATEMENTS: usize = 50_000_000;
 /// heap budget (documented limitation).
 pub const MAX_LIST_ITEMS: usize = 1_000_000;
 pub const MAX_TEXT_BYTES: usize = 10_000_000;
+
+/// Resolve a program-supplied file path inside `root`, or None
+/// if it escapes. Plain relative names/subfolders only: no
+/// absolute, drive, UNC, backslash or `..` forms, and no symlink
+/// component is followed (a link inside the folder pointing out
+/// was an escape before 0.107.0). Residual risk: a local attacker
+/// swapping a path for a link between check and open (TOCTOU) —
+/// documented in the threat model, not claimed solved.
+fn sandbox_path(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+    if path.is_empty() || path.contains(['\\', '\0', ':']) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in std::path::Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_os_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut candidate = root.clone();
+    for part in &parts {
+        candidate.push(part);
+        if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+        }
+    }
+    if let Ok(real) = candidate.canonicalize() {
+        if !real.starts_with(&root) {
+            return None;
+        }
+    }
+    Some(candidate)
+}
 
 fn memory_limit(span: Span, what: &str) -> Diagnostic {
     Diagnostic::new(
@@ -1968,7 +2021,11 @@ fn builtin<'e>(
             _ => return Err(type_error(span)),
         },
         "read_file" | "write_file" | "append_file" | "file_exists" => {
-            if !host.lock().unwrap_or_else(|e| e.into_inner()).allow_files() {
+            let (allowed, root) = {
+                let host = host.lock().unwrap_or_else(|e| e.into_inner());
+                (host.allow_files(), host.file_root())
+            };
+            if !allowed {
                 let message = "files are not allowed — add `allow files` at the top of the program and agree when asked";
                 if name == "file_exists" {
                     return Ok(Value::Bool(false));
@@ -1978,36 +2035,68 @@ fn builtin<'e>(
             let Value::Text(path) = &args[0] else {
                 return Err(type_error(span));
             };
-            // Path sandbox: programs stay in their own folder.
-            if path.starts_with('/') || path.contains("..") {
+            let Some(resolved) = sandbox_path(&root, path) else {
                 if name == "file_exists" {
                     return Ok(Value::Bool(false));
                 }
                 return Ok(failure(
-                    "files must stay in this program's folder — use a plain file name",
+                    "files must stay in this program's folder — use a plain file name, with no links out",
                 ));
-            }
+            };
             match name {
-                "file_exists" => Value::Bool(std::path::Path::new(path).exists()),
-                "read_file" => match std::fs::read_to_string(path) {
-                    Ok(text) if text.len() > MAX_TEXT_BYTES => {
-                        failure("that file is too large to read into memory")
+                "file_exists" => Value::Bool(
+                    std::fs::metadata(&resolved)
+                        .map(|m| m.is_file())
+                        .unwrap_or(false),
+                ),
+                "read_file" => {
+                    use std::io::Read;
+                    let opened = std::fs::File::open(&resolved).and_then(|file| {
+                        if file.metadata().map(|m| m.len()).unwrap_or(0) > MAX_TEXT_BYTES as u64 {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "too large",
+                            ));
+                        }
+                        let mut bytes = Vec::new();
+                        file.take((MAX_TEXT_BYTES + 1) as u64)
+                            .read_to_end(&mut bytes)?;
+                        String::from_utf8(bytes).map_err(|_| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, "not text")
+                        })
+                    });
+                    match opened {
+                        Ok(text) if text.len() > MAX_TEXT_BYTES => {
+                            failure("that file is too large to read into memory")
+                        }
+                        Ok(text) => Value::Success(Box::new(Value::Text(text))),
+                        Err(error) if error.to_string() == "too large" => {
+                            failure("that file is too large to read into memory")
+                        }
+                        Err(error) => failure(&format!("could not read `{path}`: {error}")),
                     }
-                    Ok(text) => Value::Success(Box::new(Value::Text(text))),
-                    Err(error) => failure(&format!("could not read `{path}`: {error}")),
-                },
+                }
                 _ => {
                     let Value::Text(text) = &args[1] else {
                         return Err(type_error(span));
                     };
+                    if text.len() > MAX_TEXT_BYTES {
+                        return Err(memory_limit(span, "text"));
+                    }
+                    if name == "append_file" {
+                        let existing = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
+                        if existing.saturating_add(text.len() as u64) > MAX_TEXT_BYTES as u64 {
+                            return Ok(failure("that file would grow too large"));
+                        }
+                    }
                     let result = if name == "write_file" {
-                        std::fs::write(path, text)
+                        std::fs::write(&resolved, text)
                     } else {
                         use std::io::Write;
                         std::fs::OpenOptions::new()
                             .create(true)
                             .append(true)
-                            .open(path)
+                            .open(&resolved)
                             .and_then(|mut file| file.write_all(text.as_bytes()))
                     };
                     match result {
@@ -3827,6 +3916,150 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains('e'), "scientific display: {}", lines[0]);
         assert!(lines[0].len() < 40, "short display: {}", lines[0]);
+    }
+
+    #[test]
+    fn file_sandbox_bounds_and_symlinks() {
+        struct FileHost {
+            root: std::path::PathBuf,
+            lines: Vec<String>,
+        }
+        impl Host for FileHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn allow_files(&self) -> bool {
+                true
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        let base = std::env::temp_dir().join(format!("tango-sandbox-{}", std::process::id()));
+        let root = base.join("program");
+        let outside = base.join("outside");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::fs::write(root.join("sub/note.txt"), "inside").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("linkdir")).unwrap();
+            std::os::unix::fs::symlink(root.join("sub/note.txt"), root.join("inner-link.txt"))
+                .unwrap();
+        }
+        // Path forms: only plain relative names resolve.
+        let mut cases = 0;
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../outside/secret.txt",
+            "sub/../../outside/secret.txt",
+            "/etc/passwd",
+            "C:/secret.txt",
+            "C:\\secret.txt",
+            "\\\\server\\share",
+            "sub\\note.txt",
+        ] {
+            assert!(
+                sandbox_path(&root, bad).is_none(),
+                "escape accepted: {bad:?}"
+            );
+            cases += 1;
+        }
+        for good in ["note.txt", "./note.txt", "sub/note.txt", "sub/new.txt"] {
+            assert!(
+                sandbox_path(&root, good).is_some(),
+                "plain path refused: {good}"
+            );
+            cases += 1;
+        }
+        #[cfg(unix)]
+        for linked in ["link.txt", "linkdir/secret.txt", "inner-link.txt"] {
+            assert!(
+                sandbox_path(&root, linked).is_none(),
+                "symlink followed: {linked}"
+            );
+            cases += 1;
+        }
+        // End to end through the built-ins.
+        let run_file = |source: &str| {
+            let mut host = FileHost {
+                root: root.clone(),
+                lines: Vec::new(),
+            };
+            let result = run_source(source, &mut host);
+            (result, host.lines)
+        };
+        let (result, lines) = run_file(
+            "allow files\nmatch read_file(\"sub/note.txt\") { success(t) => show(t) failure(e) => show(e) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["inside"]);
+        cases += 1;
+        #[cfg(unix)]
+        for source in [
+            "allow files\nmatch read_file(\"link.txt\") { success(t) => show(t) failure(e) => show(\"refused\") }",
+            "allow files\nmatch read_file(\"linkdir/secret.txt\") { success(t) => show(t) failure(e) => show(\"refused\") }",
+            "allow files\nmatch write_file(\"link.txt\", \"pwned\") { success(t) => show(t) failure(e) => show(\"refused\") }",
+            "allow files\nshow(file_exists(\"link.txt\"))",
+        ] {
+            let (result, lines) = run_file(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert!(
+                lines == vec!["refused"] || lines == vec!["false"],
+                "{source}: {lines:?}"
+            );
+            cases += 1;
+        }
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "secret",
+            "outside file untouched"
+        );
+        // Write + append inside, directory is not a file.
+        let (result, lines) = run_file(
+            "allow files\nmatch write_file(\"sub/new.txt\", \"a\") { success(t) => show(t) failure(e) => show(e) }\nmatch append_file(\"sub/new.txt\", \"b\") { success(t) => show(t) failure(e) => show(e) }\nshow(file_exists(\"sub\"))\nshow(file_exists(\"sub/new.txt\"))",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["saved", "saved", "false", "true"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("sub/new.txt")).unwrap(),
+            "ab"
+        );
+        cases += 4;
+        // Oversized file refused by size before loading; append
+        // past the cap refused without partial write.
+        let big = root.join("big.txt");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len((MAX_TEXT_BYTES + 1) as u64)
+            .unwrap();
+        for source in [
+            "allow files\nmatch read_file(\"big.txt\") { success(t) => show(\"read\") failure(e) => show(e) }",
+            "allow files\nmatch append_file(\"big.txt\", \"x\") { success(t) => show(t) failure(e) => show(e) }",
+        ] {
+            let (result, lines) = run_file(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert!(lines[0].contains("too large"), "{lines:?}");
+            cases += 1;
+        }
+        assert_eq!(
+            std::fs::metadata(&big).unwrap().len(),
+            (MAX_TEXT_BYTES + 1) as u64
+        );
+        // Bounds constants are the spec values.
+        assert_eq!(MAX_LOOP_ITERATIONS, 1_000_000);
+        assert_eq!(MAX_STATEMENTS, 50_000_000);
+        assert_eq!(MAX_LIST_ITEMS, 1_000_000);
+        assert_eq!(MAX_TEXT_BYTES, 10_000_000);
+        assert_eq!(MAX_CALL_DEPTH, 256);
+        cases += 5;
+        assert!(cases >= 25, "cases: {cases}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
