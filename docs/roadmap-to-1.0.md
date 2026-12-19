@@ -55,7 +55,7 @@ Language stability — semantics frozen and written down:
 - [x] Stdlib minimum (0.106.0, ADR 0025): Option used where it fits (or ADR why not),
       collections helpers not Int-only where generics allow, each
       stdlib module example-tested.
-- [ ] Security/safety bounds stated and tested: fuel, memory,
+- [x] Security/safety bounds stated and tested (0.107.0, ADR 0026): fuel, memory,
       path sandbox incl. symlinks, no panic on malformed input,
       never panic across JNI.
 
