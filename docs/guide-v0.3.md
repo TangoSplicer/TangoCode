@@ -45,3 +45,8 @@ Next: signing, then 2D game proof.
 stdlib alias too); qualified record type/value/pattern; no
 re-export (ADR 0023). Stability phase ADR 0022, roadmap Must
 list is the 1.0 cut line; no 1.0 yet.
+
+## Update 19 Dec 2026 (0.105.0, inference decision)
+`Function<(Int) -> Int>` type for stored/passed closures; locals
+infer, function contracts stay explicit, private-function
+inference deferred past 1.0 (ADR 0024).

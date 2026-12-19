@@ -40,7 +40,7 @@ Language stability — semantics frozen and written down:
       both with `#` taught first) and locked.
 - [ ] Equality complete and consistent (0.101.0 slice; verify no
       other value type is left inconsistent).
-- [ ] Inference decision: private-function inference and/or
+- [x] Inference decision (0.105.0, ADR 0024): private-function inference and/or
       `Function<...>` annotation — build it or explicitly defer
       past 1.0 in an ADR. Empty-collection context propagation
       fixed or documented as a rule with teaching diagnostics.
