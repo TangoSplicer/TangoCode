@@ -52,7 +52,7 @@ Language stability — semantics frozen and written down:
 - [x] Error consistency pass (0.103.0 catalogue/explain/docs/spec test; wording audited plain): every TC code reachable, worded in
       one plain sentence, catalogued, golden-tested; retired
       codes marked retired.
-- [ ] Stdlib minimum: Option used where it fits (or ADR why not),
+- [x] Stdlib minimum (0.106.0, ADR 0025): Option used where it fits (or ADR why not),
       collections helpers not Int-only where generics allow, each
       stdlib module example-tested.
 - [ ] Security/safety bounds stated and tested: fuel, memory,

@@ -50,3 +50,6 @@ list is the 1.0 cut line; no 1.0 yet.
 `Function<(Int) -> Int>` type for stored/passed closures; locals
 infer, function contracts stay explicit, private-function
 inference deferred past 1.0 (ADR 0024).
+
+
+0.106.0: `maybe_first`/`maybe_last` return `Option<T>` for simple absence; `first`/`last`/`remove` keep `Result` where the reason matters. `reverse(list)` is generic. Collections: `maybe_largest`, `maybe_smallest`, `sum_decimals`, `reversed_text` (ADR 0025).
