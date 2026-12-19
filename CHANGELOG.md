@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.108.0 — Breakout lives display fix
+- Page heading now mirrors the game's Score/Lives line on every draw; it was static HTML, so lives looked stuck at 3 on device while the program decremented them. Permanent tests: lives 3->2->1->0 then Start resets; shell heading update + malformed score line rejected.
+
 ## 0.107.0 — Security bounds: symlink sandbox
 - File sandbox refuses symlink components (link-out escape found by probe), absolute/drive/UNC/backslash/.. forms; root is the program folder. Read/append size caps checked before loading/growing; ask input bounded; upper/lower growth capped.
 - Bounds stated in spec/threat model with residual risks named (TOCTOU, per-value not total heap, per-task fuel). JNI externs catch unwind around whole body; Kotlin null = plain error. ADR 0026.

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "tango-cli"
-version = "0.107.0"
+version = "0.108.0"
 dependencies = [
  "tango-runtime",
  "tango-syntax",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "tango-runtime"
-version = "0.107.0"
+version = "0.108.0"
 dependencies = [
  "tango-semantics",
  "tango-syntax",
@@ -20,11 +20,11 @@ dependencies = [
 
 [[package]]
 name = "tango-semantics"
-version = "0.107.0"
+version = "0.108.0"
 dependencies = [
  "tango-syntax",
 ]
 
 [[package]]
 name = "tango-syntax"
-version = "0.107.0"
+version = "0.108.0"
