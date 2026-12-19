@@ -2207,6 +2207,9 @@ fn type_of_call(
             | "replace"
             | "first"
             | "last"
+            | "maybe_first"
+            | "maybe_last"
+            | "reverse"
             | "remove"
     ) && !scope.iter().any(|inner| inner.contains_key(name))
         && !functions.contains_key(name)
@@ -2220,6 +2223,28 @@ fn type_of_call(
             return Err(Diagnostic::new(
                 codes::WRONG_ARGUMENTS,
                 format!("`{name}` takes a list and returns a Result"),
+                args[0].span(),
+            ));
+        }
+        if (name == "maybe_first" || name == "maybe_last") && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if let Type::List(element) = actual {
+                return Ok(Type::Option(element));
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                format!("`{name}` takes a list and returns an Option"),
+                args[0].span(),
+            ));
+        }
+        if name == "reverse" && args.len() == 1 {
+            let actual = type_of(&args[0], scope, functions, enclosing_return)?;
+            if matches!(actual, Type::List(_)) {
+                return Ok(actual);
+            }
+            return Err(Diagnostic::new(
+                codes::WRONG_ARGUMENTS,
+                "`reverse` takes a list",
                 args[0].span(),
             ));
         }
