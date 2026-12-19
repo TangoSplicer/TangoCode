@@ -14,8 +14,8 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
 
-    external fun nativeStart(): String
-    external fun nativeTap(label: String): String
+    external fun nativeStart(): String?
+    external fun nativeTap(label: String): String?
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,7 +25,7 @@ class MainActivity : AppCompatActivity() {
         webView.addJavascriptInterface(TapBridge(), "Tango")
         setContentView(webView)
         val html = try {
-            nativeStart()
+            nativeStart() ?: "<h1>Calculator</h1><p>Something went wrong</p>"
         } catch (e: Throwable) {
             "<h1>Calculator</h1><p>Something went wrong</p>"
         }
@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
         fun tap(label: String) {
             runOnUiThread {
                 val script = try {
-                    nativeTap(label)
+                    nativeTap(label) ?: "document.getElementById('status').textContent='error';"
                 } catch (e: Throwable) {
                     "document.getElementById('status').textContent='error';"
                 }
