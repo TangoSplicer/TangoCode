@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.107.0 — Security bounds: symlink sandbox
+- File sandbox refuses symlink components (link-out escape found by probe), absolute/drive/UNC/backslash/.. forms; root is the program folder. Read/append size caps checked before loading/growing; ask input bounded; upper/lower growth capped.
+- Bounds stated in spec/threat model with residual risks named (TOCTOU, per-value not total heap, per-task fuel). JNI externs catch unwind around whole body; Kotlin null = plain error. ADR 0026.
+
 ## 0.106.0 — Stdlib minimum: Option for absence
 - Generic `maybe_first`/`maybe_last` return Option, generic `reverse`; first/last/remove keep Result. Collections gains maybe_largest/maybe_smallest/sum_decimals/reversed_text. Every stdlib module example-tested. ADR 0025.
 
