@@ -2756,6 +2756,12 @@ fn rename_type(ty: &mut tango_syntax::TypeName, private: &[String], prefix: &str
         }
         tango_syntax::TypeName::Option(inner) => rename_type(inner, private, prefix),
         tango_syntax::TypeName::Task(inner) => rename_type(inner, private, prefix),
+        tango_syntax::TypeName::Function(params, result) => {
+            for param in params {
+                rename_type(param, private, prefix);
+            }
+            rename_type(result, private, prefix);
+        }
         _ => {}
     }
 }
@@ -4367,6 +4373,20 @@ mod tests {
                 vec![(a + b * c).to_string(), ((a - b) * c).to_string()],
                 "{src}"
             );
+        }
+    }
+    #[test]
+    fn function_type_annotation_runs() {
+        let cases = [
+            ("define f: Function<(Int) -> Int> = function(x: Int) -> Int { x * 2 }\nshow(f(21))", "42"),
+            ("function apply(f: Function<(Int) -> Int>, v: Int) -> Int { f(v) }\nshow(apply(function(x: Int) -> Int { x + 1 }, 41))", "42"),
+            ("function maker() -> Function<(Int) -> Int> { function(x: Int) -> Int { x * 3 } }\ndefine made = maker()\nshow(made(14))", "42"),
+            ("define f: Function<() -> Int> = function() -> Int { 42 }\nshow(f())", "42"),
+        ];
+        for (src, expected) in cases {
+            let (result, lines) = run(src);
+            assert!(result.is_ok(), "{src}: {result:?}");
+            assert_eq!(lines, vec![expected.to_string()], "{src}");
         }
     }
 }
