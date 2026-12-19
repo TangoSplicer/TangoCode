@@ -25,7 +25,7 @@ Text (interpolation `"Hello {name}"`), Bool, List, Map (Text/Int
 keys), records, Result<T, E>, Option<T>, Angle (degrees/radians),
 Duration, Unit. No silent lossy conversion. Equality by contents
 incl. Result/Option/Angle/Duration (0.101.0); functions/tasks/Unit
-cannot be compared (TC204). TODO: inference rules, Function type.
+cannot be compared (TC204). Function type `Function<(Int) -> Int>` (0.105.0, ADR 0024): locals infer, function contracts explicit, private inference deferred past 1.0.
 
 ## Modules (0.104.0, ADR 0023)
 
@@ -54,6 +54,6 @@ Full plain explanations and retired marks: docs/errors.md
 
 ## TODO before this spec can freeze
 
-Grammar productions; inference;
+Grammar productions;
 stdlib surface per module; async/task semantics detail; comment
 spelling; guide v0.3 refresh to match.
