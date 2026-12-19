@@ -57,3 +57,6 @@ Full plain explanations and retired marks: docs/errors.md
 Grammar productions;
 stdlib surface per module; async/task semantics detail; comment
 spelling; guide v0.3 refresh to match.
+
+
+0.106.0: `maybe_first`/`maybe_last` return `Option<T>` for simple absence; `first`/`last`/`remove` keep `Result` where the reason matters. `reverse(list)` is generic. Collections: `maybe_largest`, `maybe_smallest`, `sum_decimals`, `reversed_text` (ADR 0025).
