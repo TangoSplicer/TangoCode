@@ -141,9 +141,17 @@ fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack:
         .parent()
         .map(|parent| parent.to_path_buf())
         .unwrap_or_default();
-    let loader = move |module: &str| fs::read_to_string(base.join(module)).ok();
+    let loader_base = base.clone();
+    let loader = move |module: &str| fs::read_to_string(loader_base.join(module)).ok();
     let result = if command == "run" {
-        let mut host = StdoutHost::default();
+        let mut host = StdoutHost {
+            file_root: Some(if base.as_os_str().is_empty() {
+                std::path::PathBuf::from(".")
+            } else {
+                base.clone()
+            }),
+            ..StdoutHost::default()
+        };
         if source.lines().any(|line| line.trim() == "allow files") {
             print!("This program wants to read and write files. Allow? (y/n) ");
             use std::io::Write;
