@@ -1838,6 +1838,9 @@ fn is_builtin(name: &str) -> bool {
             | "replace"
             | "first"
             | "last"
+            | "maybe_first"
+            | "maybe_last"
+            | "reverse"
             | "remove"
             | "split"
             | "join"
@@ -2115,6 +2118,28 @@ fn builtin<'e>(
                     Some(value) => Value::Success(Box::new(value.clone())),
                     None => Value::Failure(Box::new(Value::Text("this list is empty".to_string()))),
                 }
+            }
+            _ => return Err(type_error(span)),
+        },
+        "maybe_first" | "maybe_last" => match &args[0] {
+            Value::List(items) => {
+                let picked = if name == "maybe_first" {
+                    items.first()
+                } else {
+                    items.last()
+                };
+                match picked {
+                    Some(value) => Value::Some(Box::new(value.clone())),
+                    None => Value::None,
+                }
+            }
+            _ => return Err(type_error(span)),
+        },
+        "reverse" => match &args[0] {
+            Value::List(items) => {
+                let mut next = (**items).clone();
+                next.reverse();
+                Value::List(Arc::new(next))
             }
             _ => return Err(type_error(span)),
         },
@@ -4258,6 +4283,39 @@ mod tests {
             host.lines,
             vec!["1".to_string(), "2".to_string(), "1".to_string()]
         );
+    }
+
+    #[test]
+    fn stdlib_minimum_option_and_generic_helpers() {
+        for (source, expected) in [
+            ("match maybe_first([10, 20]) { some(v) => show(v) none => show(0) }", "10"),
+            ("match maybe_last([\"a\", \"b\"]) { some(v) => show(v) none => show(\"none\") }", "b"),
+            ("define empty: List<Int> = []\nmatch maybe_first(empty) { some(v) => show(v) none => show(\"empty\") }", "empty"),
+            ("define empty: List<Text> = []\nmatch maybe_last(empty) { some(v) => show(v) none => show(\"empty\") }", "empty"),
+            ("show(reverse([1, 2, 3]))", "[3, 2, 1]"),
+            ("show(reverse([\"a\", \"b\"]))", "[b, a]"),
+            ("define empty: List<Bool> = []\nshow(reverse(empty))", "[]"),
+            ("use stdlib collections\nmatch collections.maybe_largest([3, 9, 4]) { some(v) => show(v) none => show(0) }", "9"),
+            ("use stdlib collections\ndefine empty: List<Int> = []\nmatch collections.maybe_smallest(empty) { some(v) => show(v) none => show(\"empty\") }", "empty"),
+            ("use stdlib collections\nshow(collections.sum_decimals([1.5, 2.5]))", "4"),
+            ("use stdlib collections\nshow(collections.reversed_text([\"a\", \"b\"]))", "[b, a]"),
+            ("use stdlib text\nshow(text.shout(\"hi\"))", "HI!"),
+            ("use stdlib maths\nshow(maths.square(4))", "16"),
+            ("use stdlib screen\nshow(screen.heading(\"Hi\"))", "<h2>Hi</h2>"),
+            ("use stdlib game\nshow(game.beep(440))", "beep 440"),
+        ] {
+            let (result, lines) = run(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert_eq!(lines, vec![expected.to_string()], "{source}");
+        }
+        for source in [
+            "show(maybe_first(1))",
+            "show(reverse(1))",
+            "show(maybe_last([1], [2]))",
+        ] {
+            let (result, _) = run(source);
+            assert!(result.is_err(), "{source}");
+        }
     }
 
     #[test]
