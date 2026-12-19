@@ -99,7 +99,15 @@ impl Type {
             Type::Option(inner) => format!("Option<{}>", inner.name()),
             Type::Task(inner) => format!("Task<{}>", inner.name()),
             Type::Duration => "Duration".to_string(),
-            Type::Function(_, result) => format!("a function giving {}", result.name()),
+            Type::Function(params, result) => format!(
+                "Function<({}) -> {}>",
+                params
+                    .iter()
+                    .map(|p| p.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                result.name()
+            ),
         }
     }
 }
@@ -145,6 +153,12 @@ fn validate_type_name(name: &TypeName, span: Span) -> Result<(), Diagnostic> {
         }
         TypeName::Option(inner) => validate_type_name(inner, span),
         TypeName::Task(inner) => validate_type_name(inner, span),
+        TypeName::Function(params, result) => {
+            for param in params {
+                validate_type_name(param, span)?;
+            }
+            validate_type_name(result, span)
+        }
         _ => Ok(()),
     }
 }
@@ -173,6 +187,10 @@ fn type_from_name(name: &TypeName) -> Type {
         }
         TypeName::Option(inner) => Type::Option(Box::new(type_from_name(inner))),
         TypeName::Task(inner) => Type::Task(Box::new(type_from_name(inner))),
+        TypeName::Function(params, result) => Type::Function(
+            params.iter().map(type_from_name).collect(),
+            Box::new(type_from_name(result)),
+        ),
         TypeName::Duration => Type::Duration,
     }
 }
@@ -2979,5 +2997,23 @@ mod tests {
                 .unwrap();
         assert!(check_with_packs(&program, false, true, false).is_ok());
         assert!(check_with_packs(&program, false, false, false).is_ok()); // graduated
+    }
+    #[test]
+    fn function_type_annotation_checks() {
+        for src in [
+            "define f: Function<(Int) -> Int> = function(x: Int) -> Int { x * 2 }\nshow(f(2))",
+            "function apply(f: Function<(Int) -> Int>) -> Int { f(2) }\nshow(apply(function(x: Int) -> Int { x + 1 }))",
+            "function maker() -> Function<(Int) -> Int> { function(x: Int) -> Int { x } }",
+            "define fs: List<Function<(Int) -> Int>> = [function(x: Int) -> Int { x }]",
+        ] { assert!(check_source(src).is_ok(), "{src}"); }
+        for src in [
+            "define f: Function<(Int) -> Text> = function(x: Int) -> Int { x }",
+            "define f: Function<(Text) -> Int> = function(x: Int) -> Int { x }",
+            "define f: Function<(Int, Int) -> Int> = function(x: Int) -> Int { x }",
+            "define f: Function<(Int) -> Int> = 3",
+            "function apply(f: Function<(Int) -> Int>) -> Int { f(\"a\") }",
+        ] {
+            assert!(check_source(src).is_err(), "{src}");
+        }
     }
 }
