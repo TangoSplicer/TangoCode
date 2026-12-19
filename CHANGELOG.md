@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.105.0 — Inference decision: Function type annotation
+- `Function<(Int) -> Int>` type written in annotations, parameters, results and nested types; mismatches teach. Closure as a function final expression now parses.
+- ADR 0024: locals infer, function contracts stay explicit for 1.0, private-function inference deferred past 1.0.
+
 ## 0.104.0 — Modules minimum: public define + namespaces
 - Module top level may contain define: `public define limit = 10` exports an immutable constant, plain define stays private. `public change` rejected; module change is TC223.
 - Opt-in namespace `use "helpers.tc" as helpers` (helpers.double / helpers.limit / helpers.Person type, value and pattern); flat use unchanged; `use stdlib text as words` aliases stdlib. Same file under two namespaces = two copies, same namespace merges once. No re-export; parent imports tested; scope-aware renaming so locals shadow module names. ADR 0023.
