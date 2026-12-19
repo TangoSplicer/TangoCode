@@ -39,12 +39,21 @@ beside the importing file. Module top level: use/function/
 record/define only (TC223); constants immutable, evaluated in
 file order; flat clash TC222.
 
-## Bounds (tested)
+## Bounds (tested, ADR 0026)
 
-Fuel/step limit TC102, call depth TC103, parser nesting TC006,
-list/map/text growth TC108, module count/depth TC225, file paths
-stay in the program folder. Malformed input gives a diagnostic,
-never a panic (fuzz-proven 0.102.0).
+Loop 1,000,000 iterations and fuel 50,000,000 statements per
+run/tap (TC102), call depth 256 (TC103), parser nesting 128
+(TC006), list/map 1,000,000 items and text 10,000,000 bytes per
+value (TC108 — a growth guard, not a total heap budget; nested
+values can sum past one cap), modules 100/depth 32 (TC225).
+Files only after `allow files` + agreement: plain relative
+names/subfolders in the program folder; absolute, drive, UNC,
+backslash, `..` and any symlink component refused (0.107.0);
+read/append refuse past the text cap before loading/growing;
+refusal is a failure value, never a crash. Malformed input gives
+a diagnostic, never a panic (fuzz-proven 0.102.0). Android JNI
+externs never unwind into the JVM. Not claimed: sandboxing
+untrusted code (residual risks: docs/security/threat-model.md).
 
 ## Diagnostics
 
@@ -60,3 +69,5 @@ spelling; guide v0.3 refresh to match.
 
 
 0.106.0: `maybe_first`/`maybe_last` return `Option<T>` for simple absence; `first`/`last`/`remove` keep `Result` where the reason matters. `reverse(list)` is generic. Collections: `maybe_largest`, `maybe_smallest`, `sum_decimals`, `reversed_text` (ADR 0025).
+
+0.107.0: security bounds stated/tested incl. symlink sandbox (ADR 0026).
