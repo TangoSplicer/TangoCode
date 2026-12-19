@@ -850,6 +850,7 @@ pub enum TypeName {
     Result(Box<TypeName>, Box<TypeName>),
     Option(Box<TypeName>),
     Task(Box<TypeName>),
+    Function(Vec<TypeName>, Box<TypeName>),
     Duration,
 }
 
@@ -869,6 +870,15 @@ impl TypeName {
             TypeName::Result(ok, err) => format!("Result<{}, {}>", ok.name(), err.name()),
             TypeName::Option(inner) => format!("Option<{}>", inner.name()),
             TypeName::Task(inner) => format!("Task<{}>", inner.name()),
+            TypeName::Function(params, result) => format!(
+                "Function<({}) -> {}>",
+                params
+                    .iter()
+                    .map(|p| p.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                result.name()
+            ),
             TypeName::Duration => "Duration".to_string(),
         }
     }
@@ -1264,6 +1274,14 @@ impl Parser {
                     body,
                     span: keyword.span,
                 })
+            }
+            Some(TokenKind::Function)
+                if matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::OpenParen)
+                ) =>
+            {
+                Ok(Stmt::Expression(self.parse_expression(0)?))
             }
             Some(TokenKind::Function) => self.parse_function(false),
             Some(TokenKind::Return) => {
@@ -1700,6 +1718,40 @@ impl Parser {
                     }
                     self.advance();
                     Ok(TypeName::Option(Box::new(inner)))
+                }
+                "Function" => {
+                    let example = "write the function type like `Function<(Int) -> Int>`";
+                    if !matches!(self.peek_kind(), Some(TokenKind::Less)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, example, span));
+                    }
+                    self.advance();
+                    if !matches!(self.peek_kind(), Some(TokenKind::OpenParen)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, example, self.peek_span()));
+                    }
+                    self.advance();
+                    let mut params = Vec::new();
+                    if !matches!(self.peek_kind(), Some(TokenKind::CloseParen)) {
+                        loop {
+                            params.push(self.parse_type_name(false)?);
+                            if matches!(self.peek_kind(), Some(TokenKind::Comma)) {
+                                self.advance();
+                            } else { break; }
+                        }
+                    }
+                    if !matches!(self.peek_kind(), Some(TokenKind::CloseParen)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, example, self.peek_span()));
+                    }
+                    self.advance();
+                    if !matches!(self.peek_kind(), Some(TokenKind::Arrow)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, example, self.peek_span()));
+                    }
+                    self.advance();
+                    let result = self.parse_type_name(true)?;
+                    if !matches!(self.peek_kind(), Some(TokenKind::Greater)) {
+                        return Err(Diagnostic::new(codes::EXPECTED_TYPE, "close the function type with `>`, like `Function<(Int) -> Int>`", self.peek_span()));
+                    }
+                    self.advance();
+                    Ok(TypeName::Function(params, Box::new(result)))
                 }
                 "Int" => Ok(TypeName::Int),
                 "Decimal" => Ok(TypeName::Decimal),
@@ -3404,6 +3456,25 @@ mod tests {
         for (code, _, _, _) in codes::CATALOGUE {
             assert!(errors.contains(code), "{code} missing from docs/errors.md");
             assert!(spec.contains(code), "{code} missing from spec");
+        }
+    }
+    #[test]
+    fn parses_function_type_annotation() {
+        for src in [
+            "define f: Function<(Int) -> Int> = function(x: Int) -> Int { x }",
+            "define f: Function<() -> Unit> = function() -> Unit { show(1) }",
+            "function apply(f: Function<(Int, Text) -> Bool>) -> Bool { f(1, \"a\") }",
+            "define fs: List<Function<(Int) -> Int>> = []",
+            "define f: Function<(Function<(Int) -> Int>) -> Int> = function(g: Function<(Int) -> Int>) -> Int { g(1) }",
+        ] { assert!(parse(src).is_ok(), "{src}"); }
+        for src in [
+            "define f: Function = function(x: Int) -> Int { x }",
+            "define f: Function<Int -> Int> = function(x: Int) -> Int { x }",
+            "define f: Function<(Int) Int> = function(x: Int) -> Int { x }",
+            "define f: Function<(Unit) -> Int> = function(x: Int) -> Int { x }",
+            "define f: Function<(Int) -> Int = function(x: Int) -> Int { x }",
+        ] {
+            assert_eq!(err_code(src), codes::EXPECTED_TYPE, "{src}");
         }
     }
 }
