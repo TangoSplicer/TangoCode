@@ -492,9 +492,15 @@ pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeStart(
     mut env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) -> jni::sys::jstring {
-    let html = std::panic::catch_unwind(android_start)
-        .unwrap_or_else(|_| calculator_html_with_status("error - press C"));
-    jni_string(&mut env, &html)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let html = android_start();
+        jni_string(&mut env, &html)
+    }))
+    .unwrap_or_else(|_| {
+        // Still inside the extern: never unwind into the JVM.
+        // A null string is the plain failure the host can show.
+        std::ptr::null_mut()
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -504,11 +510,12 @@ pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeTap(
     _class: jni::objects::JClass,
     label: jni::objects::JString,
 ) -> jni::sys::jstring {
-    let label: String = env.get_string(&label).map(|s| s.into()).unwrap_or_default();
-    let script = std::panic::catch_unwind(|| android_tap(&label)).unwrap_or_else(|_| {
-        display_and_status_script("Something went wrong — press C", "error — press C")
-    });
-    jni_string(&mut env, &script)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let label: String = env.get_string(&label).map(|s| s.into()).unwrap_or_default();
+        let script = android_tap(&label);
+        jni_string(&mut env, &script)
+    }))
+    .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 #[cfg(test)]
