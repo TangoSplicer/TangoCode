@@ -641,6 +641,83 @@ struct FunctionDef {
 }
 type SharedHost<'a> = Arc<Mutex<&'a mut (dyn Host + Send)>>;
 
+/// One `when every/after` subscription in deterministic mode.
+struct Timer<'e> {
+    deadline_ms: u64,
+    period_ms: Option<u64>,
+    sequence: u64,
+    body: Vec<Stmt>,
+    captured: Scopes,
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
+    host: SharedHost<'e>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// One started task waiting to run in deterministic mode.
+struct PendingTask<'e> {
+    name: String,
+    args: Vec<Value>,
+    span: Span,
+    sender: mpsc::Sender<Result<Value, Diagnostic>>,
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
+    host: SharedHost<'e>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct SchedulerState<'e> {
+    now_ms: u64,
+    next_sequence: u64,
+    timers: Vec<Timer<'e>>,
+    pending: std::collections::VecDeque<PendingTask<'e>>,
+}
+
+/// How time and tasks move. Real mode (the default) is the
+/// thread-per-task behaviour programs run with: `wait`
+/// sleeps, `when` handlers run on their own threads, a
+/// started task runs immediately. Deterministic mode is
+/// for tests: no threads and no real sleeping. A virtual
+/// clock starts at 0; `wait` advances it, firing due
+/// `when` handlers in deadline order (registration order
+/// for ties) on the waiting thread; a started task is
+/// queued and runs, in start order, when something awaits
+/// (awaiting pumps the queue until that task's result is
+/// ready). Stopping a queued task means it never runs.
+/// Timers or tasks still pending at program end are
+/// cancelled, as in real mode. The same program therefore
+/// produces the same output and the same tick counts on
+/// every run, however long its waits say they are.
+struct Scheduler<'e> {
+    deterministic: bool,
+    state: Mutex<SchedulerState<'e>>,
+}
+
+impl<'e> Scheduler<'e> {
+    fn real() -> Arc<Self> {
+        Arc::new(Self {
+            deterministic: false,
+            state: Mutex::new(SchedulerState {
+                now_ms: 0,
+                next_sequence: 0,
+                timers: Vec::new(),
+                pending: std::collections::VecDeque::new(),
+            }),
+        })
+    }
+    fn deterministic() -> Arc<Self> {
+        Arc::new(Self {
+            deterministic: true,
+            state: Mutex::new(SchedulerState {
+                now_ms: 0,
+                next_sequence: 0,
+                timers: Vec::new(),
+                pending: std::collections::VecDeque::new(),
+            }),
+        })
+    }
+}
+
 /// Interpreter state: top-level bindings, function definitions,
 /// and the current call depth. Function bodies see top-level
 /// names and their own locals, never a caller's locals.
@@ -651,12 +728,29 @@ struct Interpreter<'s, 'e> {
     cancel: Arc<AtomicBool>,
     tasks: Vec<Arc<TaskState>>,
     scope: &'s std::thread::Scope<'s, 'e>,
+    scheduler: Arc<Scheduler<'e>>,
 }
 
 /// Execute a checked program.
 pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
     FUEL.with(|f| f.set(0));
     execute_with_globals(program, host, Arc::new(Mutex::new(HashMap::new())))
+}
+
+/// Execute a checked program under the deterministic
+/// scheduler (virtual clock, queued tasks; see
+/// `run_source_deterministic`). For tests.
+pub fn execute_deterministic(
+    program: &Program,
+    host: &mut (dyn Host + Send),
+) -> Result<(), Diagnostic> {
+    FUEL.with(|f| f.set(0));
+    execute_with_globals_scheduled(
+        program,
+        host,
+        Arc::new(Mutex::new(HashMap::new())),
+        Scheduler::deterministic(),
+    )
 }
 
 /// Persistent interpreter session: top-level state survives
@@ -726,6 +820,15 @@ fn execute_with_globals(
     host: &mut (dyn Host + Send),
     globals: Arc<Mutex<HashMap<String, Value>>>,
 ) -> Result<(), Diagnostic> {
+    execute_with_globals_scheduled(program, host, globals, Scheduler::real())
+}
+
+fn execute_with_globals_scheduled<'a>(
+    program: &Program,
+    host: &'a mut (dyn Host + Send),
+    globals: Arc<Mutex<HashMap<String, Value>>>,
+    scheduler: Arc<Scheduler<'a>>,
+) -> Result<(), Diagnostic> {
     let mut functions: HashMap<String, Arc<FunctionDef>> = HashMap::new();
     for statement in &program.statements {
         if let Stmt::Function {
@@ -756,6 +859,7 @@ fn execute_with_globals(
             cancel: Arc::new(AtomicBool::new(false)),
             tasks: Vec::new(),
             scope,
+            scheduler,
         };
         let mut scopes: Scopes = vec![HashMap::new()];
         let mut result = Ok(());
@@ -787,6 +891,148 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     .get(name)
                     .cloned()
             })
+    }
+
+    /// Deterministic `wait`: advance the virtual clock,
+    /// firing due timers in deadline/registration order.
+    /// A handler that itself waits advances the clock
+    /// further; the outer wait then finishes at whichever
+    /// time is later. Firing counts against the statement
+    /// fuel so `every(milliseconds(1))` plus a huge wait
+    /// stops with a diagnostic instead of hanging.
+    fn virtual_wait(&mut self, millis: u64, span: Span) -> Result<(), Diagnostic> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(Diagnostic::new(
+                codes::TASK_MISUSE,
+                "this task was stopped",
+                span,
+            ));
+        }
+        let target = {
+            let state = self
+                .scheduler
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.now_ms.saturating_add(millis)
+        };
+        loop {
+            let due = {
+                let mut state = self
+                    .scheduler
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                state
+                    .timers
+                    .retain(|timer| !timer.cancel.load(Ordering::SeqCst));
+                let next = state
+                    .timers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, timer)| timer.deadline_ms <= target)
+                    .min_by_key(|(_, timer)| (timer.deadline_ms, timer.sequence))
+                    .map(|(index, _)| index);
+                match next {
+                    Some(index) => {
+                        let timer = state.timers.remove(index);
+                        state.now_ms = state.now_ms.max(timer.deadline_ms);
+                        Some(timer)
+                    }
+                    None => {
+                        state.now_ms = state.now_ms.max(target);
+                        None
+                    }
+                }
+            };
+            let Some(timer) = due else { break };
+            let fuel = FUEL.with(|f| {
+                let n = f.get() + 1;
+                f.set(n);
+                n
+            });
+            if fuel > MAX_STATEMENTS {
+                return Err(Diagnostic::new(
+                    codes::LOOP_LIMIT,
+                    "this program ran too long and was stopped",
+                    span,
+                ));
+            }
+            let mut handler = Interpreter {
+                globals: timer.globals.clone(),
+                functions: timer.functions.clone(),
+                depth: 0,
+                cancel: timer.cancel.clone(),
+                tasks: Vec::new(),
+                scope: self.scope,
+                scheduler: self.scheduler.clone(),
+            };
+            let mut handler_scopes = timer.captured.clone();
+            let fired = handler.execute_block(&timer.body, &mut handler_scopes, &timer.host);
+            // A faulting handler ends its subscription, as
+            // in real mode; a stopped one does not repeat.
+            if fired.is_ok() {
+                if let Some(period) = timer.period_ms {
+                    if !timer.cancel.load(Ordering::SeqCst) {
+                        let mut timer = timer;
+                        timer.deadline_ms = timer.deadline_ms.saturating_add(period);
+                        self.scheduler
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .timers
+                            .push(timer);
+                    }
+                }
+            }
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(Diagnostic::new(
+                    codes::TASK_MISUSE,
+                    "this task was stopped",
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Run the oldest queued deterministic task, if any.
+    /// Returns whether one ran.
+    fn pump_pending_task(&mut self) -> bool {
+        let pending = {
+            let mut state = self
+                .scheduler
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.pending.pop_front()
+        };
+        let Some(pending) = pending else { return false };
+        let result = if pending.cancel.load(Ordering::SeqCst) {
+            Err(Diagnostic::new(
+                codes::TASK_MISUSE,
+                "this task was stopped",
+                pending.span,
+            ))
+        } else {
+            let mut task = Interpreter {
+                globals: pending.globals.clone(),
+                functions: pending.functions.clone(),
+                depth: 0,
+                cancel: pending.cancel.clone(),
+                tasks: Vec::new(),
+                scope: self.scope,
+                scheduler: self.scheduler.clone(),
+            };
+            task.call_function(
+                &pending.name,
+                pending.args.clone(),
+                pending.span,
+                &pending.host,
+            )
+        };
+        let _ = pending.sender.send(result);
+        true
     }
 
     fn call_closure(
@@ -863,33 +1109,30 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 span,
             ));
         }
-        let (params, return_type, body): (Vec<(String, TypeName)>, TypeName, Vec<Stmt>) =
-            match self.functions.get(name) {
-                Some(def) => (
-                    def.params
-                        .iter()
-                        .map(|param| (param.name.clone(), param.ty.clone()))
-                        .collect(),
-                    def.return_type.clone(),
-                    def.body.clone(),
-                ),
-                None => {
-                    return Err(Diagnostic::new(
-                        codes::UNKNOWN_NAME,
-                        format!("I don't know `{name}` yet"),
-                        span,
-                    ));
-                }
-            };
+        // Borrow the definition through its Arc instead of
+        // cloning params and the whole body on every call:
+        // call-heavy programs (the TangoCode front end
+        // parsing itself) spent a large share of their time
+        // copying statement trees that never change.
+        let def = match self.functions.get(name) {
+            Some(def) => def.clone(),
+            None => {
+                return Err(Diagnostic::new(
+                    codes::UNKNOWN_NAME,
+                    format!("I don't know `{name}` yet"),
+                    span,
+                ));
+            }
+        };
         let mut local: HashMap<String, Value> = HashMap::new();
-        for ((param, ty), value) in params.into_iter().zip(args) {
-            local.insert(param, promote(value, ty));
+        for (param, value) in def.params.iter().zip(args) {
+            local.insert(param.name.clone(), promote(value, param.ty.clone()));
         }
         let mut scopes: Scopes = vec![local];
         self.depth += 1;
         let mut result = Ok(Value::Unit);
-        let last = body.len().saturating_sub(1);
-        for (index, statement) in body.iter().enumerate() {
+        let last = def.body.len().saturating_sub(1);
+        for (index, statement) in def.body.iter().enumerate() {
             if index == last {
                 if let Stmt::Expression(expr) = statement {
                     result = match self.evaluate(expr, &mut scopes, host) {
@@ -913,7 +1156,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             }
         }
         self.depth -= 1;
-        result.map(|value| promote(value, return_type))
+        result.map(|value| promote(value, def.return_type.clone()))
     }
 }
 
@@ -1481,6 +1724,33 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     let scope = self.scope;
                     let body = body.clone();
                     let captured = scopes.clone();
+                    if self.scheduler.deterministic {
+                        let mut state = self
+                            .scheduler
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let sequence = state.next_sequence;
+                        state.next_sequence += 1;
+                        let deadline_ms = state.now_ms.saturating_add(millis);
+                        state.timers.push(Timer {
+                            deadline_ms,
+                            // A zero period would fire forever
+                            // at one virtual instant; 1ms is
+                            // the deterministic floor.
+                            period_ms: repeat.then(|| millis.max(1)),
+                            sequence,
+                            body,
+                            captured,
+                            globals,
+                            functions,
+                            host: host2,
+                            cancel,
+                        });
+                        values.push(Value::Task(task));
+                        continue;
+                    }
+                    let scheduler = self.scheduler.clone();
                     scope.spawn(move || loop {
                         let mut waited = 0u64;
                         while waited < millis {
@@ -1501,6 +1771,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             cancel: cancel.clone(),
                             tasks: Vec::new(),
                             scope,
+                            scheduler: scheduler.clone(),
                         };
                         let mut handler_scopes = captured.clone();
                         if interpreter
@@ -1575,18 +1846,38 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         let cancel = task.cancel.clone();
                         let scope = self.scope;
                         let span = *span;
-                        scope.spawn(move || {
-                            let mut interpreter = Interpreter {
-                                globals,
-                                functions,
-                                depth: 0,
-                                cancel,
-                                tasks: Vec::new(),
-                                scope,
-                            };
-                            let result = interpreter.call_function(&name, args, span, &host);
-                            let _ = sender.send(result);
-                        });
+                        if self.scheduler.deterministic {
+                            self.scheduler
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .pending
+                                .push_back(PendingTask {
+                                    name,
+                                    args,
+                                    span,
+                                    sender,
+                                    globals,
+                                    functions,
+                                    host,
+                                    cancel,
+                                });
+                        } else {
+                            let scheduler = self.scheduler.clone();
+                            scope.spawn(move || {
+                                let mut interpreter = Interpreter {
+                                    globals,
+                                    functions,
+                                    depth: 0,
+                                    cancel,
+                                    tasks: Vec::new(),
+                                    scope,
+                                    scheduler,
+                                };
+                                let result = interpreter.call_function(&name, args, span, &host);
+                                let _ = sender.send(result);
+                            });
+                        }
                     }
                     values.push(Value::Unit);
                 }
@@ -1621,7 +1912,34 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .take();
-                        match receiver.and_then(|r| r.recv().ok()) {
+                        let received = if self.scheduler.deterministic {
+                            // Pump queued tasks in start order
+                            // until this task's result is
+                            // ready; an empty queue with no
+                            // result means it ended without
+                            // one, never a block.
+                            let mut received = None;
+                            if let Some(receiver) = receiver {
+                                loop {
+                                    match receiver.try_recv() {
+                                        Ok(result) => {
+                                            received = Some(result);
+                                            break;
+                                        }
+                                        Err(mpsc::TryRecvError::Empty) => {
+                                            if !self.pump_pending_task() {
+                                                break;
+                                            }
+                                        }
+                                        Err(mpsc::TryRecvError::Disconnected) => break,
+                                    }
+                                }
+                            }
+                            received
+                        } else {
+                            receiver.and_then(|r| r.recv().ok())
+                        };
+                        match received {
                             Some(Ok(value)) => values.push(Value::Success(Box::new(value))),
                             Some(Err(diagnostic)) if task.stopped.load(Ordering::SeqCst) => {
                                 values.push(failure("this task was stopped"));
@@ -1785,7 +2103,15 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 }
                 Work::Builtin(name, arg_count, span) => {
                     let args: Vec<Value> = values.split_off(values.len() - arg_count);
-                    values.push(builtin(name, args, span, host, &self.cancel)?);
+                    if name == "wait" && self.scheduler.deterministic {
+                        let Value::Duration(millis) = args[0] else {
+                            return Err(type_error(span).into());
+                        };
+                        self.virtual_wait(millis, span)?;
+                        values.push(Value::Unit);
+                    } else {
+                        values.push(builtin(name, args, span, host, &self.cancel)?);
+                    }
                 }
                 Work::Convert(name, span) => {
                     let value = values.pop().expect("converted value evaluated");
@@ -3183,6 +3509,23 @@ pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diag
     run_source_experimental(source, host, false)
 }
 
+/// Run a program under the deterministic scheduler: a
+/// virtual clock instead of real sleeping, `when` handlers
+/// fired by `wait` in deadline/registration order, and
+/// started tasks queued and run in start order when
+/// awaited. No threads, no real waits, identical output
+/// and tick counts on every run — for tests of async
+/// programs, however long their waits say they are.
+/// Program end cancels pending timers/tasks, as in real
+/// mode. This is test support, not a language mode: the
+/// CLI and shell always run real time.
+pub fn run_source_deterministic(
+    source: &str,
+    host: &mut (dyn Host + Send),
+) -> Result<(), Diagnostic> {
+    run_source_scheduled(source, host, false, false, false, &|_| None, true)
+}
+
 pub fn run_source_experimental(
     source: &str,
     host: &mut (dyn Host + Send),
@@ -3206,6 +3549,26 @@ pub fn run_source_with_loader_packs(
     experimental_text: bool,
     experimental_async: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), Diagnostic> {
+    run_source_scheduled(
+        source,
+        host,
+        experimental_modules,
+        experimental_text,
+        experimental_async,
+        loader,
+        false,
+    )
+}
+
+fn run_source_scheduled(
+    source: &str,
+    host: &mut (dyn Host + Send),
+    experimental_modules: bool,
+    experimental_text: bool,
+    experimental_async: bool,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
+    deterministic: bool,
 ) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
@@ -3231,7 +3594,11 @@ pub fn run_source_with_loader_packs(
                     experimental_text,
                     experimental_async,
                 )?;
-                execute(&program, host)
+                if deterministic {
+                    execute_deterministic(&program, host)
+                } else {
+                    execute(&program, host)
+                }
             })
             .map_err(|_| internal())?;
         handle.join().map_err(|_| internal())?
@@ -3258,6 +3625,12 @@ mod tests {
     fn run(source: &str) -> (Result<(), Diagnostic>, Vec<String>) {
         let mut host = RecordingHost::default();
         let result = run_source(source, &mut host);
+        (result, host.lines)
+    }
+
+    fn run_deterministic(source: &str) -> (Result<(), Diagnostic>, Vec<String>) {
+        let mut host = RecordingHost::default();
+        let result = run_source_deterministic(source, &mut host);
         (result, host.lines)
     }
 
@@ -4512,8 +4885,9 @@ mod tests {
 
     #[test]
     fn async_never_started_stop_before_start_and_double_start() {
-        // Await never implicitly starts (ADR 0012).
-        let (result, lines) = run(
+        // Deterministic scheduler: no real waits, exact
+        // outcomes. Await never implicitly starts (ADR 0012).
+        let (result, lines) = run_deterministic(
             "function quick() -> Int { 42 }\ndefine a = prepare quick()\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
         );
         assert!(result.is_ok(), "{result:?}");
@@ -4522,14 +4896,14 @@ mod tests {
             vec!["this task was never started — use `start` before `await`".to_string()]
         );
         // Stop before start: starting afterwards does not revive it.
-        let (result, lines) = run(
+        let (result, lines) = run_deterministic(
             "function quick() -> Int { 42 }\ndefine a = prepare quick()\nstop a\nstart a\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lines, vec!["this task was stopped".to_string()]);
-        // Stopped mid-wait, then awaited twice: stopped, then
-        // already taken (single-use result).
-        let (result, lines) = run(
+        // Stopped before it runs, then awaited twice:
+        // stopped, then already taken (single-use result).
+        let (result, lines) = run_deterministic(
             "function slow() -> Int { wait(milliseconds(200))\n7 }\ndefine a = prepare slow()\nstart a\nstop a\nmatch await a { success(n) => show(n) failure(p) => show(p) }\nmatch await a { success(n) => show(n) failure(p) => show(p) }",
         );
         assert!(result.is_ok(), "{result:?}");
@@ -4541,7 +4915,7 @@ mod tests {
             ]
         );
         // Double start is a plain diagnostic, not a second run.
-        let (result, _) = run(
+        let (result, _) = run_deterministic(
             "function quick() -> Int { 42 }\ndefine a = prepare quick()\nstart a\nstart a\nshow(1)",
         );
         let err = result.expect_err("double start");
@@ -4551,16 +4925,69 @@ mod tests {
 
     #[test]
     fn events_after_once_and_handler_fault_ends_subscription() {
-        // `when after` fires exactly once.
-        let (result, lines) = run(
+        // Deterministic scheduler: exact tick counts, no
+        // real waits. `when after` fires exactly once.
+        let (result, lines) = run_deterministic(
             "change hits = 0\ndefine sub = when after(milliseconds(30)) { hits = hits + 1 }\nwait(milliseconds(150))\nshow(hits)",
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lines, vec!["1".to_string()]);
         // A faulting handler ends its subscription: hits stays 1
         // however long we wait, and the program carries on.
-        let (result, lines) = run(
+        let (result, lines) = run_deterministic(
             "change hits = 0\ndefine sub = when every(milliseconds(20)) { hits = hits + 1\nshow(1 / 0) }\nwait(milliseconds(150))\nstop sub\nshow(hits)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn deterministic_scheduler_exact_ticks_order_and_tasks() {
+        // Exact ticks: every 20ms over a 75ms wait fires at
+        // 20/40/60, never a timing-dependent count.
+        let (result, lines) = run_deterministic(
+            "change ticks = 0\ndefine ticker = when every(milliseconds(20)) { ticks = ticks + 1 }\nwait(milliseconds(75))\nstop ticker\nshow(ticks)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["3".to_string()]);
+        // Deadline order, registration order for ties, and
+        // the exact boundary: after(50) has not fired at 49
+        // and has at 50.
+        let (result, lines) = run_deterministic(
+            "change hits = 0\ndefine a = when after(milliseconds(50)) { hits = hits + 1\nshow(\"a\") }\ndefine b = when after(milliseconds(50)) { show(\"b\") }\ndefine c = when after(milliseconds(10)) { show(\"c\") }\nwait(milliseconds(49))\nshow(hits)\nwait(milliseconds(1))\nshow(hits)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "c".to_string(),
+                "0".to_string(),
+                "a".to_string(),
+                "b".to_string(),
+                "1".to_string()
+            ]
+        );
+        // Tasks run in start order when awaited, a stopped
+        // queued task never runs, and a task's own wait
+        // advances the same virtual clock (firing timers).
+        let (result, lines) = run_deterministic(
+            "function first() -> Int { show(\"first\")\n1 }\nfunction second() -> Int { show(\"second\")\n2 }\nfunction slow() -> Int { wait(milliseconds(30))\n3 }\nchange ticks = 0\ndefine ticker = when every(milliseconds(10)) { ticks = ticks + 1 }\ndefine a = prepare first()\ndefine b = prepare second()\ndefine c = prepare slow()\nstart a\nstart b\nstart c\nstop b\nmatch await c { success(n) => show(n) failure(p) => show(p) }\nmatch await b { success(n) => show(n) failure(p) => show(p) }\nstop ticker\nshow(ticks)",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "first".to_string(),
+                "3".to_string(),
+                "this task was stopped".to_string(),
+                "3".to_string()
+            ]
+        );
+        // A day-long wait is virtual: this completing at
+        // all (and the handler firing) is the proof no real
+        // sleeping happened.
+        let (result, lines) = run_deterministic(
+            "change hits = 0\ndefine sub = when after(seconds(86400)) { hits = hits + 1 }\nwait(seconds(86400))\nshow(hits)",
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lines, vec!["1".to_string()]);
@@ -5289,42 +5716,86 @@ mod tests {
             );
             cases += 1;
         }
-        // Depth boundaries (ADR 0029): Rust allows 128, the
-        // TangoCode parser caps expression depth at 64 and
-        // block/type depth at 32 (interpreter frames; 110-deep
-        // parentheses overflowed the host stack in probing).
-        // The gap is accepted and locked here, not hidden:
-        // deeper input gets a clean TC006, never a crash.
+        // Depth boundaries: the iterative deep paths in
+        // frontend.tc (parentheses, prefix words, call/list/
+        // wrapped chains, types, else-if) reach the Rust
+        // boundary. 127 parentheses/prefix words/calls inside
+        // show(...) parse with full parity, and the 128th is
+        // TC006 at the same span Rust reports. Blocks reach
+        // 100 and types 127 (Rust has no block/type limit);
+        // past those the gap is a clean TC006, never a crash.
         let paren = |n: usize| format!("show({}1{})\n", "(".repeat(n), ")".repeat(n));
-        assert_eq!(
-            frontend_run(&paren(63), &dir),
-            frontend_expected(&paren(63))
-        );
+        for source in [paren(63), paren(100), paren(127), paren(128)] {
+            assert_eq!(
+                frontend_run(&source, &dir),
+                frontend_expected(&source),
+                "paren parity: {source:?}"
+            );
+            cases += 1;
+        }
         assert!(
             parse(&paren(127)).is_ok(),
             "rust allows 127 parens in show()"
         );
         assert_eq!(parse(&paren(128)).expect_err("rust 128").code, "TC006");
-        for source in [paren(64), paren(100), paren(127)] {
-            assert!(
-                frontend_run(&source, &dir).starts_with("error TC006 at "),
-                "frontend depth gap is a clean TC006: {source:?}"
+        let minus = |n: usize| format!("show({}1)\n", "-".repeat(n));
+        let not = |n: usize| format!("show({}true)\n", "not ".repeat(n));
+        let calls = |n: usize| format!("show({}1{})\n", "f(".repeat(n), ")".repeat(n));
+        for source in [
+            minus(127),
+            minus(128),
+            not(127),
+            not(128),
+            calls(127),
+            calls(128),
+        ] {
+            assert_eq!(
+                frontend_run(&source, &dir),
+                frontend_expected(&source),
+                "prefix/call parity: {source:?}"
             );
             cases += 1;
         }
+        // Iterative chains still pick up operators belonging
+        // to an outer level, and else-if chains do not grow
+        // frames.
+        for source in [
+            "show(((1) + 2) * 3)\n",
+            "show(f(g(1) + 2, 3))\n",
+            "show([[1] + [2], 3])\n",
+            "show(not -1 > 2 and not false)\n",
+            "if false { show(0) } else if false { show(0) } else if true { show(1) } else { show(2) }\n",
+        ] {
+            assert_eq!(
+                frontend_run(source, &dir),
+                frontend_expected(source),
+                "chain parity: {source:?}"
+            );
+            cases += 1;
+        }
+        let else_ifs = format!(
+            "if false {{ show(0) }} {}else {{ show(1) }}\n",
+            "else if false { show(0) } ".repeat(200)
+        );
+        assert_eq!(
+            frontend_run(&else_ifs, &dir),
+            frontend_expected(&else_ifs),
+            "else-if chain parity"
+        );
+        cases += 1;
         let blocks = |n: usize| format!("{}show(1)\n{}", "if true {\n".repeat(n), "}\n".repeat(n));
         assert_eq!(
-            frontend_run(&blocks(32), &dir),
-            frontend_expected(&blocks(32))
+            frontend_run(&blocks(100), &dir),
+            frontend_expected(&blocks(100))
         );
-        assert!(frontend_run(&blocks(33), &dir).starts_with("error TC006 at "));
+        assert!(frontend_run(&blocks(101), &dir).starts_with("error TC006 at "));
         let types =
             |n: usize| format!("define x: {}Int{} = []\n", "List<".repeat(n), ">".repeat(n));
         assert_eq!(
-            frontend_run(&types(31), &dir),
-            frontend_expected(&types(31))
+            frontend_run(&types(127), &dir),
+            frontend_expected(&types(127))
         );
-        assert!(frontend_run(&types(32), &dir).starts_with("error TC006 at "));
+        assert!(frontend_run(&types(128), &dir).starts_with("error TC006 at "));
         cases += 4;
         // Malformed UTF-8 never reaches either parser: the host
         // read fails as a plain problem, no panic, no TC code.
@@ -5753,6 +6224,382 @@ mod tests {
                 path.display()
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // Checker in TangoCode (tools/checker.tc): "ok" or
+    // "error TCxxx at L:C <message>" compared against parse
+    // plus tango-semantics check() on the same single file,
+    // code, span and message exact. The Rust checker stays
+    // the bootstrap; module loading is the runtime's, so a
+    // corpus file using stdlib namespaces errors unknown in
+    // both, which is the parity being locked here.
+    fn checker_expected(source: &str) -> String {
+        let diagnostic = match parse(source) {
+            Ok(program) => match tango_semantics::check(&program) {
+                Ok(()) => return "ok".to_string(),
+                Err(diagnostic) => diagnostic,
+            },
+            Err(diagnostic) => diagnostic,
+        };
+        let (line, col) = diagnostic.span.line_col(source);
+        format!(
+            "error {} at {line}:{col} {}",
+            diagnostic.code, diagnostic.message
+        )
+    }
+
+    fn checker_run(source: &str, dir: &std::path::Path) -> String {
+        struct CheckerHost {
+            lines: Vec<String>,
+            answers: std::collections::VecDeque<String>,
+            root: std::path::PathBuf,
+        }
+        impl Host for CheckerHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn ask(&mut self, _prompt: &str) -> Option<String> {
+                self.answers.pop_front()
+            }
+            fn allow_files(&self) -> bool {
+                true
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        std::fs::write(dir.join("input.tc"), source).expect("write checker parity input");
+        let mut host = CheckerHost {
+            lines: Vec::new(),
+            answers: vec!["input.tc".to_string()].into(),
+            root: dir.to_path_buf(),
+        };
+        let checker = include_str!("../../../tools/checker.tc");
+        match run_source(checker, &mut host) {
+            Ok(()) => host.lines.join("\n"),
+            Err(diagnostic) => format!("checker itself failed: {diagnostic:?}"),
+        }
+    }
+
+    #[test]
+    fn tangocode_checker_matches_rust_on_corpus() {
+        let dir = std::env::temp_dir().join(format!("tango-checker-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("checker parity temp dir");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut corpus: Vec<std::path::PathBuf> = Vec::new();
+        for area in ["examples", "stdlib", "apps", "tools"] {
+            let mut stack = vec![root.join(area)];
+            while let Some(path) = stack.pop() {
+                for entry in std::fs::read_dir(&path).expect("corpus dir") {
+                    let entry = entry.expect("corpus entry").path();
+                    if entry.is_dir() {
+                        stack.push(entry);
+                    } else if entry.extension().is_some_and(|ext| ext == "tc") {
+                        corpus.push(entry);
+                    }
+                }
+            }
+        }
+        corpus.sort();
+        assert!(
+            corpus.len() >= 25,
+            "corpus should cover the repo .tc files: {}",
+            corpus.len()
+        );
+        for path in &corpus {
+            let source = std::fs::read_to_string(path).expect("corpus source");
+            assert_eq!(
+                checker_run(&source, &dir),
+                checker_expected(&source),
+                "checker parity: {}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tangocode_checker_matches_rust_on_tables() {
+        let dir = std::env::temp_dir().join(format!("tango-checker-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("checker tables temp dir");
+        let valid: &[&str] = &[
+            "",
+            "# only a comment\n",
+            "define name = \"Jason\"\nchange score = 2 + 3 * 4\nshow(name)\nscore = score + 1\nshow(\"Hi {name}, {score}\")\n",
+            "show(1 + 2.5)\nshow(7 / 2)\nshow(7 % 2)\nshow(1 < 2 and not false or true)\nshow(\"a\" + \"b\")\nshow(-1.5)\n",
+            "define price: Decimal = 2\ndefine prices: List<Decimal> = [1, 2.5]\nshow(prices[0])\n",
+            "show(pi * Float64(2))\nshow(Float64(1) + Float64(2))\nshow(Int(1.9))\nshow(Decimal(2))\nshow(text(42))\n",
+            "function double(score: Int) -> Int { score * 2 }\nshow(double(21))\nshow(quadruple(1))\nfunction quadruple(score: Int) -> Int { double(double(score)) }\n",
+            "function fact(n: Int) -> Int { if n <= 1 { return 1 }\n n * fact(n - 1) }\nshow(fact(5))\n",
+            "function is_even(n: Int) -> Bool { if n == 0 { return true }\n is_odd(n - 1) }\nfunction is_odd(n: Int) -> Bool { if n == 0 { return false }\n is_even(n - 1) }\nshow(is_even(4))\n",
+            "change total = 0\nfor each item in [1, 2, 3] { total = total + item }\nwhile total > 10 { total = total - 1\n if total == 5 { break } else { continue } }\nshow(total)\n",
+            "define x = 1\nif true { define x = 2\n show(x) }\nshow(x)\nfor each x in [3] { define x = 4\n show(x) }\n",
+            "record Person { name: Text, age: Int }\nchange p = Person { name: \"Jason\", age: 36 }\np.age = 37\nshow(p.name)\nshow(match p { Person { name: n } => n })\n",
+            "record Person { name: Text }\ndefine p = Person { name: \"Jason\", extra: unknown }\nshow(p)\n",
+            "record P { a: Int }\nrecord P { a: Text }\ndefine p = P { a: \"hi\" }\nshow(p.a)\n",
+            "define xs: List<Int> = []\ndefine ages: Map<Text, Int> = {}\ndefine scores = {\"Jason\": 36}\nmatch scores[\"Jason\"] { success(v) => show(v) failure(e) => show(e) }\nshow(length(xs) + length(ages))\n",
+            "change xs = [3, 1, 2]\nxs[0] = 9\nshow(sort(xs))\nshow(append(xs, 4))\nshow(contains(xs, 1))\nshow(reverse(xs))\nshow(keys({\"a\": 1}))\nshow(has({\"a\": 1}, \"a\"))\nshow(put({\"a\": 1}, \"b\", 2))\n",
+            "show(split(\"a,b\", \",\"))\nshow(join([\"a\", \"b\"], \",\"))\nshow(trim(\" x \"))\nshow(upper(\"a\"))\nshow(lower(\"A\"))\nshow(starts_with(\"abc\", \"a\"))\nshow(ends_with(\"abc\", \"c\"))\nshow(contains(\"abc\", \"b\"))\nshow(replace(\"abc\", \"b\", \"x\"))\nshow(length(\"abc\"))\n",
+            "function parse() -> Result<Int, Text> { success(1) }\nmatch parse() { success(v) => show(v) failure(e) => show(e) }\ndefine maybe: Option<Int> = some(1)\nmatch maybe { some(v) => show(v) none => show(0) }\nmatch maybe { _ => show(0) }\n",
+            "function inner() -> Result<Int, Text> { failure(\"no\") }\nfunction outer() -> Result<Int, Text> { define v = try inner()\n success(v + 1) }\nmatch outer() { success(v) => show(v) failure(e) => show(e) }\n",
+            "define f: Function<(Int) -> Int> = function(x: Int) -> Int { x * 2 }\nshow(f(2))\nshow(filter([1, 2, 3], function(x: Int) -> Bool { x > 1 }))\nshow(map([1, 2], function(x: Int) -> Text { text(x) }))\n",
+            "define base = 10\ndefine add = function(x: Int) -> Int { x + base }\nshow(add(1))\ndefine dup = function(a: Int, a: Text) -> Text { a }\nshow(dup(1, \"hi\"))\n",
+            "function work() -> Int { 42 }\ndefine task = prepare work()\nstart task\nmatch await task { success(v) => show(v) failure(e) => show(e) }\nstop task\ndefine ticker = when every(seconds(1)) { show(1) }\nwait(milliseconds(1))\n",
+            "show(sin(degrees(30)))\nshow(in_degrees(radians(pi)))\nshow(percent(50.0))\nmatch square_root(4.0) { success(v) => show(v) failure(e) => show(e) }\nmatch power(2.0, 3.0) { success(v) => show(v) failure(e) => show(e) }\nshow(round(1.5) + floor(1.5) + absolute(-1.0))\n",
+            "allow files\nmatch read_file(\"a.txt\") { success(v) => show(v) failure(e) => show(e) }\nmatch write_file(\"a.txt\", \"hi\") { success(v) => show(v) failure(e) => show(e) }\nshow(file_exists(\"a.txt\"))\nmatch ask(\"Name: \") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\"1.5\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_int(\"1\") { success(v) => show(v) failure(e) => show(e) }\n",
+            "use \"helpers.tc\" as helpers\npublic define limit = 10\npublic function double(x: Int) -> Int { x * 2 }\nshow(limit)\n",
+            "define xs = [1, 2]\nshow(keys(xs, 1))\nshow(first(xs, 1))\nmatch first(xs) { success(v) => show(v) failure(e) => show(e) }\nmatch remove(xs, 0) { success(v) => show(v) failure(e) => show(e) }\nmatch replace(xs, 0, 9) { success(v) => show(v) failure(e) => show(e) }\ndefine head: Option<Int> = maybe_first(xs)\nmatch head { some(v) => show(v) none => show(0) }\ndefine tail: Option<Int> = maybe_last(xs)\nmatch tail { some(v) => show(v) none => show(0) }\n",
+            "show([1, 2] == [1, 2])\nshow({\"a\": 1} != {\"a\": 2})\ndefine a: Option<Int> = some(1)\ndefine b: Option<Int> = none\nshow(a == b)\nrecord P { x: Int }\nshow(P { x: 1 } == P { x: 1 })\n",
+            "define x: List<Unknown> = []\nshow(x)\ndefine length = 3\nshow(length)\nfunction trim(x: Int) -> Int { x }\nshow(trim(1))\nfunction double(x: Int) -> Int { define trim = x\n trim }\nshow(double(2))\n",
+            "function f() -> Int { if true { \"hi\" } else { \"yo\" } }\nfunction g() -> Unit { show(1) }\nfunction h() -> Unit { return }\nshow(f())\ng()\nh()\n",
+            "function f() -> Result<Int, Text> { match parse_int(\"1\") { success(v) => { return success(v) } failure(e) => { return failure(e) } } }\nmatch f() { success(v) => show(v) failure(e) => show(e) }\n",
+            "show(\"{{literal}} and {1 + 2}\")\ndefine task = when after(seconds(5)) { show(1) }\nshow(text(task))\n",
+            "define xs: List<Result<Int, Text>> = [success(1), failure(\"no\")]\nshow(length(xs))\ndefine ys: List<Option<Int>> = [some(1), none]\nshow(length(ys))\nshow(join([], \",\"))\n",
+            "change xs = [1.5]\nxs[0] = 2\nshow(append(xs, 3))\nshow(contains(xs, 2))\nrecord P { a: Decimal }\nchange p = P { a: 1 }\np.a = 2\nfunction f() -> Decimal { return 1 }\nshow(f())\nshow(percent(50))\n",
+            "show(1 < 1.5)\nshow(Float64(1) == Float64(1))\ndefine pi = 3\nshow(pi + 1)\ndefine trim = function(x: Int) -> Int { x + 1 }\nshow(trim(1))\n",
+            "define t = prepare show(1)\nstart t\ndefine every_seconds = seconds(2)\ndefine ticker = when every(every_seconds) { show(1) }\nshow(filter([1, 2], function(x: Decimal) -> Bool { x > 1.0 }))\n",
+            "record P { a: Int, b: Text }\ndefine p = P { a: 1, b: \"hi\" }\nshow(match p { P { a: v, b: v } => v })\ndefine x: Option<Int> = some(1)\nmatch x { some(v) => { define v = 2\n show(v) } none => show(0) }\n",
+            "function f() -> Result<Int, Text> { match parse_int(\"1\") { success(v) => success(v) failure(e) => failure(e) } }\nmatch f() { success(v) => show(v) failure(e) => show(e) }\n",
+        ];
+        for source in valid {
+            assert_eq!(
+                checker_expected(source),
+                "ok",
+                "valid table checks in Rust: {source:?}"
+            );
+            assert_eq!(
+                checker_run(source, &dir),
+                "ok",
+                "checker valid parity: {source:?}"
+            );
+        }
+        let invalid: &[(&str, &str)] = &[
+            ("show(unknown)\n", "TC201"),
+            ("define score = 1\nshow(scor)\n", "TC201"),
+            ("score = 1\n", "TC201"),
+            ("define score = 1\nscor = 2\n", "TC201"),
+            ("define p = Person { name: \"Jason\" }\n", "TC201"),
+            ("record Person { name: Text }\ndefine p = Person { name: \"Jason\" }\nshow(p.age)\n", "TC201"),
+            ("record Person { name: Text }\ndefine p = Person { name: \"Jason\" }\nshow(match p { Person { age: a } => a })\n", "TC201"),
+            ("show(text.shout(\"hi\"))\n", "TC201"),
+            ("show(filter([1], 2, 3))\n", "TC201"),
+            ("show(every(seconds(1)))\n", "TC201"),
+            ("show(\"hi {unknown}\")\n", "TC201"),
+            ("define x = 1\nx = 2\n", "TC202"),
+            ("function f(x: Int) -> Int { x = 2\n x }\n", "TC202"),
+            ("record P { a: Int }\ndefine p = P { a: 1 }\np.a = 2\n", "TC202"),
+            ("define xs = [1]\nxs[0] = 2\n", "TC202"),
+            ("function f() -> Int { 1 }\nf = 2\n", "TC202"),
+            ("define x = 1\ndefine x = 2\n", "TC203"),
+            ("if true { define x = 1\n define x = 2 }\n", "TC203"),
+            ("function f() -> Int { 1 }\nfunction f() -> Int { 2 }\n", "TC203"),
+            ("function f() -> Int { 1 }\ndefine f = 2\n", "TC203"),
+            ("function f(x: Int, x: Text) -> Int { x }\n", "TC203"),
+            ("define x: Int = \"hi\"\n", "TC204"),
+            ("change x = 1\nx = \"hi\"\n", "TC204"),
+            ("record P { a: Int }\nchange p = P { a: 1 }\np.a = \"hi\"\n", "TC204"),
+            ("change x = 1\nx.a = 2\n", "TC204"),
+            ("record P { a: Int }\nchange p = P { a: 1 }\np.b = 2\n", "TC204"),
+            ("change xs = [1]\nxs[\"first\"] = 2\n", "TC204"),
+            ("change xs = [1]\nxs[0] = \"hi\"\n", "TC204"),
+            ("change x = 1\nx[0] = 2\n", "TC204"),
+            ("show(1 + \"hi\")\n", "TC204"),
+            ("show(\"a\" - \"b\")\n", "TC204"),
+            ("show(1 == \"1\")\n", "TC204"),
+            ("show([1] == [1.0])\n", "TC204"),
+            ("show(true < false)\n", "TC204"),
+            ("show(1 and true)\n", "TC204"),
+            ("show(-\"a\")\n", "TC204"),
+            ("show(not 1)\n", "TC204"),
+            ("show(show(1) + 2)\n", "TC204"),
+            ("define x = show(1)\n", "TC204"),
+            ("show([1, \"hi\"])\n", "TC204"),
+            ("define xs: List<Int> = [1, \"hi\"]\n", "TC204"),
+            ("show({true: 1})\n", "TC204"),
+            ("show({\"a\": 1, \"b\": \"hi\"})\n", "TC204"),
+            ("define xs = [1]\nshow(xs[\"first\"])\n", "TC204"),
+            ("define ages = {\"Jason\": 36}\nshow(ages[36])\n", "TC204"),
+            ("show(1[0])\n", "TC204"),
+            ("define x = 1\nshow(x.a)\n", "TC204"),
+            ("record P { a: Int, b: Text }\ndefine p = P { a: 1 }\n", "TC204"),
+            ("record P { a: Int }\ndefine p = P { a: \"hi\" }\n", "TC204"),
+            ("define x: Result<Int, Text> = success(\"hi\")\n", "TC204"),
+            ("define x: Option<Int> = some(\"hi\")\n", "TC204"),
+            ("define x: Int = some(1)\n", "TC204"),
+            ("define x: Int = none\n", "TC204"),
+            ("define x: Option<Int> = some(1)\ndefine y = match x { some(v) => show(v) none => 1 }\n", "TC204"),
+            ("define x: Result<Int, Text> = success(1)\ndefine y = match x { success(v) => v failure(e) => e }\n", "TC204"),
+            ("record P { a: Int }\nrecord Q { a: Int }\ndefine p = P { a: 1 }\nshow(match p { Q { a: v } => v _ => 0 })\n", "TC204"),
+            ("show(Int(\"hi\"))\n", "TC204"),
+            ("define x: Option<Int> = some(1)\nshow(text(x))\n", "TC204"),
+            ("define x: Option<Int> = some(1)\nshow(\"{x}\")\n", "TC204"),
+            ("for each x in 42 { show(x) }\n", "TC204"),
+            ("define t = when every(1) { show(1) }\n", "TC204"),
+            ("show()\n", "TC205"),
+            ("show(1, 2)\n", "TC205"),
+            ("show(show(1))\n", "TC204"),
+            ("define x = 1\nshow(x(2))\n", "TC206"),
+            ("function f() -> Int { 1 }\nshow(f)\n", "TC206"),
+            ("break\n", "TC207"),
+            ("if true { continue }\n", "TC207"),
+            ("while true { match parse_int(\"1\") { success(v) => { break } failure(e) => show(e) } }\n", "TC207"),
+            ("if 1 { show(1) }\n", "TC208"),
+            ("while \"hi\" { show(1) }\n", "TC208"),
+            ("return 1\n", "TC209"),
+            ("if true { function f() -> Int { 1 } }\n", "TC209"),
+            ("define t = when every(seconds(1)) { return }\n", "TC209"),
+            ("function f() -> Int { \"hi\" }\n", "TC210"),
+            ("function f() -> Int { define x = 1 }\n", "TC210"),
+            ("function f() -> Int { return \"hi\" }\n", "TC210"),
+            ("function f() -> Unit { return 1 }\n", "TC210"),
+            ("function f() -> Int { return }\n", "TC210"),
+            ("function f() -> Unit { 1 }\n", "TC210"),
+            ("define f = function(x: Int) -> Text { x }\n", "TC210"),
+            ("function f(x: Int) -> Int { x }\nshow(f())\n", "TC211"),
+            ("function f(x: Int) -> Int { x }\nshow(f(\"hi\"))\n", "TC211"),
+            ("define f: Function<(Int) -> Int> = function(x: Int) -> Int { x }\nshow(f(1, 2))\n", "TC211"),
+            ("define f: Function<(Int) -> Int> = function(x: Int) -> Int { x }\nshow(f(\"hi\"))\n", "TC211"),
+            ("show(sin(30))\n", "TC211"),
+            ("show(sin(degrees(30), degrees(30)))\n", "TC211"),
+            ("show(power(2.0))\n", "TC211"),
+            ("show(Int(1, 2))\n", "TC211"),
+            ("show(trim(1))\n", "TC211"),
+            ("show(trim(\"a\", \"b\"))\n", "TC211"),
+            ("show(join([1], \",\"))\n", "TC204"),
+            ("show(length(1))\n", "TC211"),
+            ("show(append([1], \"hi\"))\n", "TC211"),
+            ("show(append(1, 2))\n", "TC211"),
+            ("show(contains(\"abc\", 1))\n", "TC211"),
+            ("show(replace(\"abc\", 1, \"x\"))\n", "TC211"),
+            ("show(replace([1], \"first\", 2))\n", "TC211"),
+            ("show(keys([1]))\n", "TC211"),
+            ("show(has({\"a\": 1}, 1))\n", "TC211"),
+            ("show(put({\"a\": 1}, \"b\", \"hi\"))\n", "TC211"),
+            ("show(has({\"a\": 1}, \"a\", 1))\n", "TC211"),
+            ("show(sort([true]))\n", "TC211"),
+            ("show(first(1))\n", "TC211"),
+            ("show(maybe_first(1))\n", "TC211"),
+            ("show(reverse(1))\n", "TC211"),
+            ("show(remove([1], \"first\"))\n", "TC211"),
+            ("show(filter([1], 2))\n", "TC211"),
+            ("show(filter([1], function(x: Text) -> Bool { true }))\n", "TC211"),
+            ("show(filter([1], function(x: Int) -> Int { x }))\n", "TC211"),
+            ("show(map(1, function(x: Int) -> Int { x }))\n", "TC211"),
+            ("show(text(1, 2))\n", "TC211"),
+            ("define x = success(1)\n", "TC212"),
+            ("define x = failure(\"no\")\n", "TC212"),
+            ("show(match 1 { success(v) => v failure(e) => 0 })\n", "TC213"),
+            ("define x: Option<Int> = some(1)\nshow(match x { success(v) => v failure(e) => 0 })\n", "TC213"),
+            ("define x: Result<Int, Text> = success(1)\nshow(match x { success(v) => v failure(e) => 0 some(v) => v })\n", "TC213"),
+            ("record P { a: Int }\ndefine x: Option<Int> = some(1)\nshow(match x { P { a: v } => v some(v) => v none => 0 })\n", "TC213"),
+            ("define x: Result<Int, Text> = success(1)\nshow(match x { success(v) => v })\n", "TC214"),
+            ("define x: Result<Int, Text> = success(1)\nshow(match x { failure(e) => 0 })\n", "TC214"),
+            ("define x: Option<Int> = some(1)\nshow(match x { some(v) => v })\n", "TC214"),
+            ("define x: Option<Int> = some(1)\nshow(match x { none => 0 })\n", "TC214"),
+            ("record P { a: Int }\ndefine p = P { a: 1 }\nshow(match p { none => 0 })\n", "TC214"),
+            ("parse_int(\"1\")\n", "TC215"),
+            ("show(parse_int(\"1\"))\n", "TC215"),
+            ("function f() -> Int { try parse_int(\"1\") }\n", "TC216"),
+            ("function f() -> Result<Int, Int> { define v = try parse_int(\"1\")\n success(v) }\n", "TC216"),
+            ("define x = try 1\n", "TC216"),
+            ("allow network\n", "TC227"),
+            ("define t = prepare 1\n", "TC227"),
+            ("start 1\n", "TC227"),
+            ("define x = await 1\n", "TC227"),
+            ("define t = when later(seconds(1)) { show(1) }\n", "TC227"),
+            ("function work() -> Int { 1 }\nshow(prepare work())\n", "TC227"),
+            ("define x = some(1)\n", "TC228"),
+            ("define x = none\n", "TC228"),
+            ("define xs = [1]\nmaybe_first(xs)\n", "TC229"),
+            ("define xs = [1]\nshow(maybe_first(xs))\n", "TC229"),
+            ("function f(x: Unknown) -> Int { 1 }\n", "TC017"),
+            ("function f() -> Unknown { 1 }\n", "TC017"),
+            ("define f = function(x: Unknown) -> Int { 1 }\n", "TC017"),
+            ("show(@)\n", "TC001"),
+            ("show(99999999999999999999999)\n", "TC002"),
+            ("define x =\n", "TC003"),
+            ("show(1\n", "TC005"),
+            ("define = 1\n", "TC007"),
+            ("define x 1\n", "TC008"),
+            ("show(1) show(2)\n", "TC009"),
+            ("show(\"unclosed)\n", "TC010"),
+            ("show(\"bad \\q\")\n", "TC011"),
+            ("show 1\n", "TC012"),
+            ("if true show(1)\n", "TC014"),
+            ("if true { show(1)\n", "TC015"),
+            ("show(1 < 2 < 3)\n", "TC016"),
+            ("define x: banana = 1\n", "TC017"),
+            ("function f(x Int) -> Int { x }\n", "TC018"),
+            ("show(1.)\n", "TC019"),
+            ("function f(x: List<Unknown>) -> Int { 1 }\n", "TC017"),
+            ("function f(x: Function<(Unknown) -> Int>) -> Int { 1 }\n", "TC017"),
+            ("define f = function(x: Int) -> Int { x }\nshow(f == f)\n", "TC204"),
+            ("function work() -> Int { 1 }\ndefine t = prepare work()\nshow(t == t)\n", "TC204"),
+            ("show([show(1)] == [show(1)])\n", "TC204"),
+            ("for each x in [1] { x = 2 }\n", "TC202"),
+            ("record P { a: Int }\nfunction f(p: P) -> Int { p.a = 2\n p.a }\n", "TC202"),
+            ("function double(x: Int) -> Int { x }\nshow(doubl(1))\n", "TC201"),
+            ("record P { a: Int }\ndefine p = P { a: 1 }\nshow(match p { P { a: v } => v _ => \"hi\" })\n", "TC204"),
+            ("define x: Option<Int> = some(1)\ndefine y: Text = match x { some(v) => v none => 0 }\n", "TC204"),
+            ("define ages: Map<Text, Int> = []\n", "TC204"),
+            ("function pi() -> Int { 1 }\nshow(pi)\n", "TC206"),
+        ];
+        for (source, code) in invalid {
+            let expected = checker_expected(source);
+            assert!(
+                expected.starts_with(&format!("error {code} at ")),
+                "invalid table Rust code {code}: {source:?} -> {expected}"
+            );
+            assert_eq!(
+                checker_run(source, &dir),
+                expected,
+                "checker invalid parity code+span+message: {source:?}"
+            );
+        }
+        // Deterministic token soup: parse or semantic
+        // errors must agree exactly, not just on tables.
+        let pieces = [
+            "define", "change", "show", "if", "else", "while", "function", "return", "match",
+            "success", "failure", "some", "none", "try", "when", "prepare", "x", "Person", "1",
+            "2.5", "\"hi\"", "true", "+", "-", "*", "/", "%", "==", "<", "and", "or", "not", "(",
+            ")", "{", "}", "[", "]", ",", ":", ".", "=", "=>", "->", ";", "\n", "# note\n",
+        ];
+        let mut state: u64 = 0x0bad_5eed_0bad_5eed;
+        for _ in 0..100 {
+            let mut source = String::new();
+            for _ in 0..12 {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                source.push_str(pieces[((state >> 33) as usize) % pieces.len()]);
+                source.push(' ');
+            }
+            source.push('\n');
+            assert_eq!(
+                checker_run(&source, &dir),
+                checker_expected(&source),
+                "checker soup parity: {source:?}"
+            );
+        }
+        // Depth boundaries: the TangoCode parser caps
+        // expression nesting at 64 (frontend gap), so deeper
+        // input is a clean TC006 here where Rust accepts it;
+        // at and inside the cap, parity is exact.
+        let paren = |n: usize| format!("show({}1{})\n", "(".repeat(n), ")".repeat(n));
+        assert_eq!(checker_run(&paren(63), &dir), checker_expected(&paren(63)));
+        assert!(checker_expected(&paren(100)) == "ok");
+        assert!(
+            checker_run(&paren(100), &dir).starts_with("error TC006 at "),
+            "checker depth gap is a clean TC006"
+        );
+        let chain = format!("show({})\n", vec!["1"; 100].join(" + "));
+        assert_eq!(checker_run(&chain, &dir), checker_expected(&chain));
+        let types = format!(
+            "define x: {}Int{} = []\n",
+            "List<".repeat(31),
+            ">".repeat(31)
+        );
+        assert_eq!(checker_run(&types, &dir), checker_expected(&types));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
