@@ -335,3 +335,135 @@ fn format_collapses_blank_lines_and_test_report_wording() {
     assert!(ran.status.success(), "stderr: {}", stderr(&ran));
     assert_eq!(stdout(&ran), "# not a comment\n");
 }
+
+#[test]
+fn cli_wording_comes_from_tools_cli_tc_exactly() {
+    // Phase 2 CLI shrink: usage/menu/help/explain/suggestion
+    // wording is tools/cli.tc embedded; exact lines are the
+    // contract the Rust wording had before the move.
+    let help = tango(&["help"]);
+    assert!(help.status.success(), "stderr: {}", stderr(&help));
+    assert_eq!(
+        stdout(&help),
+        "TangoCode — a beginner-approachable programming language (early development)\n\
+         \n\
+         Usage:\n\
+         \x20 tango                    Guided menu (just type tango)\n\
+         \x20 tango new <name>         Start a new program that already runs\n\
+         \x20 tango run [file.tc]      Run a program (finds main.tc itself)\n\
+         \x20 tango check [file.tc]    Check without running\n\
+         \x20 tango try                Scratchpad: type lines, see results\n\
+         \x20 tango watch [file.tc]    Re-run whenever the file changes\n\
+         \x20 tango fix [file.tc]      Apply the safe fix an error suggests\n\
+         \x20 tango explain <code>     Explain an error code, e.g. tango explain TC202\n\
+         \x20 tango help <word>        Help for a word, e.g. tango help show\n\
+         \x20 tango benchmark        Time the language on this device\n\
+         \x20 tango build for linux  Build for linux, windows or android\n\
+         \x20 tango help             Show this help\n\
+         \x20 tango version          Show the version\n\
+         \n\
+         Trying an experimental pack: tango run file.tc trying text\n\
+         \n\
+         Example program:\n\
+         \x20 define name = \"Jason\"\n\
+         \x20 change score = 2 + 3 * 4\n\
+         \x20 show(name)\n\
+         \x20 show(score)\n"
+    );
+    // Help words, exact, including the shared task words.
+    for (word, line) in [
+        (
+            "show",
+            "show(value) — displays a value. Example: show(\"Hello\")",
+        ),
+        (
+            "define",
+            "define name = value — a value that never changes.",
+        ),
+        (
+            "change",
+            "change name = value — a value that can change later with name = ...",
+        ),
+        (
+            "function",
+            "function name(x: Int) -> Int { x * 2 } — final expression is the result.",
+        ),
+        (
+            "ask",
+            "ask(\"Question?\") — asks the user, gives Result<Text, Text>.",
+        ),
+        (
+            "nope",
+            "No help page for `nope` yet. Try: show, define, change, function, prepare, ask.",
+        ),
+    ] {
+        assert_eq!(
+            stdout(&tango(&["help", word])),
+            format!("{line}\n"),
+            "{word}"
+        );
+    }
+    for word in ["prepare", "start", "stop", "await"] {
+        assert_eq!(
+            stdout(&tango(&["help", word])),
+            "Tasks: define t = prepare work() / start t / match await t { ... } / stop t cancels.\n",
+            "{word}"
+        );
+    }
+    // Explain: catalogue text, code upper-cased, unknown plain.
+    assert_eq!(
+        stdout(&tango(&["explain", "tc108"])),
+        "TC108: A list, map or text grew too large and was stopped to protect memory.\n"
+    );
+    assert_eq!(
+        stdout(&tango(&["explain", "TC999"])),
+        "I don't have an explanation for `TC999` yet. The error message itself should say what to do.\n"
+    );
+    // Did-you-mean (edit distance in tools/cli.tc): near
+    // misses suggest, far misses and empty do not, exit 2.
+    for (typed, suggested) in [
+        ("rn", Some("run")),
+        ("chek", Some("check")),
+        ("nw", Some("new")),
+        ("tryy", Some("try")),
+        ("watc", Some("watch")),
+        ("fx", Some("fix")),
+        ("explai", Some("explain")),
+        ("hel", Some("help")),
+        ("zzzz", None),
+        ("", None),
+    ] {
+        let out = tango(&[typed]);
+        assert_eq!(out.status.code(), Some(2), "{typed}");
+        match suggested {
+            Some(word) => assert_eq!(
+                stderr(&out),
+                format!("I don't know `{typed}`. Did you mean `tango {word}`?\n"),
+                "{typed}"
+            ),
+            None => assert_eq!(
+                stderr(&out),
+                format!("I don't know `{typed}`. Type `tango` for the menu.\n"),
+                "{typed}"
+            ),
+        }
+    }
+    // Guided menu wording, exact, then Enter shows usage.
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tango"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tango");
+    child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let out = child.wait_with_output().expect("tango finishes");
+    let text = stdout(&out);
+    assert!(
+        text.starts_with(
+            "TangoCode — what would you like to do?\n  1  Run my program (main.tc)\n  2  Start a new program\n  3  Try lines in the scratchpad\n  4  Explain an error code\nType a number, or just press Enter to see all commands:\nUsage:\n"
+        ) || text.contains("Type a number, or just press Enter to see all commands:\nTangoCode — a beginner"),
+        "{text}"
+    );
+}
