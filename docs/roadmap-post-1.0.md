@@ -4,7 +4,11 @@ Written 20 Dec 2026 from the pre-v1 audit
 (`docs/reviews/2026-12-20-pre-v1-audit.md`: GO, no Blockers) and
 Jason's direction that day: Stage 1 front-end super-hardening before
 1.0, checker/runtime migration after 1.0, APK checks only for
-shell/Android-affecting slices plus the 1.0 gate. This file replaces
+shell/Android-affecting slices plus release gates. Revised later on
+20 Dec at Jason's direction to fold every open item into a phase,
+add advanced maths for physics-based work, widen the 2D-game scope,
+plan asset support/management for later, and make full-coverage
+testing a standing programme rather than a one-off measurement. This file replaces
 the "after 1.0" parking list in `docs/roadmap-to-1.0.md` as the
 working plan; that file stays as the record of how 1.0 was cut.
 
@@ -52,6 +56,44 @@ working plan; that file stays as the record of how 1.0 was cut.
 6. Tag a version only when CI-green and Jason device-verified where
    the slice needs it (APK for shell/Android slices and release
    gates; language-only slices Termux + probe).
+7. **Full coverage is a ratchet, not a snapshot.** Every phase
+   raises measured coverage and leaves no new untested path behind;
+   see the coverage programme below. A percentage alone never
+   proves correctness — parity, property, fuzz and device evidence
+   still count separately.
+
+## Full-coverage testing programme (all phases)
+
+Baseline: 81.4% lines at 0.110.0 (`docs/coverage.md`), CLI main
+the named risk at 42.5% before its branch tests. Target, in order:
+
+- [ ] **Measure properly**: line **and** branch coverage per crate
+  and per file in CI (`tools/coverage.sh` extended), published in
+  `docs/coverage.md` each phase; test-code lines excluded or
+  reported separately so the figure cannot flatter itself.
+- [ ] **Close the core**: 100% of reachable lines/branches in
+  `tango-syntax`, `tango-semantics` and `tango-runtime`, or a
+  written, dated exception per unreachable/defensive branch
+  (panic-audit invariants named, not silently excluded).
+- [ ] **Close the edges**: CLI main, shell (`shell/src/lib.rs`),
+  Android Kotlin host and JNI boundary get unit/instrumented tests
+  in CI — today shell proof is CI-compile + Jason's device, and the
+  Kotlin host is device-only. Local shell compile (no GTK on the
+  VM) either fixed or its CI substitute documented as the rule.
+- [ ] **Cover the TangoCode itself**: every stdlib module, tool
+  (`frontend.tc`, `format.tc`, `test.tc`, later checker/runtime),
+  example and proof app executed in CI with expected output;
+  front-end/checker parity corpora grow with every diagnostic code.
+- [ ] **Beyond lines**: seeded fuzz/property suites for lexer,
+  parser, checker and runtime values; malformed-input corpus;
+  round-trip (parse → emit → parse) and determinism checks;
+  mutation testing spot-checks on the riskiest modules so tests
+  are proven able to fail.
+- [ ] **Gate it**: CI fails on coverage regression below the last
+  recorded figure per crate; each phase exit gate restates the new
+  numbers. Async determinism (Phase 1) is a prerequisite for
+  trusting the runtime numbers.
+
 
 ## Phase 1 — finish the self-hosting spine (v1.1)
 
@@ -113,6 +155,19 @@ Stdlib and tooling gaps the audit named, smallest first.
   example-tested like the rest (ADR 0025 pattern: Option for simple
   absence, Result where a reason matters). Random seeded/deterministic
   option for tests and games.
+- [ ] **Advanced maths for physics** (`stdlib/maths.tc` extended,
+  new `stdlib/physics.tc`, in TangoCode, example-tested):
+  2D/3D vectors and matrices, transforms, interpolation/easing,
+  numeric derivative/integral and equation solving, complex
+  numbers if real code demands; physics quantities with units
+  checked like `Angle`/`Duration` (length, mass, velocity,
+  acceleration, force, energy — no silent unit mixing, exact
+  Decimal where it fits, explicit Float64 where speed needs it);
+  motion integration (semi-implicit Euler, RK4), gravity, springs,
+  friction, restitution, torque/angular motion, collision
+  geometry (circle/rectangle/polygon, ray casts). Deterministic
+  mode so simulations and games replay identically; benchmarks
+  recorded before any speed claim.
 - [ ] **Scale proof**: large multi-module application (the fourth
   proof gate) — also the evidence for whether packages are needed.
 - [ ] **Packages**: only what the scale proof demands; local-first,
@@ -125,7 +180,39 @@ Stdlib and tooling gaps the audit named, smallest first.
   consider multi-error reporting for `tango check` if beginners
   trip on fix-one-rerun cycles. Wording stays one plain sentence.
 
-## Phase 4 — developer experience (v1.4)
+## Phase 4 — 2D games, widened (v1.4)
+
+Breakout proved the canvas boundary; this phase makes 2D a real
+scope, not one proof. Game logic stays in TangoCode; the shell
+keeps validating every draw/input command (no script injection),
+and each slice that touches the shell gets Jason's APK check.
+
+- [ ] **Loop and timing**: fixed-timestep update with measured
+  frame budget (today a 20fps timer slice; 60fps only when
+  measured on Jason's phone), pause/resume, deterministic replay
+  from recorded inputs + seeded random.
+- [ ] **Input**: keyboard, mouse, touch drag/tap (have), multi-touch
+  and gamepad where the host allows; input as plain values/events
+  in the `when` style, no raw host objects.
+- [ ] **Drawing**: sprites and sprite animation, tilemaps, camera
+  (scroll/zoom), layers, particles, text/fonts, shapes beyond
+  rectangle/circle — all through validated draw commands.
+- [ ] **World**: scenes/screens, entities and state management,
+  collision detection/response built on the Phase 3 physics maths,
+  simple rigid-body motion, save/load of game state through the
+  `allow files` sandbox.
+- [ ] **Sound**: beyond `beep` — tone sequences/effects with
+  validated parameters; sampled audio waits for assets (Phase 6).
+- [ ] **Proof games**: at least two more genres end-to-end on
+  Android (e.g. top-down or platformer and a puzzle game) with
+  frame-time numbers recorded; a game that only runs in tests
+  does not count.
+
+Exit gate: a new 2D game can be written in TangoCode alone —
+loop, input, drawing, physics, sound, save — and runs on the
+phone at a measured, stated frame rate.
+
+## Phase 5 — developer experience (v1.5)
 
 - [ ] **LSP** on the TangoCode front end + checker (diagnostics,
   hover types, go-to-definition) once both are parity-proven —
@@ -138,36 +225,73 @@ Stdlib and tooling gaps the audit named, smallest first.
 - [ ] **Guide refresh**: guide v0.4 from the frozen spec + whatever
   Phases 1–3 changed; examples all CI-run as now.
 
-## Phase 5 — performance, only if measured (v2 candidates)
+## Phase 6 — assets, performance and v2 candidates
+
+### Assets and asset management (later, by design)
+
+Deliberately after the 2D scope works with drawn shapes, so the
+asset system serves real games instead of guessing:
+
+- [ ] **Asset types**: images/sprites, sprite atlases, audio,
+  fonts and data files (levels, maps) declared in a plain manifest;
+  loading by name from TangoCode, missing/corrupt asset is a
+  `Result` failure value, never a crash.
+- [ ] **Management**: import/validate/optimise tooling in
+  TangoCode where possible, content hashing and versioning,
+  size budgets, duplicate detection, licence/attribution record
+  per asset.
+- [ ] **Packaging**: assets bundled into the Android APK and
+  desktop build, loaded through the same sandbox rules as
+  `allow files` (no path escape, bounded sizes, ADR 0026);
+  assets are data only — never executable code, no silent network
+  fetching.
+- [ ] **Development loop**: hot reload of changed assets in dev
+  builds only, cache invalidation by hash, deterministic builds
+  (same inputs, same bundle).
+
+### Performance, only if measured
 
 - [ ] **Bytecode VM** if frame/benchmark numbers demand it
   (Breakout is a 20fps timer slice today; measure before claiming
   60fps headroom or needing a VM).
-- [ ] **Richer 2D** (sprites, tilemaps, more input) on the existing
-  canvas boundary; 3D only after 2D is genuinely good.
+- [ ] **3D** only after the Phase 4 2D scope is genuinely good
+  and measured; its own ADR and proof gate.
 - [ ] **User generics / overloads / dynamic objects (`?.`)**: parked
   since before 1.0; each needs its own ADR and real-code demand,
   not symmetry for its own sake.
 - [ ] **Native compilation/JIT, hot reload, AI-native compilation**:
   explicitly parked; revisit only with evidence.
 
-## Standing open items (not versioned)
+## Open-items register (everything open, and where it lands)
 
-- Keystore/password backup confirmation (Jason; losing it ends
-  update-over installs). Never send either in chat.
-- CLA parked (Jason, 13 Dec): flag before accepting any outside
-  contribution; MIT now, money around the language later,
-  trademark later still.
-- Tag cleanup / milestones-only tagging from 1.0: Jason asked
-  18 Dec, no decision yet; delete nothing without his say-so.
-- CI #365 `BadPaddingException` cause unverified; signing works,
-  do not claim the `GITHUB_ENV` export as the proven fix.
-- Memory Room nodes for 0.106–1.0 were skeletal/unverified at the
-  audit; verify/supersede before claiming records fully current.
+Nothing open lives only in chat or memory; each item has a phase
+or a named trigger. New opens get a row here the day they appear.
+
+| Open item | Lands |
+|---|---|
+| Checker/runtime/CLI still Rust bootstrap | Phases 1–2, parity-gated |
+| Front-end depth 63 vs Rust 127; self-parse speed ~2.05s | Phase 1 |
+| Async tests use real waits; one flaky test, cause unverified | Phase 1 |
+| Total-heap budget; memory collector (GC vs refcount+cycles) | Phase 2 ADR |
+| Breadcrumb keep/remove (Jason's call, since 0.96.0) | Phase 2 at latest |
+| Shell local compile (no GTK); Kotlin host device-only proof | Coverage programme |
+| No JSON/dates/random; no network or FFI | Phase 3 (network/FFI only with security design + real demand) |
+| Packages/registry | Phase 3, only if scale proof demands |
+| Private-function inference deferred (ADR 0024) | Phase 3 revisit |
+| First-error-only diagnostics | Phase 3 polish |
+| No LSP/debugger; formatter blank-lines only | Phase 5 |
+| Bytecode/native/JIT/hot reload/AI-native compilation | Phase 6, measured demand only |
+| User generics/overloads/dynamic objects (`?.`) | Phase 6, own ADR + real-code demand |
+| Keystore/password backup unconfirmed (Jason; never in chat) | Standing — losing it ends update-over installs |
+| CLA parked (Jason, 13 Dec); MIT now, money later | Standing — flag before any outside contribution |
+| Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |
+| CI #365 `BadPaddingException` cause unverified | Standing — signing works; do not claim the `GITHUB_ENV` export as proven fix |
+| Memory Room 0.106–1.0 nodes skeletal/unverified | Standing — verify/supersede before claiming records fully current |
 
 ## What "done" means per phase
 
 Same as 1.0: Must items checked against evidence, CI green on the
 final head, Jason device-verified where the slice touches the
-device, CURRENT-STATE/reference/protocol/Memory Room updated and
-read back before reporting — not claimed from intention.
+device, coverage numbers restated and not regressed,
+CURRENT-STATE/reference/protocol/Memory Room updated and read back
+before reporting — not claimed from intention.
