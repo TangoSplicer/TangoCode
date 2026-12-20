@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 — Phase 2 runtime/memory/CLI/shell
+- Runtime in TangoCode (tools/runtime.tc) parity vs Rust on 72 table cases; excluded Float64/Angle/Duration/async/modules/host IO clean TC109, lower caps named. Rust runtime still runs programs.
+- Memory ADR 0032: host Arc refcounting, no tracing GC; 256MiB aggregate live-heap budget TC108 wired at large bindings/append, exact deep check near limit.
+- CLI wording/suggestions in tools/cli.tc; shell breadcrumb keeps stage+panic, glue audit docs/reviews/2026-12-20-shell-glue-audit.md (keep recommendation, Jason decision).
+- Fixed checker/runtime Function-parameter spec split (`->` depth) found by runtime work.
+
 ## 1.1.0 — Phase 1 self-hosting spine
 - Checker in TangoCode (tools/checker.tc) parity 339 cases code+span+message; single-file semantics, Rust checker still runs. ADR 0031.
 - Iterative frontend depth to Rust 127 parens/prefix/calls; blocks 100, List 127, clean TC006 beyond.
