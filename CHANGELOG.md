@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.109.0 — Breakout game over reset
+- Lives 0 now shows Game Over (win shows You Win); Start then full-resets score, lives, all 24 bricks, ball and paddle — progress no longer remains. Permanent test: Score 40 / 20 bricks at game over, frame stays Game Over, Start restores Score 0 Lives 3 and 24 bricks.
+
 ## 0.108.0 — Breakout lives display fix
 - Page heading now mirrors the game's Score/Lives line on every draw; it was static HTML, so lives looked stuck at 3 on device while the program decremented them. Permanent tests: lives 3->2->1->0 then Start resets; shell heading update + malformed score line rejected.
 
