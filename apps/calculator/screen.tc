@@ -1,14 +1,13 @@
-allow files
 use stdlib screen
+# The page is generated here, in TangoCode; the shell only
+# substitutes its sanitised status line (0.111.0, no Rust copy).
 change buttons = ""
-for each label in ["C", "7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
+for each label in ["C", "/", "*", "-", "7", "8", "9", "+", "4", "5", "6", "=", "1", "2", "3", "."] {
   buttons = buttons + screen.button(label)
 }
-define body = screen.heading("0") + buttons + screen.paragraph("Scientific: sin cos tan log sqrt power — engine in calculator.tc")
-match write_file("calculator.html", screen.page("Calculator", body)) {
-  success(message) => show(message)
-  failure(problem) => show(problem)
-}
+buttons = buttons + screen.wide_button("0")
+define body = screen.display("0") + screen.keypad(buttons) + screen.status("shell ready") + screen.paragraph("Scientific: sin cos tan log sqrt power — engine in calculator.tc")
+show(screen.page("Calculator", body))
 change display = ""
 # Work out a sum typed on the keypad: numbers with + - * /,
 # * and / before + and -, a leading - for negative numbers.
