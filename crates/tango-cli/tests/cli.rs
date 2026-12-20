@@ -229,3 +229,84 @@ fn format_preserves_indentation_and_only_trims_trailing_space() {
     assert!(again.status.success(), "stderr: {}", stderr(&again));
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
 }
+
+#[test]
+fn coverage_riskiest_cli_paths() {
+    // 0.110.0 coverage: CLI main was 42.5% lines, the riskiest
+    // measured path. Cover its command branches end to end.
+    use std::io::Write;
+    use std::process::Stdio;
+    let run_stdin = |args: &[&str], input: &str, dir: Option<&std::path::Path>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tango"));
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = dir {
+            cmd.current_dir(dir);
+        }
+        let mut child = cmd.spawn().expect("spawn tango");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().expect("tango finishes")
+    };
+    // help words + unknown word
+    for word in ["define", "change", "function", "prepare", "ask", "nope"] {
+        let out = tango(&["help", word]);
+        assert!(out.status.success(), "{word}");
+        assert!(!stdout(&out).is_empty(), "{word}");
+    }
+    // build for an unknown platform refuses plainly, exit 2
+    let out = tango(&["build", "for", "mars"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("linux, windows or android"));
+    // new: bad name, then real creation in a temp dir, then clash
+    assert_eq!(tango(&["new", "a/b"]).status.code(), Some(2));
+    let dir = std::env::temp_dir().join(format!("tangocode-new-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let out = run_stdin(&["new", "myapp"], "", Some(&dir));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(dir.join("myapp/main.tc").exists());
+    assert!(dir.join("myapp/README.md").exists());
+    let out = run_stdin(&["new", "myapp"], "", Some(&dir));
+    assert_eq!(out.status.code(), Some(2));
+    // guided menu: explain choice, typo choice, unknown choice
+    let out = run_stdin(&[], "4\nTC202\n", None);
+    assert!(stdout(&out).contains("TC202"), "{}", stdout(&out));
+    let out = run_stdin(&[], "rn\n", None);
+    assert!(stdout(&out).contains("Did you mean"), "{}", stdout(&out));
+    let out = run_stdin(&[], "zzzz\n", None);
+    assert!(stdout(&out).contains("Usage"), "{}", stdout(&out));
+    // scratchpad: good line, bad line, empty line ends
+    let out = run_stdin(&["try"], "show(2 + 3)\nshow(nope)\n\n", None);
+    assert!(out.status.success());
+    assert!(stdout(&out).contains('5'), "{}", stdout(&out));
+    assert!(stderr(&out).contains("TC201"), "{}", stderr(&out));
+    // fix: clean file, TC202 auto-fix, unfixable, missing file
+    let clean = temp_program("fix-clean", "show(1)\n");
+    assert!(stdout(&tango(&["fix", clean.to_str().unwrap()])).contains("nothing to fix"));
+    let fixable = temp_program("fix-define", "define x = 1\nx = 2\nshow(x)\n");
+    let out = tango(&["fix", fixable.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(fs::read_to_string(&fixable)
+        .unwrap()
+        .starts_with("change x"));
+    let broken = temp_program("fix-broken", "show(nope)\n");
+    let out = tango(&["fix", broken.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("No safe automatic fix"));
+    assert_eq!(tango(&["fix", "no-such-12345.tc"]).status.code(), Some(2));
+    // test command: pass, fail, missing
+    let passing = temp_program("test-pass", "show(1)\n");
+    assert!(stdout(&tango(&["test", passing.to_str().unwrap()])).contains("passed"));
+    let failing = temp_program("test-fail", "show(nope)\n");
+    assert!(!tango(&["test", failing.to_str().unwrap()]).status.success());
+    assert!(!tango(&["test", "no-such-12345.tc"]).status.success());
+    assert!(!tango(&["format", "no-such-12345.tc"]).status.success());
+    let _ = fs::remove_dir_all(&dir);
+}
