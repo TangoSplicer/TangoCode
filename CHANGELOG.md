@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.110.0 — Spec/guide finish, equality verify, coverage
+- Spec complete (docs/spec/language.md): grammar productions, types, every word, built-ins, stdlib surface, async/files semantics, bounds, all 57 diagnostic codes with examples. Guide v0.3 refreshed to match (was stale at 0.106, signing note superseded). Comment spelling left undecided — Jason's call, both lex.
+- Equality verified across every value type; found and fixed map entry order and record field order comparing false (incl. nested). Nested Int/Decimal mixing stays TC204, now spec'd. Table tests expanded semantics + runtime.
+- Coverage measured (docs/coverage.md, tools/coverage.sh): 81.4% lines total; CLI main 42.5% riskiest, closed with end-to-end CLI branch tests; shell/Android and async timing accepted in writing.
+
 ## 0.109.0 — Breakout game over reset
 - Lives 0 now shows Game Over (win shows You Win); Start then full-resets score, lives, all 24 bricks, ball and paddle — progress no longer remains. Permanent test: Score 40 / 20 bricks at game over, frame stays Game Over, Start restores Score 0 Lives 3 and 24 bricks.
 
