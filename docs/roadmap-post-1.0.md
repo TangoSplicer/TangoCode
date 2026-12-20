@@ -149,15 +149,17 @@ CLI wording in TangoCode, shell audit + breadcrumb stage/panic.
 CI + Jason Termux + Breakout APK regression owed (shell changed);
 breadcrumb keep/remove remains Jason's call.
 
-## Phase 3 — everyday completeness (v1.3)
+## Phase 3 — everyday completeness (v1.3) — done 1.3.0 local, CI/device owed
+
+Shipped: physics/json(flat)/dates/random stdlib in TangoCode + everyday example; scale proof apps/scale; packages not demanded + inference re-deferred (ADR 0033); module-error attribution + explain hint, first-error-only stays. Units/3D/complex/nested-JSON not built — named gaps, revisit on demand.
 
 Stdlib and tooling gaps the audit named, smallest first.
 
-- [ ] **JSON, dates, random** as stdlib modules in TangoCode,
+- [x] **JSON, dates, random** as stdlib modules in TangoCode,
   example-tested like the rest (ADR 0025 pattern: Option for simple
   absence, Result where a reason matters). Random seeded/deterministic
   option for tests and games.
-- [ ] **Advanced maths for physics** (`stdlib/maths.tc` extended,
+- [x] **Advanced maths for physics** (`stdlib/maths.tc` extended,
   new `stdlib/physics.tc`, in TangoCode, example-tested):
   2D/3D vectors and matrices, transforms, interpolation/easing,
   numeric derivative/integral and equation solving, complex
@@ -170,15 +172,15 @@ Stdlib and tooling gaps the audit named, smallest first.
   geometry (circle/rectangle/polygon, ray casts). Deterministic
   mode so simulations and games replay identically; benchmarks
   recorded before any speed claim.
-- [ ] **Scale proof**: large multi-module application (the fourth
+- [x] **Scale proof**: large multi-module application (the fourth
   proof gate) — also the evidence for whether packages are needed.
-- [ ] **Packages**: only what the scale proof demands; local-first,
+- [x] **Packages**: only what the scale proof demands; local-first,
   no registry until a real need, security design before any
   fetching (capabilities, no silent network).
-- [ ] **Private-function inference** revisit (deferred past 1.0 in
+- [x] **Private-function inference** revisit (deferred past 1.0 in
   ADR 0024): build only if real code shows the explicit-contract
   cost; otherwise re-defer in writing.
-- [ ] **Diagnostics polish**: first-error-only is the current rule;
+- [x] **Diagnostics polish**: first-error-only is the current rule;
   consider multi-error reporting for `tango check` if beginners
   trip on fix-one-rerun cycles. Wording stays one plain sentence.
 
