@@ -1,0 +1,82 @@
+# Everyday stdlib words: physics, json, dates and random.
+# Run: tango run examples/everyday.tc
+
+use stdlib physics
+use stdlib json
+use stdlib dates
+use stdlib random
+
+# Physics: throw a ball and step it under earth gravity.
+define ball = physics.Projectile {
+  position: physics.vec2(Float64(0), Float64(10)),
+  velocity: physics.vec2(Float64(3), Float64(4))
+}
+define stepped = physics.gravity_step_euler(
+  ball, physics.earth_gravity(), Float64(1) / Float64(2))
+show("ball after half a second: x=" + text(stepped.position.x) +
+  " y=" + text(stepped.position.y))
+match physics.normalise(physics.vec2(Float64(3), Float64(4))) {
+  success(unit) => show("unit vector: " + text(unit.x) + ", " + text(unit.y))
+  failure(problem) => show(problem)
+}
+define target = physics.Circle {
+  centre: physics.vec2(Float64(5), Float64(0)),
+  radius: Float64(1)
+}
+match physics.ray_circle(
+    physics.vec2(Float64(0), Float64(0)),
+    physics.vec2(Float64(1), Float64(0)), target) {
+  some(hit) => show("ray hits the circle at " + text(hit))
+  none => show("ray misses")
+}
+
+# JSON: build a flat object, then read values back out of it.
+define made = json.object_from_fragments([
+  json.text_pair("name", "Jason"),
+  json.int_pair("score", 42),
+  json.bool_pair("ready", true)])
+show(made)
+show("valid flat json: " + text(json.validate(made)))
+match json.get_text(made, "name") {
+  some(name) => show("name is " + name)
+  none => show("no name")
+}
+match json.get_int(made, "score") {
+  some(score) => show("score plus one is " + text(score + 1))
+  none => show("no score")
+}
+show(json.array_of_text(["one", "two", "three"]))
+
+# Dates: weekday, a week later, and the gap between two days.
+match dates.make_date(2026, 12, 20) {
+  success(today) => {
+    show(dates.format_date(today) + " is a " + dates.weekday_name(today))
+    define next_week = dates.add_days(today, 7)
+    show("a week later: " + dates.format_date(next_week) +
+      " (" + dates.weekday_name(next_week) + ")")
+    show("days between: " + text(dates.days_between(today, next_week)))
+  }
+  failure(problem) => show(problem)
+}
+
+# Random: the same seed always rolls the same dice, and the
+# state is threaded through by hand.
+change dice_bag = random.seed(42)
+match random.dice(dice_bag, 6) {
+  success(roll) => {
+    dice_bag = roll.state
+    show("first roll: " + text(roll.value))
+  }
+  failure(problem) => show(problem)
+}
+match random.dice(dice_bag, 6) {
+  success(roll) => {
+    dice_bag = roll.state
+    show("second roll: " + text(roll.value))
+  }
+  failure(problem) => show(problem)
+}
+match random.shuffle_text(dice_bag, ["Maggie", "Emme", "Jack"]) {
+  success(shuffled) => show(join(shuffled.value, ", "))
+  failure(problem) => show(problem)
+}
