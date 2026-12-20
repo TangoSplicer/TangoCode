@@ -560,7 +560,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
 
 /// Lex a `"..."` literal starting at `start` (the opening quote).
 /// Returns the decoded contents and the index just past the
-/// closing quote. Escapes: `\n`, `\t`, `\"`, `\\`.
+/// closing quote. Escapes: `\n`, `\r`, `\t`, `\"`, `\\`
+/// (`\r` added 0.113.0 so tools can name a carriage return).
 fn lex_text(source: &str, start: usize) -> Result<(String, usize), Diagnostic> {
     let mut text = String::new();
     let mut chars = source[start + 1..].char_indices();
@@ -577,6 +578,7 @@ fn lex_text(source: &str, start: usize) -> Result<(String, usize), Diagnostic> {
             }
             '\\' => match chars.next() {
                 Some((_, 'n')) => text.push('\n'),
+                Some((_, 'r')) => text.push('\r'),
                 Some((_, 't')) => text.push('\t'),
                 Some((_, '"')) => text.push('"'),
                 Some((_, '\\')) => text.push('\\'),
@@ -585,7 +587,7 @@ fn lex_text(source: &str, start: usize) -> Result<(String, usize), Diagnostic> {
                         codes::UNKNOWN_ESCAPE,
                         format!(
                             "unknown escape `\\{other}` in text — \
-                             use \\\\n, \\\\t, \\\\\" or \\\\\\\\"
+                             use \\\\n, \\\\r, \\\\t, \\\\\" or \\\\\\\\"
                         ),
                         Span::new(
                             start + 1 + esc_offset - 1,
