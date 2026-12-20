@@ -34,12 +34,14 @@ consistent signing, update-over), Breakout 2D (drag + sound).
 ## Must for 1.0 (the cut line)
 
 Language stability — semantics frozen and written down:
-- [ ] Language spec document (started 0.103.0 docs/spec/language.md, TODOs remain): grammar, types, every word, every
+- [x] Language spec document (0.110.0 docs/spec/language.md): grammar, types, every word, every
       diagnostic code with example. Guide v0.3 refreshed to match.
+      Comment spelling remains the one open item below.
 - [ ] Comment spelling decided by Jason (`#` only, `//` only, or
       both with `#` taught first) and locked.
-- [ ] Equality complete and consistent (0.101.0 slice; verify no
-      other value type is left inconsistent).
+- [x] Equality complete and consistent (0.101.0; verified 0.110.0:
+      map/record order fixed, every value type table-tested,
+      nested Int/Decimal mixing is TC204 by spec).
 - [x] Inference decision (0.105.0, ADR 0024): private-function inference and/or
       `Function<...>` annotation — build it or explicitly defer
       past 1.0 in an ADR. Empty-collection context propagation
@@ -63,8 +65,9 @@ Testing adequacy:
 - [x] Fuzz/property harness (0.102.0) for lexer/parser (deterministic seed,
       no new dependency unless justified) + malformed corpus.
 - [x] Every example (0.102.0; proof apps device/CI) and proof app runs in CI with expected output.
-- [ ] Coverage measured at least once; riskiest untested paths
-      named and closed or accepted in writing.
+- [x] Coverage measured (0.110.0, docs/coverage.md: 81.4% lines,
+      CLI main 42.5% riskiest); riskiest paths closed (CLI branch
+      tests) or accepted in writing (shell/Android, async timing).
 - [ ] Shell/Android: shell tests green in CI every slice; device
       proof per release stays the rule.
 
