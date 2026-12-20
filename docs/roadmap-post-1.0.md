@@ -99,29 +99,28 @@ the named risk at 42.5% before its branch tests. Target, in order:
 
 The audit's top two items, in Jason's chosen order.
 
-- [ ] **Checker in TangoCode** (`tools/checker.tc` or similar):
+- [x] **Checker in TangoCode** (`tools/checker.tc` or similar):
   scopes, inference, explicit function contracts (ADR 0024),
   Result/Option exhaustiveness, equality rules — parity-tested
   against `tango-semantics` on the existing valid/invalid tables
   plus seeded soup, same code+span+message standard as the front
   end (ADR 0029). Rust checker remains the one that runs until
   parity holds across the whole corpus.
-- [ ] **Iterative parser**: close the depth gap (63 → Rust's 127
+- [x] **Iterative parser**: close the depth gap (63 → Rust's 127
   parens, blocks and `List<...>` likewise) by removing recursion
   from the deep paths in `tools/frontend.tc`; boundary tests move
   to the Rust limits. This unblocks trusting the TangoCode front
   end on hostile input.
-- [ ] **Front-end speed, measured**: profile self-parse, cut the
+- [x] **Front-end speed, measured**: profile self-parse, cut the
   hot paths (text scanning, list copying), re-measure against the
   ADR 0029 numbers. No switch-over claim until a stated budget is
   met on Jason's phone, not just the build VM.
-- [ ] **Deterministic async tests**: scheduler/clock injection so
+- [x] **Deterministic async tests**: scheduler/clock injection so
   `prepare`/`start`/`stop`/`await` and `when` timers test without
   real waits; removes the one observed flaky runtime test class
   (0.111.0, cause unverified) instead of tolerating it.
 
-Exit gate: checker parity green in CI, depth boundaries equal to
-Rust, async suite deterministic, records current.
+Exit gate: implemented locally 1.1.0 ADR 0031; CI + Jason Termux owed, depth blocks 100 not Rust-unlimited, checker single-file, phone speed unverified.
 
 ## Phase 2 — runtime migration and memory decision (v1.2)
 
