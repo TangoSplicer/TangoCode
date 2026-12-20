@@ -4277,7 +4277,7 @@ mod tests {
             if l.contains("beep ") {
                 beeps += 1;
             }
-            if l.contains("Tap Start") {
+            if l.contains("Tap Start") || l.contains("Game Over") || l.contains("You Win") {
                 s.tap("start", &mut host).unwrap();
             }
         }
@@ -4294,19 +4294,29 @@ mod tests {
                 game.tap("frame", &mut host).unwrap();
                 let line = host.lines.last().unwrap();
                 if line.contains(&format!("Lives {expected_lives}")) {
-                    assert!(line.contains("Tap Start"), "{line}");
+                    if expected_lives == 0 {
+                        assert!(line.contains("Game Over"), "{line}");
+                    } else {
+                        assert!(line.contains("Tap Start"), "{line}");
+                    }
                     dropped = true;
                     break;
                 }
             }
             assert!(dropped, "lives never reached {expected_lives}");
         }
+        // Game over is shown, progress existed, Start full-resets.
+        let over = host.lines.last().unwrap().clone();
+        assert!(over.contains("Game Over"), "{over}");
+        assert!(!over.contains("Score 0 "), "progress expected: {over}");
+        assert!(over.matches("orange").count() < 24, "{over}");
+        game.tap("frame", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().contains("Game Over"));
         game.tap("start", &mut host).unwrap();
-        assert!(
-            host.lines.last().unwrap().contains("Score 0 Lives 3"),
-            "{}",
-            host.lines.last().unwrap()
-        );
+        let reset = host.lines.last().unwrap();
+        assert!(reset.contains("Score 0 Lives 3"), "{reset}");
+        assert_eq!(reset.matches("orange").count(), 24, "{reset}");
+        assert!(!reset.contains("Game Over"), "{reset}");
     }
 
     #[test]
