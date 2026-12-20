@@ -1,34 +1,64 @@
 allow files
 
-# Compiler front end in TangoCode (0.112.0, ADR 0013/0028):
-# a lexer and recursive-descent/Pratt parser for the whole
-# language as spec'd in docs/spec/language.md. It reads one
-# file (named through ask, like tools/format.tc) and shows
-# either "error TCxxx" or one canonical line:
+# Compiler front end in TangoCode (0.113.0 Stage 1, ADR
+# 0013/0028): a lexer and recursive-descent/Pratt parser for
+# the whole language as spec'd in docs/spec/language.md. It
+# reads one file (named through ask, like tools/format.tc)
+# and shows either "error TCxxx at L:C <message>" or one
+# canonical line:
 #   ok tokens=<kind(value);...> ast=[<statement>,...]
 # The Rust front end stays the bootstrap that actually runs
 # programs; parity tests compare this output, token for token
 # and node for node, against the Rust lexer/parser on every
-# .tc file in the repo plus valid/invalid tables. Spans and
-# message wording are NOT claimed at parity yet, and neither
-# is speed. One known gap: there is no carriage-return escape
-# in the language yet, so a carriage return is recognised by
-# trim() emptying it; exotic unicode whitespace outside text
-# would be read as a newline here where Rust says TC001.
+# .tc file in the repo plus valid/invalid tables. Error code,
+# line:column and message wording now follow the Rust
+# Diagnostic sites as closely as this structure allows;
+# speed is not claimed. Known gaps: nesting limits here are
+# lower than Rust (expression 64, block/type/interpolation
+# 32, against Rust 128 and no explicit block/type limit), so
+# deeply nested programs can error here where Rust accepts
+# them. Interpolation inner errors keep the Rust parser's
+# inner-relative positions; structural interpolation errors
+# point at the text token, as Rust does.
 
 change kinds: List<Text> = []
 change values: List<Text> = []
+change token_lines: List<Int> = []
+change token_cols: List<Int> = []
+change src_lines: List<Int> = []
+change src_cols: List<Int> = []
+change eof_line = 1
+change eof_col = 1
 change pos = 0
 change error_code = ""
+change error_message = ""
+change error_line = 1
+change error_col = 1
 change block_depth = 0
 change type_depth = 0
 change interp_depth = 0
 
-function fail(code: Text) -> Text {
+function fail_at(code: Text, message: Text, line: Int, col: Int) -> Text {
   if error_code == "" {
     error_code = code
+    error_message = message
+    error_line = line
+    error_col = col
   }
   ""
+}
+
+# Parser errors point at the current token, or at the end of
+# the program when there is no current token, like the Rust
+# peek_span/end_span. Lexer errors use fail_at with the exact
+# character position instead, and a few parser errors use it
+# for a token already consumed (a number, a text literal, a
+# type or reserved word).
+function fail(code: Text, message: Text) -> Text {
+  if pos < length(kinds) {
+    return fail_at(code, message, token_lines[pos], token_cols[pos])
+  }
+  fail_at(code, message, eof_line, eof_col)
 }
 
 function is_digit(letter: Text) -> Bool {
@@ -48,15 +78,14 @@ function is_upper(letter: Text) -> Bool {
 }
 
 function is_carriage_return(letter: Text) -> Bool {
-  # No carriage-return escape exists yet (see header): a lone
-  # character that trim removes and that is not space, tab or
-  # newline is read as a carriage return.
-  letter != " " and letter != "\t" and letter != "\n" and trim(letter) == ""
+  letter == "\r"
 }
 
-function add_token(kind: Text, value: Text) -> Unit {
+function add_token(kind: Text, value: Text, at: Int) -> Unit {
   kinds = append(kinds, kind)
   values = append(values, value)
+  token_lines = append(token_lines, src_lines[at])
+  token_cols = append(token_cols, src_cols[at])
 }
 
 function word_kind(word: Text) -> Text {
@@ -107,19 +136,47 @@ function single_kind(letter: Text) -> Text {
 function lex_source(source: Text) -> Bool {
   kinds = []
   values = []
+  token_lines = []
+  token_cols = []
   pos = 0
   error_code = ""
+  error_message = ""
+  error_line = 1
+  error_col = 1
   define letters = split(source, "")
+  # Line/column of every character index, plus the end of
+  # the program at index length(letters), counted the Rust
+  # Span::line_col way: only a newline starts a new line,
+  # a carriage return is an ordinary column.
+  src_lines = []
+  src_cols = []
+  change line = 1
+  change col = 1
+  for each letter in letters {
+    src_lines = append(src_lines, line)
+    src_cols = append(src_cols, col)
+    if letter == "\n" {
+      line = line + 1
+      col = 1
+    } else {
+      col = col + 1
+    }
+  }
+  src_lines = append(src_lines, line)
+  src_cols = append(src_cols, col)
+  eof_line = line
+  eof_col = col
   change i = 0
   while i < length(letters) and error_code == "" {
     define letter = letters[i]
+    define at = i
     if letter == " " or letter == "\t" {
       i = i + 1
     } else if letter == "\n" {
-      add_token("Newline", "")
+      add_token("Newline", "", at)
       i = i + 1
     } else if is_carriage_return(letter) {
-      add_token("Newline", "")
+      add_token("Newline", "", at)
       i = i + 1
       if i < length(letters) and letters[i] == "\n" {
         i = i + 1
@@ -153,7 +210,7 @@ function lex_source(source: Text) -> Bool {
             i = i + 1
           }
         } else {
-          fail("TC019")
+          fail_at("TC019", "this number looks unfinished — write digits after the `.`, like `1.5`, or remove the dot", src_lines[at], src_cols[at])
         }
       }
       if error_code == "" and i < length(letters) and (letters[i] == "e" or letters[i] == "E") {
@@ -172,14 +229,14 @@ function lex_source(source: Text) -> Bool {
             i = i + 1
           }
         } else {
-          fail("TC019")
+          fail_at("TC019", "this number looks unfinished — write digits after the `e`, like `1.5e3`", src_lines[at], src_cols[at])
         }
       }
       if error_code == "" {
         if decimal {
-          add_token("Decimal", raw)
+          add_token("Decimal", raw, at)
         } else {
-          add_token("Integer", raw)
+          add_token("Integer", raw, at)
         }
       }
     } else if is_name_start(letter) {
@@ -190,9 +247,9 @@ function lex_source(source: Text) -> Bool {
       }
       define kind = word_kind(word)
       if kind == "Name" or kind == "Reserved" or kind == "Bool" {
-        add_token(kind, word)
+        add_token(kind, word, at)
       } else {
-        add_token(kind, "")
+        add_token(kind, "", at)
       }
     } else if letter == "\"" {
       i = i + 1
@@ -204,12 +261,15 @@ function lex_source(source: Text) -> Bool {
           closed = true
           i = i + 1
         } else if inner == "\n" or is_carriage_return(inner) {
-          fail("TC010")
+          fail_at("TC010", "this text is not closed — add a `\"` before the end of the line", src_lines[at], src_cols[at])
         } else if inner == "\\" {
           if i + 1 >= length(letters) {
-            fail("TC010")
+            fail_at("TC010", "this text is not closed — add a `\"` at the end", src_lines[at], src_cols[at])
           } else if letters[i + 1] == "n" {
             decoded = decoded + "\n"
+            i = i + 2
+          } else if letters[i + 1] == "r" {
+            decoded = decoded + "\r"
             i = i + 2
           } else if letters[i + 1] == "t" {
             decoded = decoded + "\t"
@@ -221,7 +281,7 @@ function lex_source(source: Text) -> Bool {
             decoded = decoded + "\\"
             i = i + 2
           } else {
-            fail("TC011")
+            fail_at("TC011", "unknown escape `\\" + letters[i + 1] + "` in text — use \\\\n, \\\\r, \\\\t, \\\\\" or \\\\\\\\", src_lines[i], src_cols[i])
           }
         } else if inner == "{{" {
           # Literal braces stay doubled in the token value;
@@ -248,20 +308,20 @@ function lex_source(source: Text) -> Bool {
       }
       if error_code == "" {
         if closed {
-          add_token("Text", decoded)
+          add_token("Text", decoded, at)
         } else {
-          fail("TC010")
+          fail_at("TC010", "this text is not closed — add a `\"` at the end", src_lines[at], src_cols[at])
         }
       }
     } else if single_kind(letter) != "" {
-      add_token(single_kind(letter), "")
+      add_token(single_kind(letter), "", at)
       i = i + 1
     } else if letter == "-" {
       if i + 1 < length(letters) and letters[i + 1] == ">" {
-        add_token("Arrow", "")
+        add_token("Arrow", "", at)
         i = i + 2
       } else {
-        add_token("Minus", "")
+        add_token("Minus", "", at)
         i = i + 1
       }
     } else if letter == "=" or letter == "!" or letter == "<" or letter == ">" {
@@ -270,28 +330,30 @@ function lex_source(source: Text) -> Bool {
         next = letters[i + 1]
       }
       if letter == "=" and next == ">" {
-        add_token("FatArrow", "")
+        add_token("FatArrow", "", at)
         i = i + 2
       } else if next == "=" {
-        if letter == "=" { add_token("EqEq", "") }
-        if letter == "!" { add_token("NotEq", "") }
-        if letter == "<" { add_token("LessEq", "") }
-        if letter == ">" { add_token("GreaterEq", "") }
+        if letter == "=" { add_token("EqEq", "", at) }
+        if letter == "!" { add_token("NotEq", "", at) }
+        if letter == "<" { add_token("LessEq", "", at) }
+        if letter == ">" { add_token("GreaterEq", "", at) }
         i = i + 2
       } else if letter == "=" {
-        add_token("Equals", "")
+        add_token("Equals", "", at)
         i = i + 1
       } else if letter == "<" {
-        add_token("Less", "")
+        add_token("Less", "", at)
         i = i + 1
       } else if letter == ">" {
-        add_token("Greater", "")
+        add_token("Greater", "", at)
         i = i + 1
       } else {
-        fail("TC001")
+        fail_at("TC001", "unexpected character `!` — use `not` for logic, or `!=` for not equal", src_lines[at], src_cols[at])
       }
+    } else if letter == "&" or letter == "|" {
+      fail_at("TC001", "unexpected character `" + letter + "` — TangoCode uses the words `and` and `or`", src_lines[at], src_cols[at])
     } else {
-      fail("TC001")
+      fail_at("TC001", "unexpected character `" + letter + "`", src_lines[at], src_cols[at])
     }
   }
   error_code == ""
@@ -332,13 +394,20 @@ function skip_terminators() -> Unit {
   }
 }
 
-function expect_name() -> Text {
+function expect_name(keyword: Text) -> Text {
   if peek_kind(0) == "Name" {
     define name = peek_value(0)
     pos = pos + 1
     return name
   }
-  fail("TC007")
+  if peek_kind(0) == "Show" {
+    return fail("TC007", "`show` is built in and cannot be used as a name — choose another name")
+  }
+  define kind = peek_kind(0)
+  if kind == "Define" or kind == "Change" or kind == "If" or kind == "Else" or kind == "While" or kind == "And" or kind == "Or" or kind == "Not" or kind == "Break" or kind == "Continue" or kind == "Function" or kind == "Return" or kind == "Bool" or kind == "Reserved" {
+    return fail("TC007", "expected a name after `" + keyword + "` — that word is reserved, choose another name")
+  }
+  fail("TC007", "expected a name after `" + keyword + "`, like `" + keyword + " score = 0`")
 }
 
 function escape_text(value: Text) -> Text {
@@ -348,6 +417,8 @@ function escape_text(value: Text) -> Text {
       out = out + "\\\\"
     } else if letter == "\n" {
       out = out + "\\n"
+    } else if letter == "\r" {
+      out = out + "\\r"
     } else if letter == "\t" {
       out = out + "\\t"
     } else if letter == "\"" {
@@ -397,15 +468,15 @@ function strip_leading_zeros(digits: Text) -> Text {
   kept
 }
 
-function integer_canonical(raw: Text) -> Text {
+function integer_canonical(raw: Text, line: Int, col: Int) -> Text {
   define digits = strip_leading_zeros(raw)
   if length(digits) > 19 or (length(digits) == 19 and digits > "9223372036854775807") {
-    return fail("TC002")
+    return fail_at("TC002", "integer literal `" + raw + "` is out of range", line, col)
   }
   "int(" + digits + ")"
 }
 
-function decimal_canonical(raw: Text) -> Text {
+function decimal_canonical(raw: Text, line: Int, col: Int) -> Text {
   change mantissa = raw
   change exponent = 0
   change has_exponent = false
@@ -439,11 +510,11 @@ function decimal_canonical(raw: Text) -> Text {
     significant_count = 0
   }
   if significant_count > 28 {
-    return fail("TC002")
+    return fail_at("TC002", "this Decimal has more than 28 significant digits — TangoCode Decimal keeps 28", line, col)
   }
   define scale = length(fraction) - exponent
   if scale < -100 or scale > 100 {
-    return fail("TC002")
+    return fail_at("TC002", "this Decimal is out of range", line, col)
   }
   "dec(" + significant + "," + text(scale) + ")"
 }
@@ -452,7 +523,7 @@ function parse_type(allow_unit: Bool) -> Text {
   type_depth = type_depth + 1
   if type_depth > 32 {
     type_depth = type_depth - 1
-    return fail("TC006")
+    return fail("TC006", "expression is nested more than 128 levels deep")
   }
   define result = parse_type_inner(allow_unit)
   type_depth = type_depth - 1
@@ -461,49 +532,70 @@ function parse_type(allow_unit: Bool) -> Text {
 
 function parse_type_inner(allow_unit: Bool) -> Text {
   if peek_kind(0) != "Name" {
-    return fail("TC017")
+    return fail("TC017", "expected a type here — Int, Decimal, Float64, Text or Bool")
   }
   define word = peek_value(0)
+  define word_line = token_lines[pos]
+  define word_col = token_cols[pos]
   pos = pos + 1
   if word == "Result" or word == "Map" {
+    change missing = "write the Result types like `Result<Decimal, Text>`"
+    change comma_missing = "write the Result types like `Result<Decimal, Text>` — success type, comma, failure type"
+    change close_missing = "close the Result type with `>`, like `Result<Decimal, Text>`"
+    if word == "Map" {
+      missing = "write the map type like `Map<Text, Int>`"
+      comma_missing = missing
+      close_missing = "close the map type with `>`, like `Map<Text, Int>`"
+    }
     if peek_kind(0) != "Less" {
-      return fail("TC017")
+      return fail_at("TC017", missing, word_line, word_col)
     }
     pos = pos + 1
     define first = parse_type(true)
     if error_code != "" { return "" }
     if peek_kind(0) != "Comma" {
-      return fail("TC017")
+      return fail("TC017", comma_missing)
     }
     pos = pos + 1
     define second = parse_type(true)
     if error_code != "" { return "" }
     if peek_kind(0) != "Greater" {
-      return fail("TC017")
+      return fail("TC017", close_missing)
     }
     pos = pos + 1
     return word + "<" + first + ", " + second + ">"
   }
   if word == "Option" or word == "Task" or word == "List" {
+    change missing = "write the Option type like `Option<Int>`"
+    change close_missing = "close the Option type with `>`, like `Option<Int>`"
+    if word == "Task" {
+      missing = "write the task type like `Task<Text>`"
+      close_missing = "close the task type with `>`, like `Task<Text>`"
+    }
+    if word == "List" {
+      missing = "write the list type like `List<Int>`"
+      close_missing = "close the list type with `>`, like `List<Int>`"
+    }
     if peek_kind(0) != "Less" {
-      return fail("TC017")
+      return fail_at("TC017", missing, word_line, word_col)
     }
     pos = pos + 1
     define inner = parse_type(true)
     if error_code != "" { return "" }
     if peek_kind(0) != "Greater" {
-      return fail("TC017")
+      return fail("TC017", close_missing)
     }
     pos = pos + 1
     return word + "<" + inner + ">"
   }
   if word == "Function" {
+    define example = "write the function type like `Function<(Int) -> Int>`"
     if peek_kind(0) != "Less" {
-      return fail("TC017")
+      return fail_at("TC017", example, word_line, word_col)
     }
     pos = pos + 1
     if peek_kind(0) != "OpenParen" {
-      return fail("TC017")
+      return fail("TC017", example)
     }
     pos = pos + 1
     change params: List<Text> = []
@@ -523,17 +615,17 @@ function parse_type_inner(allow_unit: Bool) -> Text {
     }
     if error_code != "" { return "" }
     if peek_kind(0) != "CloseParen" {
-      return fail("TC017")
+      return fail("TC017", example)
     }
     pos = pos + 1
     if peek_kind(0) != "Arrow" {
-      return fail("TC017")
+      return fail("TC017", example)
     }
     pos = pos + 1
     define result = parse_type(true)
     if error_code != "" { return "" }
     if peek_kind(0) != "Greater" {
-      return fail("TC017")
+      return fail("TC017", "close the function type with `>`, like `Function<(Int) -> Int>`")
     }
     pos = pos + 1
     return "Function<(" + join_items(params, ", ") + ") -> " + result + ">"
@@ -545,24 +637,35 @@ function parse_type_inner(allow_unit: Bool) -> Text {
     if allow_unit {
       return "Unit"
     }
-    return fail("TC017")
+    return fail_at("TC017", "a parameter cannot be Unit — use Int, Decimal, Float64, Text or Bool", word_line, word_col)
   }
   if is_upper(split(word, "")[0]) {
     return word
   }
   if peek_kind(0) == "Dot" and peek_kind(1) == "Name" and is_upper(split(peek_value(1), "")[0]) {
     pos = pos + 1
-    define member = expect_name()
+    define member = expect_name("type")
     if error_code != "" { return "" }
     return word + "." + member
   }
-  fail("TC017")
+  change message = "`" + word + "` is not a type TangoCode knows yet — use Int, Decimal, Float64, Text or Bool"
+  if allow_unit {
+    message = message + " (or Unit for no result)"
+  }
+  fail_at("TC017", message, word_line, word_col)
 }
 
-function parse_params() -> Text {
-  # The opening bracket is the next token.
+function parse_params(is_decl: Bool, owner: Text) -> Text {
+  # The opening bracket is the next token. A declaration and
+  # a closure word their header errors differently in Rust.
   if peek_kind(0) != "OpenParen" {
-    return fail("TC012")
+    if is_decl {
+      return fail("TC012", "expected `(` after the function name, like `function " + owner + "(score: Int) -> Int {{ score * 2 }}`")
+    }
+    if peek_kind(0) == "" {
+      return fail("TC012", "expected `(`")
+    }
+    return fail("TC012", "expected `(` like `function(x: Int) -> Int {{ x * 2 }}`")
   }
   pos = pos + 1
   skip_newlines()
@@ -573,10 +676,16 @@ function parse_params() -> Text {
   }
   change done = false
   while not done and error_code == "" {
-    define name = expect_name()
+    define name = expect_name("function parameter")
     if error_code == "" {
       if peek_kind(0) != "Colon" {
-        fail("TC018")
+        if is_decl {
+          fail("TC018", "expected `:` and a type after `" + name + "`, like `" + name + ": Int`")
+        } else if peek_kind(0) == "" {
+          fail("TC018", "expected `:`")
+        } else {
+          fail("TC018", "expected `:` and a type after `" + name + "`")
+        }
       } else {
         pos = pos + 1
         define ty = parse_type(false)
@@ -590,9 +699,13 @@ function parse_params() -> Text {
             pos = pos + 1
             done = true
           } else if peek_kind(0) == "" {
-            fail("TC005")
+            if is_decl {
+              fail("TC005", "expected `)` but the program ended")
+            } else {
+              fail("TC005", "expected `)`")
+            }
           } else {
-            fail("TC012")
+            fail("TC012", "expected `,` or `)` here")
           }
         }
       }
@@ -602,29 +715,41 @@ function parse_params() -> Text {
   "[" + join_items(params, ",") + "]"
 }
 
-function expect_arrow_type() -> Text {
+function expect_arrow_type(is_decl: Bool, owner: Text) -> Text {
   if peek_kind(0) != "Arrow" {
-    return fail("TC018")
+    if is_decl {
+      return fail("TC018", "expected `->` and the result type, like `function " + owner + "(score: Int) -> Int`")
+    }
+    if peek_kind(0) == "" {
+      return fail("TC018", "expected `->`")
+    }
+    return fail("TC018", "expected `->` and the result type")
   }
   pos = pos + 1
   parse_type(true)
 }
 
-function parse_block() -> Text {
+function parse_block(keyword: Text) -> Text {
   block_depth = block_depth + 1
   if block_depth > 32 {
     block_depth = block_depth - 1
-    return fail("TC006")
+    return fail("TC006", "expression is nested more than 128 levels deep")
   }
-  define result = parse_block_inner()
+  define result = parse_block_inner(keyword)
   block_depth = block_depth - 1
   result
 }
 
-function parse_block_inner() -> Text {
+function parse_block_inner(keyword: Text) -> Text {
   skip_newlines()
   if peek_kind(0) != "OpenBrace" {
-    return fail("TC014")
+    if peek_kind(0) == "" {
+      return fail("TC014", "expected a block `{{ ... }}` after `" + keyword + " ...`")
+    }
+    if keyword == "function" {
+      return fail("TC014", "expected a block `{{ ... }}` for the function body")
+    }
+    return fail("TC014", "expected a block after `" + keyword + " ...`, like `" + keyword + " score > 10 {{ show(\"You win\") }}`")
   }
   pos = pos + 1
   change statements: List<Text> = []
@@ -635,13 +760,13 @@ function parse_block_inner() -> Text {
       pos = pos + 1
       done = true
     } else if peek_kind(0) == "" {
-      fail("TC015")
+      fail("TC015", "expected `}}` to close this block, but the program ended")
     } else {
       define statement = parse_statement()
       if error_code == "" {
         statements = append(statements, statement)
         if peek_kind(0) != "" and peek_kind(0) != "Newline" and peek_kind(0) != "Semicolon" and peek_kind(0) != "CloseBrace" {
-          fail("TC009")
+          fail("TC009", "expected the end of the statement here — put each statement on its own line")
         }
       }
     }
@@ -658,23 +783,23 @@ function parse_annotation() -> Text {
   "-"
 }
 
-function expect_equals() -> Bool {
+function expect_equals(name: Text) -> Bool {
   if peek_kind(0) == "Equals" {
     pos = pos + 1
     skip_newlines()
     return true
   }
-  fail("TC008")
+  fail("TC008", "expected `=` after `" + name + "`, like `define " + name + " = 0`")
   false
 }
 
 function parse_define(is_public: Bool) -> Text {
   pos = pos + 1
-  define name = expect_name()
+  define name = expect_name("define")
   if error_code != "" { return "" }
   define annotation = parse_annotation()
   if error_code != "" { return "" }
-  if not expect_equals() { return "" }
+  if not expect_equals(name) { return "" }
   define value = parse_expr(0, 0)
   if error_code != "" { return "" }
   change shown_public = "false"
@@ -684,11 +809,11 @@ function parse_define(is_public: Bool) -> Text {
 
 function parse_record(is_public: Bool) -> Text {
   pos = pos + 1
-  define name = expect_name()
+  define name = expect_name("record")
   if error_code != "" { return "" }
   skip_newlines()
   if peek_kind(0) != "OpenBrace" {
-    return fail("TC014")
+    return fail("TC014", "write the record like `record Person {{ name: Text }}`")
   }
   pos = pos + 1
   change fields: List<Text> = []
@@ -699,10 +824,10 @@ function parse_record(is_public: Bool) -> Text {
       pos = pos + 1
       done = true
     } else {
-      define field = expect_name()
+      define field = expect_name("record")
       if error_code == "" {
         if peek_kind(0) != "Colon" {
-          fail("TC017")
+          fail("TC017", "write the field type like `" + field + ": Text`")
         } else {
           pos = pos + 1
           define ty = parse_type(false)
@@ -724,13 +849,13 @@ function parse_record(is_public: Bool) -> Text {
 
 function parse_function_decl(is_public: Bool) -> Text {
   pos = pos + 1
-  define name = expect_name()
+  define name = expect_name("function")
   if error_code != "" { return "" }
-  define params = parse_params()
+  define params = parse_params(true, name)
   if error_code != "" { return "" }
-  define result = expect_arrow_type()
+  define result = expect_arrow_type(true, name)
   if error_code != "" { return "" }
-  define body = parse_block()
+  define body = parse_block("function")
   if error_code != "" { return "" }
   change shown_public = "false"
   if is_public { shown_public = "true" }
@@ -742,20 +867,26 @@ function parse_use() -> Text {
   change path = ""
   if peek_kind(0) == "Name" and peek_value(0) == "stdlib" {
     pos = pos + 1
-    define module = expect_name()
-    if error_code != "" { return "" }
+    if peek_kind(0) != "Name" {
+      return fail("TC007", "write the standard library module like `use stdlib text`")
+    }
+    define module = peek_value(0)
+    pos = pos + 1
     path = "stdlib:" + module
   } else if peek_kind(0) == "Text" {
     path = peek_value(0)
     pos = pos + 1
   } else {
-    return fail("TC007")
+    return fail("TC007", "write the module like `use \"helpers.tc\"`")
   }
   change alias = "-"
   if peek_kind(0) == "Name" and peek_value(0) == "as" {
     pos = pos + 1
-    alias = expect_name()
-    if error_code != "" { return "" }
+    if peek_kind(0) != "Name" {
+      return fail("TC007", "write the namespace like `use \"helpers.tc\" as helpers`")
+    }
+    alias = peek_value(0)
+    pos = pos + 1
   }
   "use(" + escape_text(path) + "," + alias + ")"
 }
@@ -764,7 +895,7 @@ function parse_if() -> Text {
   pos = pos + 1
   define condition = parse_expr(0, 0)
   if error_code != "" { return "" }
-  define then_block = parse_block()
+  define then_block = parse_block("if")
   if error_code != "" { return "" }
   define saved = pos
   skip_newlines()
@@ -776,7 +907,7 @@ function parse_if() -> Text {
       if error_code != "" { return "" }
       else_block = "[" + nested + "]"
     } else {
-      else_block = parse_block()
+      else_block = parse_block("else")
       if error_code != "" { return "" }
     }
   } else {
@@ -801,23 +932,23 @@ function parse_statement() -> Text {
     if peek_kind(0) == "Define" {
       return parse_define(true)
     }
-    return fail("TC007")
+    return fail("TC007", "`public` goes before a function, record or define, like `public define limit = 10`")
   }
   if kind == "For" {
     pos = pos + 1
     if peek_kind(0) != "Name" or peek_value(0) != "each" {
-      return fail("TC007")
+      return fail("TC007", "write the loop like `for each item in scores {{ show(item) }}`")
     }
     pos = pos + 1
-    define name = expect_name()
+    define name = expect_name("for each")
     if error_code != "" { return "" }
     if peek_kind(0) != "Name" or peek_value(0) != "in" {
-      return fail("TC007")
+      return fail("TC007", "write the loop like `for each item in scores {{ show(item) }}`")
     }
     pos = pos + 1
     define iterable = parse_expr(0, 0)
     if error_code != "" { return "" }
-    define body = parse_block()
+    define body = parse_block("for each")
     if error_code != "" { return "" }
     return "foreach(" + name + "," + iterable + "," + body + ")"
   }
@@ -829,11 +960,11 @@ function parse_statement() -> Text {
   }
   if kind == "Change" {
     pos = pos + 1
-    define name = expect_name()
+    define name = expect_name("change")
     if error_code != "" { return "" }
     define annotation = parse_annotation()
     if error_code != "" { return "" }
-    if not expect_equals() { return "" }
+    if not expect_equals(name) { return "" }
     define value = parse_expr(0, 0)
     if error_code != "" { return "" }
     return "change(" + name + "," + annotation + "," + value + ")"
@@ -845,7 +976,7 @@ function parse_statement() -> Text {
     pos = pos + 1
     define condition = parse_expr(0, 0)
     if error_code != "" { return "" }
-    define body = parse_block()
+    define body = parse_block("while")
     if error_code != "" { return "" }
     return "while(" + condition + "," + body + ")"
   }
@@ -876,14 +1007,17 @@ function parse_statement() -> Text {
       if error_code != "" { return "" }
       return "expr(" + value + ")"
     }
-    return fail("TC013")
+    return fail("TC013", "`" + word + "` is a reserved word and is not available yet")
   }
   if kind == "Name" {
     define name = peek_value(0)
     if name == "allow" {
       pos = pos + 1
-      define capability = expect_name()
-      if error_code != "" { return "" }
+      if peek_kind(0) != "Name" {
+        return fail("TC007", "write what to allow, like `allow files`")
+      }
+      define capability = peek_value(0)
+      pos = pos + 1
       return "allow(" + capability + ")"
     }
     if peek_kind(1) == "Dot" {
@@ -942,7 +1076,7 @@ function parse_program() -> Text {
       if error_code == "" {
         statements = append(statements, statement)
         if peek_kind(0) != "" and peek_kind(0) != "Newline" and peek_kind(0) != "Semicolon" {
-          fail("TC009")
+          fail("TC009", "expected the end of the statement here — put each statement on its own line")
         }
       }
     }
@@ -984,7 +1118,7 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
   # frame, and 128 overflowed the host stack in testing.
   # Nesting 65-128 deep is a named parity gap (ADR 0028).
   if depth > 64 {
-    return fail("TC006")
+    return fail("TC006", "expression is nested more than 128 levels deep")
   }
   change left = ""
   define kind = peek_kind(0)
@@ -1015,7 +1149,7 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
       pos = pos + 1
       define source = parse_expr(6, depth + 1)
       if error_code != "" { return "" }
-      define body = parse_block()
+      define body = parse_block("when")
       if error_code != "" { return "" }
       left = "when(" + source + "," + body + ")"
     }
@@ -1026,14 +1160,14 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
     if word == "success" or word == "failure" or word == "some" {
       left = parse_wrapped(word, depth)
     }
-    if left == "" { fail("TC013") }
+    if left == "" { fail("TC013", "`" + word + "` is a reserved word and is not available yet") }
   } else if kind == "Function" {
     pos = pos + 1
-    define params = parse_params()
+    define params = parse_params(false, "")
     if error_code != "" { return "" }
-    define result = expect_arrow_type()
+    define result = expect_arrow_type(false, "")
     if error_code != "" { return "" }
-    define body = parse_block()
+    define body = parse_block("function")
     if error_code != "" { return "" }
     left = "closure(" + params + "," + result + "," + body + ")"
   } else if kind == "Match" {
@@ -1051,7 +1185,7 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
         define key = parse_expr(0, depth + 1)
         if error_code == "" {
           if peek_kind(0) != "Colon" {
-            fail("TC017")
+            fail("TC017", "write a map entry like `\"Jason\": 36`")
           } else {
             pos = pos + 1
             skip_newlines()
@@ -1088,7 +1222,7 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
             pos = pos + 1
             done = true
           } else {
-            fail("TC005")
+            fail("TC005", "expected `,` or `]` in the list")
           }
         }
       }
@@ -1097,24 +1231,32 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
     left = "list[" + join_items(items, ",") + "]"
   } else if kind == "Integer" {
     define raw = peek_value(0)
+    define raw_line = token_lines[pos]
+    define raw_col = token_cols[pos]
     pos = pos + 1
-    left = integer_canonical(raw)
+    left = integer_canonical(raw, raw_line, raw_col)
   } else if kind == "Decimal" {
     define raw = peek_value(0)
+    define raw_line = token_lines[pos]
+    define raw_col = token_cols[pos]
     pos = pos + 1
-    left = decimal_canonical(raw)
+    left = decimal_canonical(raw, raw_line, raw_col)
   } else if kind == "Text" {
     define value = peek_value(0)
+    define value_line = token_lines[pos]
+    define value_col = token_cols[pos]
     pos = pos + 1
-    left = parse_text_value(value)
+    left = parse_text_value(value, value_line, value_col)
   } else if kind == "Bool" {
     define value = peek_value(0)
     pos = pos + 1
     left = "bool(" + value + ")"
   } else if kind == "Show" {
+    define show_line = token_lines[pos]
+    define show_col = token_cols[pos]
     pos = pos + 1
     if peek_kind(0) != "OpenParen" {
-      left = fail("TC012")
+      return fail_at("TC012", "`show` needs a value in brackets, like `show(score)`", show_line, show_col)
     }
     left = parse_call_args("show", depth)
   } else if kind == "OpenParen" {
@@ -1124,7 +1266,11 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
     if error_code != "" { return "" }
     skip_newlines()
     if peek_kind(0) != "CloseParen" {
-      left = fail("TC005")
+      if peek_kind(0) == "" {
+        left = fail("TC005", "expected `)` but the program ended")
+      } else {
+        left = fail("TC005", "expected `)` here")
+      }
     }
     pos = pos + 1
     left = inner
@@ -1150,7 +1296,13 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
       }
     }
   }
-  if left == "" { fail("TC003") }
+  if left == "" {
+    if peek_kind(0) == "" {
+      fail("TC003", "expected an expression but the program ended")
+    } else {
+      fail("TC003", "expected an expression here")
+    }
+  }
   if error_code != "" { return "" }
   change saw_comparison = false
   change done = false
@@ -1165,12 +1317,12 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
           pos = pos + 1
           left = "index(" + left + "," + index + ")"
         } else {
-          fail("TC005")
+          fail("TC005", "expected `]` to close the index")
         }
       }
     } else if peek_kind(0) == "Dot" {
       pos = pos + 1
-      define field = expect_name()
+      define field = expect_name("property")
       if error_code == "" {
         left = "prop(" + left + "," + field + ")"
       }
@@ -1179,7 +1331,7 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
       if prec == 0 or prec < min_prec {
         done = true
       } else if prec == 3 and saw_comparison {
-        fail("TC016")
+        fail("TC016", "comparisons cannot be chained — write them separately with `and`, like `x > 1 and x < 3`")
       } else {
         define symbol = operator_symbol(peek_kind(0))
         if prec == 3 {
@@ -1220,9 +1372,9 @@ function parse_call_args(name: Text, depth: Int) -> Text {
         pos = pos + 1
         done = true
       } else if peek_kind(0) == "" {
-        fail("TC005")
+        fail("TC005", "expected `)` but the program ended")
       } else {
-        fail("TC012")
+        fail("TC012", "expected `,` or `)` here")
       }
     }
   }
@@ -1232,9 +1384,11 @@ function parse_call_args(name: Text, depth: Int) -> Text {
 
 function parse_wrapped(word: Text, depth: Int) -> Text {
   # success(value) / failure(value) / some(value)
+  define word_line = token_lines[pos]
+  define word_col = token_cols[pos]
   pos = pos + 1
   if peek_kind(0) != "OpenParen" {
-    return fail("TC012")
+    return fail_at("TC012", "write `" + word + "(value)` with brackets", word_line, word_col)
   }
   pos = pos + 1
   skip_newlines()
@@ -1242,7 +1396,7 @@ function parse_wrapped(word: Text, depth: Int) -> Text {
   if error_code != "" { return "" }
   skip_newlines()
   if peek_kind(0) != "CloseParen" {
-    return fail("TC005")
+    return fail("TC005", "expected `)` to close `" + word + "(...)`")
   }
   pos = pos + 1
   word + "(" + value + ")"
@@ -1259,15 +1413,17 @@ function parse_pattern() -> Text {
   }
   if peek_kind(0) == "Reserved" and (peek_value(0) == "success" or peek_value(0) == "failure" or peek_value(0) == "some") {
     define word = peek_value(0)
+    define word_line = token_lines[pos]
+    define word_col = token_cols[pos]
     pos = pos + 1
     if peek_kind(0) != "OpenParen" {
-      return fail("TC012")
+      return fail_at("TC012", "write the pattern like `" + word + "(answer)`", word_line, word_col)
     }
     pos = pos + 1
-    define name = expect_name()
+    define name = expect_name("match")
     if error_code != "" { return "" }
     if peek_kind(0) != "CloseParen" {
-      return fail("TC005")
+      return fail("TC005", "expected `)` to close the pattern")
     }
     pos = pos + 1
     return word + "(" + name + ")"
@@ -1282,7 +1438,7 @@ function parse_pattern() -> Text {
       qualified = true
       pos = pos + 3
     } else {
-      return fail("TC007")
+      return fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none`, a record pattern or `_`")
     }
     pos = pos + 1
     change fields: List<Text> = []
@@ -1293,13 +1449,13 @@ function parse_pattern() -> Text {
         pos = pos + 1
         done = true
       } else {
-        define field = expect_name()
+        define field = expect_name("match")
         if error_code == "" {
           if peek_kind(0) != "Colon" {
-            fail("TC017")
+            fail("TC017", "write the pattern field like `" + field + ": value`")
           } else {
             pos = pos + 1
-            define binding = expect_name()
+            define binding = expect_name("match")
             if error_code == "" {
               fields = append(fields, field + ":" + binding)
               if peek_kind(0) == "Comma" {
@@ -1313,7 +1469,10 @@ function parse_pattern() -> Text {
     if error_code != "" { return "" }
     return "record(" + name + ",[" + join_items(fields, ",") + "])"
   }
-  fail("TC007")
+  if peek_kind(0) == "" {
+    return fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none` or `_`")
+  }
+  fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none`, a record pattern or `_`")
 }
 
 function parse_match(depth: Int) -> Text {
@@ -1322,7 +1481,7 @@ function parse_match(depth: Int) -> Text {
   if error_code != "" { return "" }
   skip_newlines()
   if peek_kind(0) != "OpenBrace" {
-    return fail("TC014")
+    return fail("TC014", "expected `{{ ... }}` with the match branches")
   }
   pos = pos + 1
   change branches: List<Text> = []
@@ -1333,19 +1492,23 @@ function parse_match(depth: Int) -> Text {
       pos = pos + 1
       done = true
     } else if peek_kind(0) == "" {
-      fail("TC015")
+      fail("TC015", "expected `}}` to close the match")
     } else {
       define pattern = parse_pattern()
       if error_code == "" {
         skip_newlines()
         if peek_kind(0) != "FatArrow" {
-          fail("TC018")
+          if peek_kind(0) == "" {
+            fail("TC018", "expected `=>` after the pattern")
+          } else {
+            fail("TC018", "expected `=>` after the pattern, like `success(answer) => show(answer)`")
+          }
         } else {
           pos = pos + 1
           skip_newlines()
           change body = ""
           if peek_kind(0) == "OpenBrace" {
-            body = parse_block()
+            body = parse_block("match")
           } else {
             body = parse_expr(0, depth + 1)
           }
@@ -1377,9 +1540,9 @@ function decode_literal(segment: Text) -> Text {
   out
 }
 
-function parse_text_value(value: Text) -> Text {
+function parse_text_value(value: Text, line: Int, col: Int) -> Text {
   if interp_depth > 32 {
-    return fail("TC006")
+    return fail_at("TC006", "expression is nested more than 128 levels deep", line, col)
   }
   define letters = split(value, "")
   change has_interp = false
@@ -1397,7 +1560,7 @@ function parse_text_value(value: Text) -> Text {
     change j = 0
     while j < length(letters) {
       if letters[j] == "}}" and not (j + 1 < length(letters) and letters[j + 1] == "}}") {
-        return fail("TC010")
+        return fail_at("TC010", "this text has a `}}` without a matching `{{` — write `}}}}` for a literal brace", line, col)
       }
       if letters[j] == "}}" and j + 1 < length(letters) and letters[j + 1] == "}}" {
         j = j + 1
@@ -1433,22 +1596,27 @@ function parse_text_value(value: Text) -> Text {
         }
       }
       if not found {
-        fail("TC010")
+        fail_at("TC010", "this text has a `{{` without a matching `}}` — write `{{{{` for a literal brace", line, col)
       } else if trim(inner) == "" {
-        fail("TC010")
+        fail_at("TC010", "write a value inside the braces, like `\"Hello {{name}}\"`", line, col)
       } else {
         # Parse the inside with a fresh lexer/parser state,
         # then restore the outer one, like the Rust parser.
         interp_depth = interp_depth + 1
         define saved_kinds = kinds
         define saved_values = values
+        define saved_lines = token_lines
+        define saved_cols = token_cols
+        define saved_eof_line = eof_line
+        define saved_eof_col = eof_col
         define saved_pos = pos
         if lex_source(inner) {
+          skip_newlines()
           define inner_expr = parse_expr(0, 0)
           if error_code == "" {
             skip_terminators()
             if peek_kind(0) != "" {
-              fail("TC010")
+              fail_at("TC010", "write one value inside the braces, like `\"Hello {{name}}\"`", line, col)
             } else {
               parts = append(parts, "val(" + inner_expr + ")")
             }
@@ -1456,7 +1624,14 @@ function parse_text_value(value: Text) -> Text {
         }
         kinds = saved_kinds
         values = saved_values
+        token_lines = saved_lines
+        token_cols = saved_cols
+        eof_line = saved_eof_line
+        eof_col = saved_eof_col
         pos = saved_pos
+        # Inner lex/parse errors keep their inner-relative
+        # position, exactly as the Rust parser reports them;
+        # structural errors above point at the text token.
         interp_depth = interp_depth - 1
         k = m + 1
       }
@@ -1487,10 +1662,10 @@ function parse_record_value(name: Text, depth: Int) -> Text {
       pos = pos + 1
       done = true
     } else {
-      define field = expect_name()
+      define field = expect_name("record value")
       if error_code == "" {
         if peek_kind(0) != "Colon" {
-          fail("TC017")
+          fail("TC017", "write the field like `" + field + ": value`")
         } else {
           pos = pos + 1
           skip_newlines()
@@ -1519,10 +1694,10 @@ match ask("File to read: ") {
           if error_code == "" {
             show("ok tokens=" + tokens + " ast=" + ast)
           } else {
-            show("error " + error_code)
+            show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
           }
         } else {
-          show("error " + error_code)
+          show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
         }
       }
       failure(problem) => show(problem)
