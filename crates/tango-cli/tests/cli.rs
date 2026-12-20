@@ -467,3 +467,130 @@ fn cli_wording_comes_from_tools_cli_tc_exactly() {
         "{text}"
     );
 }
+
+#[test]
+fn coverage_cli_remaining_branches() {
+    // 1.2 CI coverage gate: CLI floor met by covering the
+    // branches Phase 2 left untested, not by lowering it.
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let run_stdin = |args: &[&str], input: &str, dir: Option<&std::path::Path>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tango"));
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = dir {
+            cmd.current_dir(dir);
+        }
+        let mut child = cmd.spawn().expect("spawn tango");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().expect("tango finishes")
+    };
+    let dir = std::env::temp_dir().join(format!("tangocode-cli12-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    // Menu 1 (no main.tc), 2 (new), 3 (scratchpad)
+    assert_eq!(run_stdin(&[], "1\n", Some(&dir)).status.code(), Some(2));
+    let out = run_stdin(&[], "2\nmenuapp\n", Some(&dir));
+    assert!(
+        out.status.success() && dir.join("menuapp/main.tc").exists(),
+        "{}",
+        stderr(&out)
+    );
+    let out = run_stdin(&[], "3\nshow(7)\n\n", Some(&dir));
+    assert!(stdout(&out).contains('7'), "{}", stdout(&out));
+    // allow files: yes writes, no is told plainly
+    let prog = dir.join("files.tc");
+    fs::write(&prog, "allow files\nmatch write_file(\"out.txt\", \"hi\") { success(m) => show(m) failure(p) => show(p) }\n").unwrap();
+    let out = run_stdin(&["run", prog.to_str().unwrap()], "y\n", Some(&dir));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read_to_string(dir.join("out.txt")).unwrap(), "hi");
+    let out = run_stdin(&["run", prog.to_str().unwrap()], "n\n", Some(&dir));
+    assert!(
+        stdout(&out).contains("Files not allowed"),
+        "{}",
+        stdout(&out)
+    );
+    // trying packs: each accepted, unknown/extra is usage exit 2
+    let plain = temp_program("packs", "show(1)\n");
+    for pack in ["modules", "text", "collections", "async"] {
+        assert!(
+            tango(&["check", plain.to_str().unwrap(), "trying", pack])
+                .status
+                .success(),
+            "{pack}"
+        );
+        assert!(
+            tango(&["check", plain.to_str().unwrap(), "--experimental", pack])
+                .status
+                .success(),
+            "{pack}"
+        );
+    }
+    assert_eq!(
+        tango(&["run", plain.to_str().unwrap(), "trying", "nope"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        tango(&["run", plain.to_str().unwrap(), "extra"])
+            .status
+            .code(),
+        Some(2)
+    );
+    // benchmark runs all five programs
+    let out = tango(&["benchmark"]);
+    assert!(
+        out.status.success() && stdout(&out).contains("append 10,000"),
+        "{}",
+        stdout(&out)
+    );
+    // build for: fake cargo on PATH, success then failure
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (script, code, needle) in [
+            ("#!/bin/sh\nexit 0\n", 0, "Built for Linux"),
+            ("#!/bin/sh\nexit 1\n", 1, "did not finish"),
+        ] {
+            fs::write(dir.join("cargo"), script).unwrap();
+            fs::set_permissions(dir.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_tango"))
+                .args(["build", "for", "linux"])
+                .env("PATH", &dir)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code));
+            assert!(stdout(&out).contains(needle) || stderr(&out).contains(needle));
+        }
+        // watch: starts, runs file, then we stop it
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tango"))
+            .args(["watch", plain.to_str().unwrap()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut text = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(
+            text.contains("Watching") && text.contains("waiting for changes"),
+            "{text}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
