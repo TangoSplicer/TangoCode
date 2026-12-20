@@ -363,8 +363,25 @@ impl PartialEq for Value {
             (Value::None, Value::None) => true,
             (Value::Angle(a), Value::Angle(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
-            (Value::Record(n1, f1), Value::Record(n2, f2)) => n1 == n2 && f1 == f2,
-            (Value::Map(a), Value::Map(b)) => a == b,
+            // Record field order and map entry order are writing
+            // order, not meaning (0.110.0): compare by name/key.
+            (Value::Record(n1, f1), Value::Record(n2, f2)) => {
+                n1 == n2
+                    && f1.len() == f2.len()
+                    && f1.iter().all(|(name, value)| {
+                        f2.iter()
+                            .find(|(other_name, _)| other_name == name)
+                            .is_some_and(|(_, other)| value == other)
+                    })
+            }
+            (Value::Map(a), Value::Map(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(key, value)| {
+                        b.iter()
+                            .find(|(other_key, _)| other_key == key)
+                            .is_some_and(|(_, other)| value == other)
+                    })
+            }
             (Value::Duration(a), Value::Duration(b)) => a == b,
             _ => false,
         }
@@ -3276,6 +3293,21 @@ mod tests {
             ("show(degrees(30) == degrees(30))", "true"),
             ("show(seconds(2) == milliseconds(2000))", "true"),
             ("show(seconds(2) != seconds(3))", "true"),
+            // 0.110.0 equality verify: every value type, order-free
+            // maps/records, nested containers.
+            ("show(1 == 1.0)", "true"),
+            ("show(1.0 == 1.00)", "true"),
+            ("show(Float64(2) == Float64(2))", "true"),
+            ("show(\"a\" == \"a\")", "true"),
+            ("show(true != false)", "true"),
+            ("show([1, 2] == [1, 2])", "true"),
+            ("show([1, 2] == [2, 1])", "false"),
+            ("show({\"a\": 1, \"b\": 2} == {\"b\": 2, \"a\": 1})", "true"),
+            ("show({1: \"a\", 2: \"b\"} == {2: \"b\", 1: \"a\"})", "true"),
+            ("show({\"a\": 1} == {\"a\": 2})", "false"),
+            ("record P { a: Int, b: Int }\nshow(P { b: 2, a: 1 } == P { a: 1, b: 2 })", "true"),
+            ("show([{\"a\": 1, \"b\": 2}] == [{\"b\": 2, \"a\": 1}])", "true"),
+            ("define a: Option<Map<Text, Int>> = some({\"a\": 1, \"b\": 2})\ndefine b: Option<Map<Text, Int>> = some({\"b\": 2, \"a\": 1})\nshow(a == b)", "true"),
         ];
         for (source, expected) in cases {
             let (result, lines) = run(source);
