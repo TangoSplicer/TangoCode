@@ -70,7 +70,7 @@ Statements end at a newline or `;` (semicolons optional). Names
 are ASCII letters, digits and `_`, not starting with a digit.
 Integer literals may use `_` separators; decimal literals are
 exact (see Types) and may use exponent form. Text is double-quoted
-with escapes `\n \t \" \\` only (anything else TC011) and
+with escapes `\n \r \t \" \\` only (anything else TC011; `\r` added 0.113.0) and
 interpolation `"Hello {name}"` (`{{`/`}}` are literal braces).
 Comments run to end of line. Both spellings are locked
 (ADR 0027): `#` is taught first and used in examples and new
