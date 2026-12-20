@@ -59,6 +59,11 @@ pub struct Diagnostic {
     pub code: &'static str,
     pub message: String,
     pub span: Span,
+    /// Module file this span belongs to, when not the main file.
+    /// Spans are per-file offsets, so rendering a module error
+    /// against the main source points at an innocent line.
+    pub file: Option<String>,
+    pub file_source: Option<String>,
 }
 
 impl Diagnostic {
@@ -67,7 +72,17 @@ impl Diagnostic {
             code,
             message: message.into(),
             span,
+            file: None,
+            file_source: None,
         }
+    }
+
+    pub fn in_file(mut self, file: &str, source: &str) -> Self {
+        if self.file.is_none() {
+            self.file = Some(file.to_string());
+            self.file_source = Some(source.to_string());
+        }
+        self
     }
 }
 
