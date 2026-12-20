@@ -70,8 +70,7 @@ error[TC001]: unexpected character `&`
 | `docs/decisions/` | Architecture decision records |
 | `docs/usability/` | Beginner usability test plans and results |
 
-There are **no external dependencies**. The first slice is standard-library
-Rust only, to keep Termux builds lean and fast.
+Core crates have **no external dependencies**. Shell uses wry/tao on desktop and jni on Android.
 
 ## Design principles (from the v0.2 guide)
 
