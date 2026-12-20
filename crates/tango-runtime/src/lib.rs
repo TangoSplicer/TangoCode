@@ -3125,8 +3125,10 @@ pub fn load_program(
     // Returns merged statements plus this file's own public names.
     // Transitive publics are renamed by the importer, so a module
     // never silently re-exports what it merely uses.
+    #[allow(clippy::too_many_arguments)] // loader state threaded explicitly
     fn load(
         source: &str,
+        label: Option<&str>,
         dir: &str,
         is_module: bool,
         loader: &dyn Fn(&str) -> Option<String>,
@@ -3134,7 +3136,10 @@ pub fn load_program(
         loaded: &mut Vec<String>,
         counter: &mut usize,
     ) -> Result<(Vec<Stmt>, Vec<String>), Diagnostic> {
-        let program = parse(source)?;
+        let program = parse(source).map_err(|d| match label {
+            Some(file) => d.in_file(file, source),
+            None => d,
+        })?;
         let mut merged = Vec::new();
         let mut own_public = Vec::new();
         let mut seen_other = false;
@@ -3183,6 +3188,10 @@ pub fn load_program(
                         "maths" => Some(include_str!("../../../stdlib/maths.tc").to_string()),
                         "screen" => Some(include_str!("../../../stdlib/screen.tc").to_string()),
                         "game" => Some(include_str!("../../../stdlib/game.tc").to_string()),
+                        "physics" => Some(include_str!("../../../stdlib/physics.tc").to_string()),
+                        "json" => Some(include_str!("../../../stdlib/json.tc").to_string()),
+                        "dates" => Some(include_str!("../../../stdlib/dates.tc").to_string()),
+                        "random" => Some(include_str!("../../../stdlib/random.tc").to_string()),
                         _ => None,
                     });
                     let Some(module_source) = embedded.or_else(|| loader(&resolved)) else {
@@ -3194,9 +3203,11 @@ pub fn load_program(
                         .rsplit_once('/')
                         .map(|(d, _)| d.to_string())
                         .unwrap_or_default();
+                    let module_label = resolved.clone();
                     stack.push(resolved);
                     let (mut module_statements, module_public) = load(
                         &module_source,
+                        Some(&module_label),
                         &module_dir,
                         true,
                         loader,
@@ -3252,9 +3263,13 @@ pub fn load_program(
                             Stmt::Function { .. } | Stmt::RecordDecl { .. } | Stmt::Define { .. }
                         )
                     {
-                        return Err(Diagnostic::new(codes::MODULE_TOP_LEVEL,
+                        let diagnostic = Diagnostic::new(codes::MODULE_TOP_LEVEL,
                             "a module file may only contain `use`, `function`, `record` and `define` — move this into your main program",
-                            other.span()));
+                            other.span());
+                        return Err(match label {
+                            Some(file) => diagnostic.in_file(file, source),
+                            None => diagnostic,
+                        });
                     }
                     match &other {
                         Stmt::Function {
@@ -3279,6 +3294,7 @@ pub fn load_program(
     let mut counter = 0;
     let (statements, _) = load(
         source,
+        None,
         "",
         false,
         loader,
@@ -5175,6 +5191,55 @@ mod tests {
     }
 
     #[test]
+    fn phase3_everyday_stdlib_and_module_attribution() {
+        // 1.3: physics/json/dates/random in TangoCode, table-driven.
+        for (source, expected) in [
+            ("use stdlib physics\nshow(physics.dot(physics.vec2(Float64(1), Float64(2)), physics.vec2(Float64(3), Float64(4))))", "11.0"),
+            ("use stdlib physics\nshow(physics.length(physics.vec2(Float64(3), Float64(4))))", "5.0"),
+            ("use stdlib physics\nshow(physics.clamp_float(Float64(9), Float64(0), Float64(5)))", "5.0"),
+            ("use stdlib physics\nmatch physics.normalise(physics.zero()) { success(v) => show(v.x) failure(p) => show(p) }", "a zero vector has no direction to normalise"),
+            ("use stdlib json\nshow(json.validate(\"{{\\\"a\\\":1}}\"))", "true"),
+            ("use stdlib json\nshow(json.validate(\"{{bad}}\"))", "false"),
+            ("use stdlib json\nmatch json.get_int(\"{{\\\"n\\\": 7}}\", \"n\") { some(v) => show(v) none => show(0) }", "7"),
+            ("use stdlib json\nmatch json.get_text(\"{{\\\"n\\\": 7}}\", \"missing\") { some(v) => show(v) none => show(\"none\") }", "none"),
+            ("use stdlib dates\nshow(dates.is_leap_year(2024))", "true"),
+            ("use stdlib dates\nmatch dates.make_date(2026, 2, 29) { success(d) => show(dates.format_date(d)) failure(p) => show(p) }", "that day does not exist in that month"),
+            ("use stdlib dates\nmatch dates.parse_date(\"2026-12-20\") { success(d) => show(dates.weekday_name(d)) failure(p) => show(p) }", "Sunday"),
+            ("use stdlib random\nmatch random.dice(random.seed(42), 6) { success(d) => show(d.value) failure(p) => show(p) }", "4"),
+            ("use stdlib random\nmatch random.dice(random.seed(42), 0) { success(d) => show(d.value) failure(p) => show(p) }", "a die needs at least one side"),
+        ] {
+            let (result, lines) = run(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert_eq!(lines, vec![expected.to_string()], "{source}");
+        }
+        // Deterministic: same seed, same draw, twice.
+        let draw = "use stdlib random\nmatch random.dice(random.seed(7), 20) { success(d) => show(d.value) failure(p) => show(p) }";
+        assert_eq!(run(draw).1, run(draw).1);
+        // Module parse error is attributed to the module file,
+        // not an innocent line of main (scale-proof finding).
+        let loader = |path: &str| match path {
+            "bad.tc" => Some("public function f() -> Int {\n  + 1\n}\n".to_string()),
+            _ => None,
+        };
+        let err =
+            load_program("use \"bad.tc\" as bad\nshow(1)\n", &loader).expect_err("bad module");
+        assert_eq!(err.file.as_deref(), Some("bad.tc"));
+        assert!(err.file_source.as_deref().unwrap().contains("+ 1"));
+        // Scale proof app runs end to end through the loader.
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/scale");
+        let main = std::fs::read_to_string(base.join("main.tc")).unwrap();
+        let file_loader = |path: &str| std::fs::read_to_string(base.join(path)).ok();
+        let mut host = RecordingHost::default();
+        run_source_with_loader(&main, &mut host, false, &file_loader).expect("scale app");
+        assert!(
+            host.lines.last().unwrap().contains("takings"),
+            "{:?}",
+            host.lines
+        );
+        assert_eq!(host.lines.len(), 39);
+    }
+
+    #[test]
     fn every_example_runs_with_expected_output() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let cases: &[(&str, &[&str])] = &[
@@ -5240,6 +5305,25 @@ mod tests {
                 &["42", "30", "[2, 4, 6]", "[3, 4]", "true", "after fired"],
             ),
             ("stdlib-namespaces.tc", &["HELLO!", "mine", "120", "2"]),
+            (
+                "everyday.tc",
+                &[
+                    "ball after half a second: x=1.5 y=9.5475",
+                    "unit vector: 0.6, 0.8",
+                    "ray hits the circle at 4.0",
+                    "{\"name\":\"Jason\",\"score\":42,\"ready\":true}",
+                    "valid flat json: true",
+                    "name is Jason",
+                    "score plus one is 43",
+                    "[\"one\",\"two\",\"three\"]",
+                    "2026-12-20 is a Sunday",
+                    "a week later: 2026-12-27 (Sunday)",
+                    "days between: 7",
+                    "first roll: 4",
+                    "second roll: 3",
+                    "Emme, Maggie, Jack",
+                ],
+            ),
         ];
         for (name, expected) in cases {
             let src = std::fs::read_to_string(dir.join(name)).unwrap();
