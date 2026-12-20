@@ -2939,6 +2939,8 @@ mod tests {
             "record Person { name: Text }\ndefine a: Option<Person> = some(Person { name: \"Jason\" })\nshow(a == a)",
             "show(degrees(30) == degrees(30))",
             "show(seconds(2) != milliseconds(2000))",
+            "show({\"a\": 1, \"b\": 2} == {\"b\": 2, \"a\": 1})",
+            "record P { a: Int, b: Int }\nshow(P { b: 2, a: 1 } == P { a: 1, b: 2 })",
         ] {
             assert!(check_source(source).is_ok(), "should check: {source}");
         }
@@ -2952,6 +2954,12 @@ mod tests {
             "function work() -> Int { 1 }\ndefine a: Option<Task<Int>> = some(prepare work())\nshow(a == a)",
             "function work() -> Int { 1 }\ndefine a: Result<Task<Int>, Text> = success(prepare work())\nshow(a == a)",
             "show(show(1) == show(1))",
+            // Nested numeric mixing is not silently widened: only
+            // direct Int/Decimal comparison mixes (spec 0.110.0).
+            "show([1] == [1.0])",
+            "show({\"a\": 1} == {\"a\": 1.0})",
+            "record P { f: Function<(Int) -> Int> }\ndefine a = P { f: function(x: Int) -> Int { x } }\nshow(a == a)",
+            "define m: Map<Text, Function<(Int) -> Int>> = {\"f\": function(x: Int) -> Int { x }}\nshow(m == m)",
             // Ordering is still not equality: Result/Option do not order.
             "define a: Option<Int> = some(1)\nshow(a < a)",
         ] {
