@@ -310,3 +310,28 @@ fn coverage_riskiest_cli_paths() {
     assert!(!tango(&["format", "no-such-12345.tc"]).status.success());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn format_collapses_blank_lines_and_test_report_wording() {
+    // 0.111.0: tango format runs embedded tools/format.tc;
+    // tango test wording comes from embedded tools/test.tc.
+    let path = temp_program("format-blanks", "\n\nshow(1)   \n\n\n\nshow(2)\n\n\n");
+    let output = tango(&["format", path.to_str().unwrap()]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "show(1)\n\nshow(2)\n");
+    let passed = tango(&["test", path.to_str().unwrap()]);
+    assert!(passed.status.success(), "stderr: {}", stderr(&passed));
+    assert!(stdout(&passed).contains(&format!("passed: {}", path.display())));
+    let bad = temp_program("test-fail", "show(nope)\n");
+    let failed = tango(&["test", bad.to_str().unwrap()]);
+    assert!(!failed.status.success());
+    assert!(stderr(&failed).contains(&format!("failed: {}", bad.display())));
+    // Both comment spellings locked (ADR 0027), # taught first.
+    let comments = temp_program(
+        "comments",
+        "# taught first\n// also valid\nshow(\"# not a comment\")\n",
+    );
+    let ran = tango(&["run", comments.to_str().unwrap()]);
+    assert!(ran.status.success(), "stderr: {}", stderr(&ran));
+    assert_eq!(stdout(&ran), "# not a comment\n");
+}
