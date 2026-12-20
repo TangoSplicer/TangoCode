@@ -27,7 +27,9 @@ pub fn calculator_html() -> String {
 }
 
 pub fn calculator_html_with_status(status: &str) -> String {
-    let status = sanitise_breadcrumb(status);
+    // 240, not 120: a launch status may carry both the last
+    // stage and the panic line (see read_previous_breadcrumb_from).
+    let status = sanitise_breadcrumb_limit(status, 240);
     let generated = on_big_stack(|| {
         let mut host = CaptureHost::default();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -53,7 +55,7 @@ pub fn calculator_html_with_status(status: &str) -> String {
 /// buttons, and a 50ms frame timer started by Start. No '#'
 /// or '%' (page rule). Colours are names, never hex.
 pub fn breakout_html_with_status(status: &str) -> String {
-    let status = sanitise_breadcrumb(status);
+    let status = sanitise_breadcrumb_limit(status, 240);
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Breakout</title>\
@@ -290,6 +292,13 @@ fn breadcrumb_path() -> Option<std::path::PathBuf> {
 /// One safe line: no '#', '%', markup or newlines, capped, so a
 /// breadcrumb can go into the loadData page status verbatim.
 pub fn sanitise_breadcrumb(text: &str) -> String {
+    sanitise_breadcrumb_limit(text, 120)
+}
+
+/// As above with an explicit cap. Single breadcrumb lines use
+/// 120; a launch status combining stage + panic uses 240 so
+/// neither half is truncated away.
+pub fn sanitise_breadcrumb_limit(text: &str, limit: usize) -> String {
     let cleaned: String = text
         .chars()
         .map(|c| {
@@ -300,7 +309,7 @@ pub fn sanitise_breadcrumb(text: &str) -> String {
             }
         })
         .collect();
-    cleaned.trim().chars().take(120).collect()
+    cleaned.trim().chars().take(limit).collect()
 }
 
 /// Append one flushed stage line. Creates parent dirs.
@@ -326,21 +335,42 @@ fn breadcrumb(stage: &str) {
     }
 }
 
-/// Previous run's furthest stage: last non-empty line.
+/// Previous run's evidence: its last stage line AND its last
+/// panic line, joined with "; ". Before Phase 2 only the last
+/// line survived, so a panic appended after the stage hid how
+/// far the run got, and a stage appended after a caught panic
+/// hid the panic. Either alone is returned as-is; a file with
+/// neither (legacy lines) falls back to its last line.
 pub fn read_previous_breadcrumb_from(path: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
-    text.lines()
-        .rev()
+    let lines: Vec<&str> = text
+        .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(|line| sanitise_breadcrumb(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let last_starting = |prefix: &str| {
+        lines
+            .iter()
+            .rev()
+            .find(|line| line.starts_with(prefix))
+            .map(|line| sanitise_breadcrumb(line))
+    };
+    match (last_starting("stage"), last_starting("panic:")) {
+        (Some(stage), Some(panic)) => Some(format!("{stage}; {panic}")),
+        (Some(stage), None) => Some(stage),
+        (None, Some(panic)) => Some(panic),
+        (None, None) => lines.last().map(|line| sanitise_breadcrumb(line)),
+    }
 }
 
 /// Status line for this launch naming the previous run.
 pub fn launch_status(previous: Option<&str>) -> String {
     match previous {
         Some(stage) if !stage.is_empty() => {
-            format!("last run reached: {}", sanitise_breadcrumb(stage))
+            format!(
+                "last run reached: {}",
+                sanitise_breadcrumb_limit(stage, 240)
+            )
         }
         _ => "shell ready".to_string(),
     }
@@ -719,5 +749,55 @@ mod tests {
         assert!(!html.contains('#') && !html.contains('%'));
         assert!(html.contains("last run reached:"));
         assert!(calculator_html().contains(">shell ready<"));
+    }
+
+    #[test]
+    fn breadcrumb_keeps_last_stage_and_last_panic_together() {
+        let dir =
+            std::env::temp_dir().join(format!("tango-breadcrumb-both-test-{}", std::process::id()));
+        let path = dir.join("files/breadcrumb.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Panic after the stage: both survive (the stage used
+        // to be hidden by the later panic line).
+        write_breadcrumb_to(&path, "stage 0 started");
+        write_breadcrumb_to(&path, "stage 1 native tap frame");
+        write_breadcrumb_to(&path, "panic: index out of bounds at lib.rs:1");
+        assert_eq!(
+            read_previous_breadcrumb_from(&path).as_deref(),
+            Some("stage 1 native tap frame; panic: index out of bounds at lib.rs:1")
+        );
+        // A caught panic followed by more stages: the panic
+        // still survives, with the furthest stage.
+        write_breadcrumb_to(&path, "stage 2 native tap done");
+        assert_eq!(
+            read_previous_breadcrumb_from(&path).as_deref(),
+            Some("stage 2 native tap done; panic: index out of bounds at lib.rs:1")
+        );
+        // Launch status and both pages carry both halves.
+        let status = launch_status(read_previous_breadcrumb_from(&path).as_deref());
+        assert!(status.contains("stage 2 native tap done"), "{status}");
+        assert!(status.contains("panic: index out of bounds"), "{status}");
+        for html in [
+            calculator_html_with_status(&status),
+            breakout_html_with_status(&status),
+        ] {
+            assert!(html.contains("stage 2 native tap done"), "{html}");
+            assert!(html.contains("panic: index out of bounds"), "{html}");
+            assert!(!html.contains('#') && !html.contains('%'));
+        }
+        // Panic alone, and legacy non-stage lines, still read.
+        let _ = std::fs::remove_dir_all(&dir);
+        write_breadcrumb_to(&path, "panic: early boom");
+        assert_eq!(
+            read_previous_breadcrumb_from(&path).as_deref(),
+            Some("panic: early boom")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        write_breadcrumb_to(&path, "something old");
+        assert_eq!(
+            read_previous_breadcrumb_from(&path).as_deref(),
+            Some("something old")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
