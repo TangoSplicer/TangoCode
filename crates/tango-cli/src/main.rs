@@ -156,6 +156,12 @@ fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack:
 ///   |   ^
 /// ```
 fn render_diagnostic(path: &str, source: &str, diagnostic: &Diagnostic) -> String {
+    // Module errors carry their own file + source; spans are
+    // per-file offsets and must not render against main.
+    let (path, source) = match (&diagnostic.file, &diagnostic.file_source) {
+        (Some(file), Some(file_source)) => (file.as_str(), file_source.as_str()),
+        _ => (path, source),
+    };
     let (line, col) = diagnostic.span.line_col(source);
     let line_text = source.lines().nth(line - 1).unwrap_or("");
     let caret_count = source[diagnostic.span.start..diagnostic.span.end.min(source.len())]
@@ -163,11 +169,12 @@ fn render_diagnostic(path: &str, source: &str, diagnostic: &Diagnostic) -> Strin
         .count()
         .max(1);
     format!(
-        "error[{}]: {}\n --> {path}:{line}:{col}\n  |\n{line} | {line_text}\n  | {}{}\n",
+        "error[{}]: {}\n --> {path}:{line}:{col}\n  |\n{line} | {line_text}\n  | {}{}\nhint: run `tango explain {}` for what this means\n",
         diagnostic.code,
         diagnostic.message,
         " ".repeat(col - 1),
         "^".repeat(caret_count),
+        diagnostic.code,
     )
 }
 
