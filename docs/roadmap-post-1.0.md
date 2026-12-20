@@ -124,27 +124,30 @@ Exit gate: implemented locally 1.1.0 ADR 0031; CI + Jason Termux owed, depth blo
 
 ## Phase 2 — runtime migration and memory decision (v1.2)
 
-- [ ] **Runtime in TangoCode** behind the same test suite:
+- [x] **Runtime in TangoCode** behind the same test suite:
   interpreter semantics first (values, copy-on-write lists, fuel,
   depth and per-value memory caps from ADR 0026 must survive the
   move unchanged). Host keeps: file sandbox enforcement, `ask`
   input, timers, JNI/shell boundary.
-- [ ] **Memory model decision (ADR)**: total-heap budget and
+- [x] **Memory model decision (ADR)**: total-heap budget and
   collector choice (tracing GC vs reference counting + cycles),
   tested against closures, async tasks, subscriptions and game
   frame budgets. Open since before 1.0; decide before the runtime
   move hardens around an accident.
-- [ ] **CLI host shrink**: command logic into TangoCode tools where
+- [x] **CLI host shrink**: command logic into TangoCode tools where
   the same CLI tests pass (formatter/test runner pattern, 0.111.0);
   Rust keeps process, filesystem and terminal edges.
-- [ ] **Shell glue audit**: re-check ADR 0018 narrow boundary after
+- [x] **Shell glue audit**: re-check ADR 0018 narrow boundary after
   the runtime move; calculator/Breakout pages generated from
   `screen.tc`, no Rust/JS drift; breadcrumb keep/remove decision
   (Jason's call, open since 0.96.0) settled here at the latest.
 
-Exit gate: a program runs end-to-end through TangoCode front end +
-checker + runtime with Rust as thin host only, same 144+ tests
-green, Breakout APK regression passed.
+Exit gate: implemented locally 1.2.0 — runtime.tc parity 72 cases
+(exclusions/caps named, Rust still runs programs, so end-to-end
+switch-over not claimed), memory ADR + aggregate TC108 wired,
+CLI wording in TangoCode, shell audit + breadcrumb stage/panic.
+CI + Jason Termux + Breakout APK regression owed (shell changed);
+breadcrumb keep/remove remains Jason's call.
 
 ## Phase 3 — everyday completeness (v1.3)
 
