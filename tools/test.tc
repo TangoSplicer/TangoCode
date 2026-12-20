@@ -1,0 +1,18 @@
+# Test report in TangoCode (0.111.0): the host runs the program
+# (there is no eval, on purpose); the words a beginner reads
+# come from here, so `tango test` has no Rust wording to drift.
+match ask("Result: ") {
+  success(result) => {
+    match ask("File: ") {
+      success(path) => {
+        if result == "passed" {
+          show("passed: {path}")
+        } else {
+          show("failed: {path}")
+        }
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
