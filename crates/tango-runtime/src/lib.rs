@@ -4756,6 +4756,7 @@ mod tests {
             match ch {
                 '\\' => out.push_str("\\\\"),
                 '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
                 '\t' => out.push_str("\\t"),
                 '"' => out.push_str("\\\""),
                 _ => out.push(ch),
@@ -5114,7 +5115,13 @@ mod tests {
                 frontend_tokens(source),
                 frontend_stmts(&program.statements)
             ),
-            Err(diagnostic) => format!("error {}", diagnostic.code),
+            Err(diagnostic) => {
+                let (line, col) = diagnostic.span.line_col(source);
+                format!(
+                    "error {} at {line}:{col} {}",
+                    diagnostic.code, diagnostic.message
+                )
+            }
         }
     }
 
@@ -5206,6 +5213,7 @@ mod tests {
             "show(\"Hello {name}, {{literal}} and {1 + 2}\")\nshow(\"tab\\t quote\\\" slash\\\\\")\n",
             "allow files\nfor each item in items { if item > 0 { continue } else if item < 0 { break } else { show(item) } }\nwhile true { return }\n",
             "show(1); show(2)\r\nshow(3)\rshow(4)\n",
+            "show(\"carriage\\rreturn and \u{a0}nbsp in text\")\n",
             "define x = - -1\nshow(10 % 3 / 2)\nshow(text.shout(\"hi\"))\n",
         ];
         for source in valid {
@@ -5218,7 +5226,6 @@ mod tests {
             cases += 1;
         }
         // Invalid table: error code parity, each code named.
-        let deep = format!("show({}1{})\n", "(".repeat(140), ")".repeat(140));
         let invalid: &[(&str, &str)] = &[
             ("show(@)\n", "TC001"),
             ("show(!true)\n", "TC001"),
@@ -5226,7 +5233,8 @@ mod tests {
             ("show(12345678901234567890123456789.0)\n", "TC002"),
             ("define x =\n", "TC003"),
             ("show(1\n", "TC005"),
-            (deep.as_str(), "TC006"),
+            // TC006 depth is covered below: spans differ by
+            // design where the caps differ (ADR 0029).
             ("define = 1\n", "TC007"),
             ("public change x = 1\n", "TC007"),
             ("define x 1\n", "TC008"),
@@ -5257,12 +5265,107 @@ mod tests {
             );
             assert_eq!(
                 frontend_run(source, &dir),
-                format!("error {code}"),
-                "parity invalid: {source:?}"
+                frontend_expected(source),
+                "parity invalid code+span+message: {source:?}"
             );
             cases += 1;
         }
-        // Super-hardening: deterministic token soup, valid or
+
+        // Unicode whitespace outside text is TC001 in Rust and
+        // must be TC001 (same span/message) in TangoCode too;
+        // only space, tab, LF and CR are whitespace (0.113.0).
+        for source in [
+            "show(1)\u{a0}show(2)\n",
+            "show(1)\u{2003}show(2)\n",
+            "show(1)\u{b}show(2)\n",
+            "show(1)\u{c}show(2)\n",
+            "show(1)\u{2028}show(2)\n",
+            "show(\"\u{2003} in text is fine\")\n",
+        ] {
+            assert_eq!(
+                frontend_run(source, &dir),
+                frontend_expected(source),
+                "parity unicode: {source:?}"
+            );
+            cases += 1;
+        }
+        // Depth boundaries (ADR 0029): Rust allows 128, the
+        // TangoCode parser caps expression depth at 64 and
+        // block/type depth at 32 (interpreter frames; 110-deep
+        // parentheses overflowed the host stack in probing).
+        // The gap is accepted and locked here, not hidden:
+        // deeper input gets a clean TC006, never a crash.
+        let paren = |n: usize| format!("show({}1{})\n", "(".repeat(n), ")".repeat(n));
+        assert_eq!(
+            frontend_run(&paren(63), &dir),
+            frontend_expected(&paren(63))
+        );
+        assert!(
+            parse(&paren(127)).is_ok(),
+            "rust allows 127 parens in show()"
+        );
+        assert_eq!(parse(&paren(128)).expect_err("rust 128").code, "TC006");
+        for source in [paren(64), paren(100), paren(127)] {
+            assert!(
+                frontend_run(&source, &dir).starts_with("error TC006 at "),
+                "frontend depth gap is a clean TC006: {source:?}"
+            );
+            cases += 1;
+        }
+        let blocks = |n: usize| format!("{}show(1)\n{}", "if true {\n".repeat(n), "}\n".repeat(n));
+        assert_eq!(
+            frontend_run(&blocks(32), &dir),
+            frontend_expected(&blocks(32))
+        );
+        assert!(frontend_run(&blocks(33), &dir).starts_with("error TC006 at "));
+        let types =
+            |n: usize| format!("define x: {}Int{} = []\n", "List<".repeat(n), ">".repeat(n));
+        assert_eq!(
+            frontend_run(&types(31), &dir),
+            frontend_expected(&types(31))
+        );
+        assert!(frontend_run(&types(32), &dir).starts_with("error TC006 at "));
+        cases += 4;
+        // Malformed UTF-8 never reaches either parser: the host
+        // read fails as a plain problem, no panic, no TC code.
+        {
+            struct BytesHost {
+                lines: Vec<String>,
+                answers: std::collections::VecDeque<String>,
+                root: std::path::PathBuf,
+            }
+            impl Host for BytesHost {
+                fn print_line(&mut self, text: &str) {
+                    self.lines.push(text.to_string());
+                }
+                fn ask(&mut self, _prompt: &str) -> Option<String> {
+                    self.answers.pop_front()
+                }
+                fn allow_files(&self) -> bool {
+                    true
+                }
+                fn file_root(&self) -> std::path::PathBuf {
+                    self.root.clone()
+                }
+            }
+            std::fs::write(dir.join("input.tc"), [0xff, 0xfe, b's', b'h']).expect("write bytes");
+            let mut host = BytesHost {
+                lines: Vec::new(),
+                answers: vec!["input.tc".to_string()].into(),
+                root: dir.to_path_buf(),
+            };
+            let frontend = include_str!("../../../tools/frontend.tc");
+            let result = run_source(frontend, &mut host);
+            assert!(result.is_ok(), "utf8 read is a value: {result:?}");
+            assert!(
+                host.lines.iter().any(|l| l.contains("input.tc")),
+                "utf8 failure names the file: {:?}",
+                host.lines
+            );
+            cases += 1;
+        }
+        // Super-hardening (0.113.0): 300 deterministic token-soup
+        // cases, valid or
         // not, must agree on the canonical form or error code.
         let pieces = [
             "define",
@@ -5315,7 +5418,7 @@ mod tests {
             "// note\n",
         ];
         let mut state: u64 = 0x0bad_5eed_0bad_5eed;
-        for _ in 0..60 {
+        for _ in 0..300 {
             let mut source = String::new();
             for _ in 0..12 {
                 state = state
@@ -5332,7 +5435,324 @@ mod tests {
             );
             cases += 1;
         }
-        assert!(cases >= 130, "parity cases: {cases}");
+        assert!(cases >= 370, "parity cases: {cases}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // 0.113.0 round-trip: re-emit source from the Rust AST,
+    // re-parse with both front ends, canonical AST identical.
+    fn emit_text(value: &str) -> String {
+        let mut out = String::from("\"");
+        for ch in value.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '{' => out.push_str("{{"),
+                '}' => out.push_str("}}"),
+                _ => out.push(ch),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    fn emit_params(params: &[Param]) -> String {
+        params
+            .iter()
+            .map(|param| format!("{}: {}", param.name, param.ty.name()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn emit_block(stmts: &[Stmt]) -> String {
+        format!("{{\n{}\n}}", emit_stmts(stmts))
+    }
+
+    fn emit_stmts(stmts: &[Stmt]) -> String {
+        stmts.iter().map(emit_stmt).collect::<Vec<_>>().join("\n")
+    }
+
+    fn emit_expr(expr: &Expr) -> String {
+        match expr {
+            Expr::Integer { value, .. } => value.to_string(),
+            Expr::Decimal {
+                coefficient, scale, ..
+            } => format!("{coefficient}e{}", -scale),
+            Expr::Text { value, .. } => emit_text(value),
+            Expr::Interpolated { parts, .. } => {
+                let mut out = String::from("\"");
+                for part in parts {
+                    match part {
+                        tango_syntax::TextPart::Literal(text) => {
+                            for ch in text.chars() {
+                                match ch {
+                                    '\\' => out.push_str("\\\\"),
+                                    '"' => out.push_str("\\\""),
+                                    '\n' => out.push_str("\\n"),
+                                    '\r' => out.push_str("\\r"),
+                                    '\t' => out.push_str("\\t"),
+                                    '{' => out.push_str("{{"),
+                                    '}' => out.push_str("}}"),
+                                    _ => out.push(ch),
+                                }
+                            }
+                        }
+                        tango_syntax::TextPart::Value(inner) => {
+                            out.push('{');
+                            out.push_str(&emit_expr(inner));
+                            out.push('}');
+                        }
+                    }
+                }
+                out.push('"');
+                out
+            }
+            Expr::Bool { value, .. } => value.to_string(),
+            Expr::Name { name, .. } => name.clone(),
+            Expr::Binary {
+                op, left, right, ..
+            } => format!("({} {} {})", emit_expr(left), op.symbol(), emit_expr(right)),
+            Expr::Unary { op, inner, .. } => match op {
+                UnaryOp::Negate => format!("(- {})", emit_expr(inner)),
+                UnaryOp::Not => format!("(not {})", emit_expr(inner)),
+            },
+            Expr::Success { value, .. } => format!("success({})", emit_expr(value)),
+            Expr::Failure { value, .. } => format!("failure({})", emit_expr(value)),
+            Expr::Some { value, .. } => format!("some({})", emit_expr(value)),
+            Expr::None { .. } => "none".to_string(),
+            Expr::Try { value, .. } => format!("(try {})", emit_expr(value)),
+            Expr::Prepare { value, .. } => format!("(prepare {})", emit_expr(value)),
+            Expr::Start { value, .. } => format!("(start {})", emit_expr(value)),
+            Expr::Stop { value, .. } => format!("(stop {})", emit_expr(value)),
+            Expr::Await { value, .. } => format!("(await {})", emit_expr(value)),
+            Expr::Match {
+                value, branches, ..
+            } => {
+                let branches = branches
+                    .iter()
+                    .map(|branch| {
+                        let pattern = match &branch.pattern {
+                            Pattern::Success(name, _) => format!("success({name})"),
+                            Pattern::Failure(name, _) => format!("failure({name})"),
+                            Pattern::Some(name, _) => format!("some({name})"),
+                            Pattern::None(_) => "none".to_string(),
+                            Pattern::Record { name, fields, .. } => format!(
+                                "{name} {{ {} }}",
+                                fields
+                                    .iter()
+                                    .map(|(field, binding)| format!("{field}: {binding}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                            Pattern::Wildcard(_) => "_".to_string(),
+                        };
+                        let body = match &branch.body {
+                            MatchBody::Expression(expr) => emit_expr(expr),
+                            MatchBody::Block(stmts) => emit_block(stmts),
+                        };
+                        format!("{pattern} => {body}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("match ({}) {{\n{branches}\n}}", emit_expr(value))
+            }
+            Expr::List { items, .. } => format!(
+                "[{}]",
+                items.iter().map(emit_expr).collect::<Vec<_>>().join(", ")
+            ),
+            Expr::Index { target, index, .. } => {
+                format!("({})[{}]", emit_expr(target), emit_expr(index))
+            }
+            Expr::Property { target, field, .. } => {
+                format!("({}).{field}", emit_expr(target))
+            }
+            Expr::Map { entries, .. } => format!(
+                "{{{}}}",
+                entries
+                    .iter()
+                    .map(|(key, value)| format!("{}: {}", emit_expr(key), emit_expr(value)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Expr::RecordValue { name, fields, .. } => format!(
+                "{name} {{ {} }}",
+                fields
+                    .iter()
+                    .map(|(field, value)| format!("{field}: {}", emit_expr(value)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Expr::Call { name, args, .. } => format!(
+                "{name}({})",
+                args.iter().map(emit_expr).collect::<Vec<_>>().join(", ")
+            ),
+            Expr::Closure {
+                params,
+                return_type,
+                body,
+                ..
+            } => format!(
+                "(function({}) -> {} {})",
+                emit_params(params),
+                return_type.name(),
+                emit_block(body)
+            ),
+            Expr::When { source, body, .. } => {
+                format!("when ({}) {}", emit_expr(source), emit_block(body))
+            }
+        }
+    }
+
+    fn emit_stmt(stmt: &Stmt) -> String {
+        let annotation = |ty: &Option<TypeName>| {
+            ty.as_ref()
+                .map(|ty| format!(": {}", ty.name()))
+                .unwrap_or_default()
+        };
+        match stmt {
+            Stmt::Define {
+                public,
+                name,
+                annotation: ty,
+                value,
+                ..
+            } => format!(
+                "{}define {name}{} = {}",
+                if *public { "public " } else { "" },
+                annotation(ty),
+                emit_expr(value)
+            ),
+            Stmt::Change {
+                name,
+                annotation: ty,
+                value,
+                ..
+            } => format!("change {name}{} = {}", annotation(ty), emit_expr(value)),
+            Stmt::Assign { name, value, .. } => format!("{name} = {}", emit_expr(value)),
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => format!("{name}[{}] = {}", emit_expr(index), emit_expr(value)),
+            Stmt::FieldAssign {
+                name, field, value, ..
+            } => format!("{name}.{field} = {}", emit_expr(value)),
+            Stmt::Expression(expr) => emit_expr(expr),
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let else_part = else_block
+                    .as_ref()
+                    .map(|stmts| format!(" else {}", emit_block(stmts)))
+                    .unwrap_or_default();
+                format!(
+                    "if ({}) {}{}",
+                    emit_expr(condition),
+                    emit_block(then_block),
+                    else_part
+                )
+            }
+            Stmt::While {
+                condition, body, ..
+            } => format!("while ({}) {}", emit_expr(condition), emit_block(body)),
+            Stmt::Function {
+                public,
+                name,
+                params,
+                return_type,
+                body,
+                ..
+            } => format!(
+                "{}function {name}({}) -> {} {}",
+                if *public { "public " } else { "" },
+                emit_params(params),
+                return_type.name(),
+                emit_block(body)
+            ),
+            Stmt::Use { path, alias, .. } => {
+                let shown = match path.strip_prefix("stdlib:") {
+                    Some(module) => format!("use stdlib {module}"),
+                    None => format!("use {}", emit_text(path)),
+                };
+                match alias {
+                    Some(alias) => format!("{shown} as {alias}"),
+                    None => shown,
+                }
+            }
+            Stmt::Allow { capability, .. } => format!("allow {capability}"),
+            Stmt::ForEach {
+                name,
+                iterable,
+                body,
+                ..
+            } => format!(
+                "for each {name} in ({}) {}",
+                emit_expr(iterable),
+                emit_block(body)
+            ),
+            Stmt::RecordDecl {
+                public,
+                name,
+                fields,
+                ..
+            } => format!(
+                "{}record {name} {{ {} }}",
+                if *public { "public " } else { "" },
+                emit_params(fields)
+            ),
+            Stmt::Return { value, .. } => match value {
+                Some(value) => format!("return {}", emit_expr(value)),
+                None => "return".to_string(),
+            },
+            Stmt::Break { .. } => "break".to_string(),
+            Stmt::Continue { .. } => "continue".to_string(),
+        }
+    }
+
+    #[test]
+    fn frontend_round_trip_reemitted_source_same_ast() {
+        let dir =
+            std::env::temp_dir().join(format!("tango-frontend-roundtrip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("roundtrip temp dir");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut corpus: Vec<std::path::PathBuf> = Vec::new();
+        for area in ["examples", "stdlib", "apps", "tools"] {
+            let mut stack = vec![root.join(area)];
+            while let Some(path) = stack.pop() {
+                for entry in std::fs::read_dir(&path).expect("corpus dir") {
+                    let entry = entry.expect("corpus entry").path();
+                    if entry.is_dir() {
+                        stack.push(entry);
+                    } else if entry.extension().is_some_and(|ext| ext == "tc") {
+                        corpus.push(entry);
+                    }
+                }
+            }
+        }
+        corpus.sort();
+        assert!(corpus.len() >= 25, "roundtrip corpus: {}", corpus.len());
+        for path in &corpus {
+            let source = std::fs::read_to_string(path).expect("corpus source");
+            let program = parse(&source).expect("corpus parses");
+            let emitted = format!("{}\n", emit_stmts(&program.statements));
+            let reparsed = parse(&emitted).unwrap_or_else(|d| {
+                panic!("re-emitted {} parses: {d:?}\n{emitted}", path.display())
+            });
+            assert_eq!(
+                frontend_stmts(&reparsed.statements),
+                frontend_stmts(&program.statements),
+                "round-trip AST: {}",
+                path.display()
+            );
+            assert_eq!(
+                frontend_run(&emitted, &dir),
+                frontend_expected(&emitted),
+                "round-trip frontend parity: {}",
+                path.display()
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
