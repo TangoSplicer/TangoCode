@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.113.0 — Front-end super-hardening (Stage 1)
+- tools/frontend.tc errors now match Rust code + line:column + message (`error TCxxx at L:C ...`) on invalid/unicode tables and 300 seeded token-soup cases; parity total 387 cases. Interpolation inner errors keep Rust inner-relative positions.
+- Unicode whitespace: only space/tab/LF/CR are whitespace; NBSP/em-space/VT/FF/U+2028 outside text are TC001 exactly where Rust says so. New `\r` text escape (spec updated) so tools can name a carriage return; trim() workaround removed.
+- Round-trip proof: all 28 repo .tc files re-emitted from the Rust AST, re-parsed by both front ends, canonical AST identical. Malformed UTF-8 is a plain host read failure, no panic.
+- Speed measured (ADR 0029): frontend.tc parsing itself 7.25-7.46s debug / 2.05-2.06s release on the build VM. Depth gap accepted and boundary-tested: frontend 63 parens / 32 blocks / 31 nested List types vs Rust 127; clean TC006, never a crash. Checker/runtime migration stays after 1.0 (Jason's choice).
+
 ## 0.112.0 — Compiler front end in TangoCode
 - `tools/frontend.tc`: lexer + parser for the whole spec'd language, written in TangoCode; shows canonical tokens + AST or the error code for one file.
 - Parity test vs the Rust front end: all 28 repo .tc files (incl. frontend.tc parsing itself) + 17 valid + 28 invalid (each syntax code named) + 60 token-soup cases = 133 cases. Roadmap front-end Must ticked.
