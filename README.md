@@ -1,24 +1,20 @@
 # TangoCode
 
 A general-purpose, beginner-approachable but advanced-capable programming
-language for scripting, Linux and Windows desktop software and — later —
-Android applications. Development is Termux-first; the compiler and runtime are
-written in Rust; the interpreter comes first, a bytecode engine later,
-native compilation only if measurements justify it.
+language for scripting, Linux and Windows desktop software and Android
+applications. Development is Termux-first; Rust is the bootstrap that runs
+programs today, with stdlib, tools and the lexer/parser also written in
+TangoCode itself.
 
-> **Status: early development, Work order 2 slice 2e.** What exists
-> today is a small executable slice, not the language described in the
-> design guide: statements, `define`/`change` bindings, assignment,
-> `show(...)` output, `Text`, checked integer arithmetic (`+ - *`),
-> `Bool`, comparisons, word logic (`and`/`or`/`not`), `if`/`else`,
-> blocks, `while` loops, and `function` definitions with typed
-> parameters, final-expression results, `return`, recursion,
-> numerics per ADR 0005 (`Decimal`, division, `Float64`), and
-> `Result`/`match`/`try` per ADR 0007.
-> Everything else — `when`,
-> async tasks,
-> the scientific calculator — is designed but **not yet implemented**.
-> Do not rely on this for anything real yet.
+> **Status: 1.0.0 candidate** (not tagged until final CI, device
+> check and Jason's call). The language is specified in
+> `docs/spec/language.md` and frozen for 1.0: define/change,
+> functions and closures, records, lists/maps, Result/Option/match/try,
+> exact Decimal + explicit Float64, modules, async
+> prepare/start/stop/await, `allow files` with a symlink-safe sandbox,
+> and a plain-words CLI. Proofs: scientific calculator, notes app,
+> Android APK (own Kotlin host, consistent signing), Breakout 2D game.
+> Known limits are named in `docs/decisions/0030-1-0-gate-audit.md`.
 
 ## Try it
 

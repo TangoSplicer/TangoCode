@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 — candidate (not tagged; Jason final APK + call owed)
+- 1.0 gate audit (ADR 0030): every roadmap Must item checked against evidence; shell/Android rule ticked with Jason refined APK rule; release gate remains open until final CI + Jason device check + call.
+- README status rewritten (was stale at an early slice); guide/spec refreshed to candidate; versions bumped to 1.0.0, Android versionCode 1000 so it installs over 0.113.0.
+- Accepted gaps named in ADR 0030, not hidden: checker/runtime/CLI host stay Rust bootstrap, frontend depth gap, breadcrumb/keystore-backup/CLA decisions still Jason/parked.
+
 ## 0.113.0 — Front-end super-hardening (Stage 1)
 - tools/frontend.tc errors now match Rust code + line:column + message (`error TCxxx at L:C ...`) on invalid/unicode tables and 300 seeded token-soup cases; parity total 387 cases. Interpolation inner errors keep Rust inner-relative positions.
 - Unicode whitespace: only space/tab/LF/CR are whitespace; NBSP/em-space/VT/FF/U+2028 outside text are TC001 exactly where Rust says so. New `\r` text escape (spec updated) so tools can name a carriage return; trim() workaround removed.
