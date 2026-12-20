@@ -1,0 +1,204 @@
+# Date words: calendar dates in the proleptic Gregorian
+# calendar (the leap-year rules run backwards and forwards
+# unchanged), years from 1 upwards.
+#
+#   use stdlib dates
+#   match dates.make_date(2026, 12, 20) {
+#     success(today) => show(dates.weekday_name(today))
+#     failure(problem) => show(problem)
+#   }
+#
+# make_date checks a date before handing it over; the other
+# words assume the date they are given is a real one (check with
+# is_valid_date if it came from somewhere untrusted). Day
+# numbers count days since 1 January 1970, which was a Thursday;
+# that anchor is what weekday_name is worked out from.
+
+public record Date {
+  year: Int
+  month: Int
+  day: Int
+}
+
+# Division that always rounds down, so it behaves the same for
+# negative numbers (Int division in TangoCode gives Decimal,
+# and % keeps the sign of the left-hand side).
+function floor_div(top: Int, bottom: Int) -> Int {
+  define remainder = top % bottom
+  define whole = Int((top - remainder) / bottom)
+  if remainder != 0 and top < 0 { return whole - 1 }
+  whole
+}
+
+function floor_mod(top: Int, bottom: Int) -> Int {
+  top - floor_div(top, bottom) * bottom
+}
+
+public function is_leap_year(year: Int) -> Bool {
+  if year % 400 == 0 { return true }
+  if year % 100 == 0 { return false }
+  year % 4 == 0
+}
+
+function month_length(year: Int, month: Int) -> Int {
+  if month == 2 {
+    if is_leap_year(year) { return 29 }
+    return 28
+  }
+  if month == 4 or month == 6 or month == 9 or month == 11 { return 30 }
+  31
+}
+
+public function days_in_month(year: Int, month: Int) -> Result<Int, Text> {
+  if month < 1 or month > 12 {
+    return failure("a month is a number from 1 to 12")
+  }
+  success(month_length(year, month))
+}
+
+public function is_valid_date(date: Date) -> Bool {
+  if date.year < 1 { return false }
+  if date.month < 1 or date.month > 12 { return false }
+  date.day >= 1 and date.day <= month_length(date.year, date.month)
+}
+
+public function make_date(year: Int, month: Int, day: Int) -> Result<Date, Text> {
+  define date = Date { year: year, month: month, day: day }
+  if year < 1 { return failure("a year is 1 or above") }
+  if month < 1 or month > 12 { return failure("a month is a number from 1 to 12") }
+  if day < 1 or day > month_length(year, month) {
+    return failure("that day does not exist in that month")
+  }
+  success(date)
+}
+
+# Days since 1 January 1970 (negative before it), by the civil
+# calendar algorithm: shift the year to start in March so the
+# leap day falls at the end, then count whole 400-year eras.
+public function to_day_number(date: Date) -> Int {
+  change year = date.year
+  if date.month <= 2 { year = year - 1 }
+  define era = floor_div(year, 400)
+  define year_of_era = year - era * 400
+  change month_from_march = date.month + 9
+  if date.month > 2 { month_from_march = date.month - 3 }
+  define day_of_year_from_march = floor_div(153 * month_from_march + 2, 5) + date.day - 1
+  define day_of_era = year_of_era * 365 + floor_div(year_of_era, 4) -
+    floor_div(year_of_era, 100) + day_of_year_from_march
+  era * 146097 + day_of_era - 719468
+}
+
+# The exact reverse of to_day_number. Very small day numbers
+# give years below 1, which is_valid_date then rejects.
+public function from_day_number(day_number: Int) -> Date {
+  define shifted = day_number + 719468
+  define era = floor_div(shifted, 146097)
+  define day_of_era = shifted - era * 146097
+  define year_of_era = floor_div(
+    day_of_era - floor_div(day_of_era, 1460) + floor_div(day_of_era, 36524) -
+      floor_div(day_of_era, 146096), 365)
+  change year = year_of_era + era * 400
+  define day_of_year_from_march = day_of_era -
+    (365 * year_of_era + floor_div(year_of_era, 4) - floor_div(year_of_era, 100))
+  define month_from_march = floor_div(5 * day_of_year_from_march + 2, 153)
+  define day = day_of_year_from_march -
+    floor_div(153 * month_from_march + 2, 5) + 1
+  change month = month_from_march + 3
+  if month_from_march >= 10 { month = month_from_march - 9 }
+  if month <= 2 { year = year + 1 }
+  Date { year: year, month: month, day: day }
+}
+
+public function add_days(date: Date, amount: Int) -> Date {
+  from_day_number(to_day_number(date) + amount)
+}
+
+# How many days from first to second: positive when second is
+# later, negative when it is earlier, zero for the same day.
+public function days_between(first: Date, second: Date) -> Int {
+  to_day_number(second) - to_day_number(first)
+}
+
+public function is_before(first: Date, second: Date) -> Bool {
+  days_between(first, second) > 0
+}
+
+public function is_after(first: Date, second: Date) -> Bool {
+  days_between(first, second) < 0
+}
+
+# 1 January is day 1 of its year.
+public function day_of_year(date: Date) -> Int {
+  days_between(Date { year: date.year, month: 1, day: 1 }, date) + 1
+}
+
+# ISO weekday number: Monday is 1, Sunday is 7.
+public function weekday(date: Date) -> Int {
+  floor_mod(to_day_number(date) + 3, 7) + 1
+}
+
+public function weekday_name(date: Date) -> Text {
+  define names = ["Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday"]
+  names[weekday(date) - 1]
+}
+
+public function month_name(date: Date) -> Text {
+  define names = ["January", "February", "March", "April", "May",
+    "June", "July", "August", "September", "October", "November",
+    "December"]
+  names[date.month - 1]
+}
+
+function pad_number(value: Int, width: Int) -> Text {
+  change out = text(value)
+  while length(out) < width { out = "0" + out }
+  out
+}
+
+# "2026-12-20" form, year padded to four digits.
+public function format_date(date: Date) -> Text {
+  pad_number(date.year, 4) + "-" + pad_number(date.month, 2) +
+    "-" + pad_number(date.day, 2)
+}
+
+function is_digits(value: Text) -> Bool {
+  if value == "" { return false }
+  for each letter in split(value, "") {
+    if not contains("0123456789", letter) { return false }
+  }
+  true
+}
+
+# Read the "2026-12-20" form format_date writes. The shape is
+# checked strictly (four-digit year, two-digit month and day)
+# before the date itself is checked.
+public function parse_date(source: Text) -> Result<Date, Text> {
+  define parts = split(trim(source), "-")
+  if length(parts) != 3 {
+    return failure("a date looks like 2026-12-20")
+  }
+  if length(parts[0]) != 4 or length(parts[1]) != 2 or length(parts[2]) != 2 {
+    return failure("a date looks like 2026-12-20")
+  }
+  if not is_digits(parts[0]) or not is_digits(parts[1]) or not is_digits(parts[2]) {
+    return failure("a date looks like 2026-12-20")
+  }
+  define year = try parse_int(parts[0])
+  define month = try parse_int(parts[1])
+  define day = try parse_int(parts[2])
+  make_date(year, month, day)
+}
+
+# Whole years from birth to on. A 29 February birthday is
+# reached on 1 March in years without one.
+public function age_on(birth: Date, on: Date) -> Result<Int, Text> {
+  if is_before(on, birth) {
+    return failure("that day is before the birth date")
+  }
+  change years = on.year - birth.year
+  if on.month < birth.month or (on.month == birth.month and on.day < birth.day) {
+    years = years - 1
+  }
+  success(years)
+}

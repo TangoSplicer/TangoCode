@@ -1,0 +1,175 @@
+# Random words: a seeded generator you carry around yourself.
+#
+#   use stdlib random
+#   change dice_bag = random.seed(42)
+#   match random.dice(dice_bag, 6) {
+#     success(roll) => {
+#       dice_bag = roll.state
+#       show(roll.value)
+#     }
+#     failure(problem) => show(problem)
+#   }
+#
+# Nothing here is hidden global state: every word takes a Random
+# and hands back a draw holding the next Random alongside the
+# value, so thread the state through (as above) and the same
+# seed always gives the same sequence, on every device. That
+# makes it right for games, shuffles and tests — and wrong for
+# passwords, tokens or anything someone might try to predict:
+# it is a plain linear congruential generator (multiplier
+# 1103515245, increment 12345, modulus 2^31), chosen because
+# every step fits safely inside Int.
+
+public record Random {
+  state: Int
+}
+
+# A draw pairs the next Random to carry on with and the value
+# drawn. There is one record per kind of value because lists
+# and values are typed.
+public record IntDraw {
+  state: Random
+  value: Int
+}
+
+public record FloatDraw {
+  state: Random
+  value: Float64
+}
+
+public record BoolDraw {
+  state: Random
+  value: Bool
+}
+
+public record TextDraw {
+  state: Random
+  value: Text
+}
+
+public record IntListDraw {
+  state: Random
+  value: List<Int>
+}
+
+public record TextListDraw {
+  state: Random
+  value: List<Text>
+}
+
+define modulus = 2147483648
+
+# Start from any whole number; it is folded into the
+# generator's range, so seed(42) and seed(42 + 2147483648)
+# start the same sequence.
+public function seed(value: Int) -> Random {
+  Random { state: ((value % modulus) + modulus) % modulus }
+}
+
+function step(generator: Random) -> Random {
+  Random { state: (1103515245 * generator.state + 12345) % modulus }
+}
+
+# The raw next value, from 0 up to but not including 2147483648.
+public function next_raw(generator: Random) -> IntDraw {
+  define next = step(generator)
+  IntDraw { state: next, value: next.state }
+}
+
+# A whole number from low to high, both ends included. Draws
+# that would skew the odds are rejected and redrawn, so every
+# value in the range is equally likely. The range may span at
+# most the generator's whole range, with low and high each
+# inside -2147483648 to 2147483647.
+public function next_int(generator: Random, low: Int, high: Int) -> Result<IntDraw, Text> {
+  if low > high {
+    return failure("next_int needs low to be no more than high")
+  }
+  if low < 0 - modulus or high > modulus - 1 {
+    return failure("next_int range is too large")
+  }
+  define size = high - low + 1
+  if size > modulus {
+    return failure("next_int range is too large")
+  }
+  define limit = modulus - modulus % size
+  change current = generator
+  change raw = modulus
+  while raw >= limit {
+    define draw = next_raw(current)
+    current = draw.state
+    raw = draw.value
+  }
+  success(IntDraw { state: current, value: low + raw % size })
+}
+
+# A Float64 from 0 up to but not including 1.
+public function next_float(generator: Random) -> FloatDraw {
+  define draw = next_raw(generator)
+  FloatDraw {
+    state: draw.state,
+    value: Float64(draw.value) / Float64(modulus)
+  }
+}
+
+public function next_bool(generator: Random) -> BoolDraw {
+  define draw = next_raw(generator)
+  BoolDraw { state: draw.state, value: draw.value >= modulus / 2 }
+}
+
+public function flip_coin(generator: Random) -> TextDraw {
+  define draw = next_bool(generator)
+  if draw.value { return TextDraw { state: draw.state, value: "heads" } }
+  TextDraw { state: draw.state, value: "tails" }
+}
+
+# Roll one die with the given number of sides (1 to sides).
+public function dice(generator: Random, sides: Int) -> Result<IntDraw, Text> {
+  if sides < 1 { return failure("a die needs at least one side") }
+  next_int(generator, 1, sides)
+}
+
+public function choice_text(generator: Random, options: List<Text>) -> Result<TextDraw, Text> {
+  if length(options) == 0 { return failure("there is nothing to choose from") }
+  define draw = try next_int(generator, 0, length(options) - 1)
+  success(TextDraw { state: draw.state, value: options[draw.value] })
+}
+
+public function choice_int(generator: Random, options: List<Int>) -> Result<IntDraw, Text> {
+  if length(options) == 0 { return failure("there is nothing to choose from") }
+  define draw = try next_int(generator, 0, length(options) - 1)
+  success(IntDraw { state: draw.state, value: options[draw.value] })
+}
+
+# Fisher-Yates shuffle: walk from the end, swapping each item
+# with one chosen from itself and everything before it. The
+# list given is not changed; the shuffled copy comes back.
+public function shuffle_int(generator: Random, values: List<Int>) -> Result<IntListDraw, Text> {
+  change out = values
+  change current = generator
+  change i = length(out) - 1
+  while i > 0 {
+    define draw = try next_int(current, 0, i)
+    current = draw.state
+    define held = out[i]
+    out[i] = out[draw.value]
+    out[draw.value] = held
+    i = i - 1
+  }
+  success(IntListDraw { state: current, value: out })
+}
+
+public function shuffle_text(generator: Random, values: List<Text>) -> Result<TextListDraw, Text> {
+  change out = values
+  change current = generator
+  change i = length(out) - 1
+  while i > 0 {
+    define draw = try next_int(current, 0, i)
+    current = draw.state
+    define held = out[i]
+    out[i] = out[draw.value]
+    out[draw.value] = held
+    i = i - 1
+  }
+  success(TextListDraw { state: current, value: out })
+}

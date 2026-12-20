@@ -1,0 +1,270 @@
+# Physics words: 2D vectors, gravity steps, springs, friction,
+# bounces and simple collision checks, all in Float64.
+#
+#   use stdlib physics
+#   define ball = physics.Projectile {
+#     position: physics.vec2(Float64(0), Float64(10)),
+#     velocity: physics.vec2(Float64(3), Float64(4))
+#   }
+#   define next = physics.gravity_step_euler(
+#     ball, physics.earth_gravity(), Float64(1) / Float64(60))
+#
+# Convention: y grows upwards, so earth gravity points down as
+# (0, -9.81). Gravity is passed in as a Vec2 acceleration, so a
+# y-down game can pass vec2(Float64(0), Float64(9.81)) instead.
+# Everything here is deterministic: same inputs, same outputs.
+
+public record Vec2 {
+  x: Float64
+  y: Float64
+}
+
+public record Projectile {
+  position: Vec2
+  velocity: Vec2
+}
+
+# A circle by its centre and radius (radius assumed zero or above).
+public record Circle {
+  centre: Vec2
+  radius: Float64
+}
+
+# A rectangle by its smallest corner (x, y) plus width and height
+# (both assumed zero or above). Edges count as inside.
+public record Rect {
+  x: Float64
+  y: Float64
+  width: Float64
+  height: Float64
+}
+
+public function vec2(x: Float64, y: Float64) -> Vec2 {
+  Vec2 { x: x, y: y }
+}
+
+public function zero() -> Vec2 { vec2(Float64(0), Float64(0)) }
+
+# Earth gravity as an acceleration, y-up: (0, -9.81).
+public function earth_gravity() -> Vec2 {
+  vec2(Float64(0), -Float64(981) / Float64(100))
+}
+
+public function add(a: Vec2, b: Vec2) -> Vec2 {
+  vec2(a.x + b.x, a.y + b.y)
+}
+
+public function sub(a: Vec2, b: Vec2) -> Vec2 {
+  vec2(a.x - b.x, a.y - b.y)
+}
+
+public function negate(a: Vec2) -> Vec2 { vec2(-a.x, -a.y) }
+
+public function scale(a: Vec2, amount: Float64) -> Vec2 {
+  vec2(a.x * amount, a.y * amount)
+}
+
+public function dot(a: Vec2, b: Vec2) -> Float64 {
+  a.x * b.x + a.y * b.y
+}
+
+public function length_squared(a: Vec2) -> Float64 { dot(a, a) }
+
+public function length(a: Vec2) -> Float64 {
+  match square_root(length_squared(a)) {
+    success(value) => value
+    failure(problem) => Float64(0)
+  }
+}
+
+public function distance(a: Vec2, b: Vec2) -> Float64 {
+  length(sub(a, b))
+}
+
+# The same direction with length 1. A zero vector has no
+# direction, so that is a failure rather than a made-up answer.
+public function normalise(a: Vec2) -> Result<Vec2, Text> {
+  define size = length(a)
+  if size == Float64(0) {
+    return failure("a zero vector has no direction to normalise")
+  }
+  success(scale(a, Float64(1) / size))
+}
+
+public function min_float(a: Float64, b: Float64) -> Float64 {
+  if a < b { return a }
+  b
+}
+
+public function max_float(a: Float64, b: Float64) -> Float64 {
+  if a > b { return a }
+  b
+}
+
+# Keep value between low and high. The bounds may be given in
+# either order; they are sorted out here.
+public function clamp_float(value: Float64, low: Float64, high: Float64) -> Float64 {
+  define bottom = min_float(low, high)
+  define top = max_float(low, high)
+  if value < bottom { return bottom }
+  if value > top { return top }
+  value
+}
+
+# Linear interpolation: amount 0 gives from, 1 gives to. Amounts
+# outside 0 to 1 carry on past the ends (no clamping).
+public function lerp(from: Float64, to: Float64, amount: Float64) -> Float64 {
+  from + (to - from) * amount
+}
+
+public function lerp_vec(from: Vec2, to: Vec2, amount: Float64) -> Vec2 {
+  vec2(lerp(from.x, to.x, amount), lerp(from.y, to.y, amount))
+}
+
+public function rotate(a: Vec2, angle: Angle) -> Vec2 {
+  define c = cos(angle)
+  define s = sin(angle)
+  vec2(a.x * c - a.y * s, a.x * s + a.y * c)
+}
+
+# One gravity step, semi-implicit Euler: velocity changes first,
+# then position moves by the new velocity. Simple and steady
+# enough for games at a fixed step such as 1/60 of a second.
+public function gravity_step_euler(body: Projectile, acceleration: Vec2, step_seconds: Float64) -> Projectile {
+  define velocity = add(body.velocity, scale(acceleration, step_seconds))
+  Projectile {
+    position: add(body.position, scale(velocity, step_seconds)),
+    velocity: velocity
+  }
+}
+
+# One gravity step by classic fourth-order Runge-Kutta. For a
+# constant acceleration this lands on the exact curve; it earns
+# its keep as the reference the Euler step can be checked
+# against, and as the shape to copy when acceleration varies.
+public function gravity_step_rk4(body: Projectile, acceleration: Vec2, step_seconds: Float64) -> Projectile {
+  define half = step_seconds / Float64(2)
+  define k1_position = body.velocity
+  define k2_position = add(body.velocity, scale(acceleration, half))
+  define k3_position = add(body.velocity, scale(acceleration, half))
+  define k4_position = add(body.velocity, scale(acceleration, step_seconds))
+  define weighted = add(
+    add(k1_position, scale(k2_position, Float64(2))),
+    add(scale(k3_position, Float64(2)), k4_position))
+  Projectile {
+    position: add(body.position, scale(weighted, step_seconds / Float64(6))),
+    velocity: add(body.velocity, scale(acceleration, step_seconds))
+  }
+}
+
+# Hooke's law: the force pulling position towards anchor when
+# stretched past rest_length, pushing away when squeezed inside
+# it. Stiffness is force per unit of stretch. Exactly on the
+# anchor there is no direction, so the force is zero.
+public function spring_force(position: Vec2, anchor: Vec2, stiffness: Float64, rest_length: Float64) -> Vec2 {
+  define offset = sub(position, anchor)
+  define stretched = length(offset)
+  if stretched == Float64(0) { return zero() }
+  scale(offset, (Float64(0) - stiffness * (stretched - rest_length)) / stretched)
+}
+
+# A spring plus damping against velocity (anchor held still), so
+# the bouncing settles instead of going for ever.
+public function spring_force_damped(position: Vec2, velocity: Vec2, anchor: Vec2, stiffness: Float64, damping: Float64, rest_length: Float64) -> Vec2 {
+  sub(
+    spring_force(position, anchor, stiffness, rest_length),
+    scale(velocity, damping))
+}
+
+# Slow a velocity down by amount per second (a deceleration),
+# never reversing it. Amount and step are expected zero or
+# above; anything else leaves the velocity unchanged.
+public function apply_friction(velocity: Vec2, amount: Float64, step_seconds: Float64) -> Vec2 {
+  if amount < Float64(0) or step_seconds < Float64(0) { return velocity }
+  define speed = length(velocity)
+  if speed == Float64(0) { return velocity }
+  define drop = amount * step_seconds
+  if drop >= speed { return zero() }
+  scale(velocity, (speed - drop) / speed)
+}
+
+# Reflect velocity off a surface. Normal points out of the
+# surface and need not be length 1. Restitution is bounciness:
+# 0 stops dead against the surface, 1 bounces back at full
+# speed; values outside that range are clamped into it. A
+# velocity already moving away from the surface is returned
+# unchanged. A zero normal is a failure (it has no direction).
+public function bounce_velocity(velocity: Vec2, normal: Vec2, restitution: Float64) -> Result<Vec2, Text> {
+  define bounce = clamp_float(restitution, Float64(0), Float64(1))
+  define unit = try normalise(normal)
+  define into_surface = dot(velocity, unit)
+  if into_surface >= Float64(0) { return success(velocity) }
+  success(sub(velocity, scale(unit, (Float64(1) + bounce) * into_surface)))
+}
+
+# Land a projectile on a floor at floor_y: if it has sunk below,
+# put it back on the floor and bounce its downward velocity by
+# restitution (clamped to 0 to 1, as in bounce_velocity).
+public function bounce_on_floor(body: Projectile, floor_y: Float64, restitution: Float64) -> Projectile {
+  if body.position.y >= floor_y { return body }
+  define bounce = clamp_float(restitution, Float64(0), Float64(1))
+  change velocity_y = body.velocity.y
+  if velocity_y < Float64(0) { velocity_y = -velocity_y * bounce }
+  Projectile {
+    position: vec2(body.position.x, floor_y),
+    velocity: vec2(body.velocity.x, velocity_y)
+  }
+}
+
+public function point_in_circle(point: Vec2, circle: Circle) -> Bool {
+  length_squared(sub(point, circle.centre)) <= circle.radius * circle.radius
+}
+
+public function point_in_rect(point: Vec2, rect: Rect) -> Bool {
+  point.x >= rect.x and point.x <= rect.x + rect.width and
+    point.y >= rect.y and point.y <= rect.y + rect.height
+}
+
+# Touching counts as overlapping in all three checks below.
+public function circles_overlap(a: Circle, b: Circle) -> Bool {
+  define reach = a.radius + b.radius
+  length_squared(sub(a.centre, b.centre)) <= reach * reach
+}
+
+public function rects_overlap(a: Rect, b: Rect) -> Bool {
+  a.x <= b.x + b.width and b.x <= a.x + a.width and
+    a.y <= b.y + b.height and b.y <= a.y + a.height
+}
+
+public function circle_rect_overlap(circle: Circle, rect: Rect) -> Bool {
+  define closest = vec2(
+    clamp_float(circle.centre.x, rect.x, rect.x + rect.width),
+    clamp_float(circle.centre.y, rect.y, rect.y + rect.height))
+  point_in_circle(closest, circle)
+}
+
+# Cast a ray from origin along direction at a circle. Gives the
+# smallest step t (zero or above) where origin + direction * t
+# meets the circle, or none if it misses or the circle is
+# behind. If direction has length 1, t is the distance. A ray
+# starting inside the circle reports where it leaves. A zero
+# direction goes nowhere, so that is none.
+public function ray_circle(origin: Vec2, direction: Vec2, circle: Circle) -> Option<Float64> {
+  define offset = sub(origin, circle.centre)
+  define a = dot(direction, direction)
+  if a == Float64(0) { return none }
+  define b = Float64(2) * dot(offset, direction)
+  define c = dot(offset, offset) - circle.radius * circle.radius
+  define discriminant = b * b - Float64(4) * a * c
+  if discriminant < Float64(0) { return none }
+  define root = match square_root(discriminant) {
+    success(value) => value
+    failure(problem) => Float64(0) - Float64(1)
+  }
+  if root < Float64(0) { return none }
+  define near = (-b - root) / (Float64(2) * a)
+  if near >= Float64(0) { return some(near) }
+  define far = (-b + root) / (Float64(2) * a)
+  if far >= Float64(0) { return some(far) }
+  none
+}
