@@ -17,10 +17,18 @@ while setup_i < 24 {
   bricks = append(bricks, 1)
   setup_i = setup_i + 1
 }
-function reset_bricks() -> Unit {
+function reset_game() -> Unit {
+  lives = 3
+  score = 0
+  ball_x = 180
+  ball_y = 300
+  ball_dx = 3
+  ball_dy = -4
+  paddle_x = 145
+  bricks = []
   change i = 0
   while i < 24 {
-    bricks[i] = 1
+    bricks = append(bricks, 1)
     i = i + 1
   }
 }
@@ -40,7 +48,11 @@ function draw() -> Unit {
   commands = commands + ";" + game.rectangle(paddle_x, 450, 70, 10, "white")
   commands = commands + ";" + game.circle(ball_x, ball_y, 8, "yellow")
   commands = commands + ";" + game.text(10, 25, "Score {score} Lives {lives}", "white")
-  if not playing {
+  if lives <= 0 {
+    commands = commands + ";" + game.text(110, 260, "Game Over", "white")
+  } else if score >= 240 {
+    commands = commands + ";" + game.text(110, 260, "You Win", "white")
+  } else if not playing {
     commands = commands + ";" + game.text(110, 260, "Tap Start", "white")
   }
   if pending_beep > 0 {
@@ -103,9 +115,7 @@ function step() -> Unit {
 function on_tap(label: Text) -> Unit {
   if label == "start" {
     if lives <= 0 or score >= 240 {
-      lives = 3
-      score = 0
-      reset_bricks()
+      reset_game()
     }
     playing = true
     draw()
