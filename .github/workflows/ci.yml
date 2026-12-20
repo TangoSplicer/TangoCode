@@ -38,6 +38,22 @@ jobs:
           echo "examples/add.tc printed: $output"
           test "$output" = "9"
 
+  coverage:
+    name: Coverage gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      # Ratchet, not a snapshot: line/region coverage per
+      # crate file and in total must not drop below the
+      # floors in tools/coverage-baseline.txt (measured
+      # baseline in docs/coverage.md). Branch coverage
+      # needs nightly rustc, so stable gates lines+regions.
+      - name: Coverage must not regress
+        run: sh tools/coverage.sh --check
+
   android-check:
     name: Android target (aarch64-linux-android)
     runs-on: ubuntu-24.04
