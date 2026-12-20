@@ -67,8 +67,11 @@ Testing adequacy:
 - [x] Coverage measured (0.110.0, docs/coverage.md: 81.4% lines,
       CLI main 42.5% riskiest); riskiest paths closed (CLI branch
       tests) or accepted in writing (shell/Android, async timing).
-- [ ] Shell/Android: shell tests green in CI every slice; device
-      proof per release stays the rule.
+- [x] Shell/Android: shell tests green in CI every slice
+      (evidence through CI #490 at 0.113.0); device proof rule
+      refined by Jason 20 Dec: APK check for shell/Android
+      slices and the final 1.0 gate, language-only slices
+      Termux+probe. Final gate APK still owed below.
 
 Less reliance (only on the frozen language):
 - [x] Tools in TangoCode where they pass the same tests
@@ -97,6 +100,8 @@ Less reliance (only on the frozen language):
 Release gate:
 - [ ] 1.0 only when Must list is checked, CI green on final head,
       Jason device-verified, records current. Tagging rule unchanged.
+      1.0.0 candidate prepared (ADR 0030 gate audit): awaiting
+      push, CI, Jason final APK check and Jason call. Not tagged.
 
 ## Should (only if a Must item needs it)
 

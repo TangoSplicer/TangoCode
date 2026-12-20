@@ -1,12 +1,12 @@
-# TangoCode Guide v0.3 (from evidence, refreshed 0.111.0, 20 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed 1.0.0 candidate, 20 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
-rules are `docs/spec/language.md`; decisions are ADRs 0002-0027
+rules are `docs/spec/language.md`; decisions are ADRs 0002-0030
 in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (0.111.0)
+## What exists (1.0.0 candidate)
 
 Language: define/change, functions+closures (`Function<...>`
 types), if/while/for each, records, lists/maps, Result/Option/
@@ -30,8 +30,8 @@ consistent signing, update-over proven), Breakout 2D (drag,
 sound, lives, game-over reset). APK checks are regression proof;
 Termux suite + feature probe are feature proof.
 
-Testing: 141 core tests (syntax 36, semantics 30, runtime 57,
-CLI 18) + shell tests in CI; deterministic fuzz 6000 cases,
+Testing: 144 core tests (syntax 36, semantics 30, runtime 59,
+CLI 19) + shell tests in CI; deterministic fuzz 6000 cases,
 arithmetic property 200, every example golden-tested, error
 catalogue 57 codes explainable. Coverage measured 0.110.0:
 81.4% lines total, CLI main riskiest at 42.5% before new CLI
@@ -58,9 +58,8 @@ compiler front end; Rust bootstrap until parity).
 Stability phase (ADR 0022): stable language first, testing
 woven in, less reliance last. Done: equality, fuzz/examples,
 error catalogue, modules minimum, inference decision, stdlib
-minimum, security bounds, spec/guide, coverage. Left on the
-Must list: shell tests green in CI every slice + device proof
-rule, then the 1.0 gate.
+minimum, security bounds, spec/guide, coverage. Must list complete except the 1.0 release gate itself:
+final CI, Jason final APK check, Jason's call, tag.
 Done 0.111.0: comment lock, format/test tools in TangoCode,
 calculator page generated from screen.tc. Done 0.112.0:
 lexer/parser in TangoCode (tools/frontend.tc) at canonical
@@ -71,7 +70,7 @@ parity, unicode-whitespace TC001 parity, `\r` escape,
 300 soup cases, round-trip proof, speed measured; depth
 gap accepted (ADR 0029). Checker/runtime migration after
 1.0, Jason's choice.
-No 1.0 yet. After 1.0: packages, dynamic objects, user
+1.0.0 candidate prepared; not tagged until Jason final APK + call. After 1.0: packages, dynamic objects, user
 generics/overloads, native/JIT, 3D after 2D is genuinely good,
 CLA before any outside contribution, trademark, licence change.
 
