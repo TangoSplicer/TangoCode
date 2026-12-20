@@ -4747,4 +4747,592 @@ mod tests {
             assert_eq!(lines, vec![expected.to_string()], "{src}");
         }
     }
+    // 0.112.0 front end in TangoCode (tools/frontend.tc, ADR
+    // 0028): canonical tokens + AST + error code compared
+    // against the Rust lexer/parser, which stays the bootstrap.
+    fn frontend_escape(value: &str) -> String {
+        let mut out = String::new();
+        for ch in value.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '"' => out.push_str("\\\""),
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    fn frontend_tokens(source: &str) -> String {
+        use tango_syntax::TokenKind as K;
+        tango_syntax::lex(source)
+            .expect("valid source lexes")
+            .iter()
+            .map(|token| {
+                let (kind, value): (&str, String) = match &token.kind {
+                    K::Integer(v) => ("Integer", v.clone()),
+                    K::Decimal(v) => ("Decimal", v.clone()),
+                    K::Text(v) => (
+                        "Text",
+                        v.chars()
+                            .map(|ch| match ch {
+                                '{' => "{{".to_string(),
+                                '}' => "}}".to_string(),
+                                '\u{1}' => "{".to_string(),
+                                '\u{2}' => "}".to_string(),
+                                _ => ch.to_string(),
+                            })
+                            .collect(),
+                    ),
+                    K::Name(v) => ("Name", v.clone()),
+                    K::Bool(v) => ("Bool", v.to_string()),
+                    K::Reserved(v) => ("Reserved", v.clone()),
+                    K::Define => ("Define", String::new()),
+                    K::Change => ("Change", String::new()),
+                    K::Show => ("Show", String::new()),
+                    K::If => ("If", String::new()),
+                    K::Else => ("Else", String::new()),
+                    K::While => ("While", String::new()),
+                    K::And => ("And", String::new()),
+                    K::Or => ("Or", String::new()),
+                    K::Not => ("Not", String::new()),
+                    K::Break => ("Break", String::new()),
+                    K::Continue => ("Continue", String::new()),
+                    K::Function => ("Function", String::new()),
+                    K::Match => ("Match", String::new()),
+                    K::Try => ("Try", String::new()),
+                    K::For => ("For", String::new()),
+                    K::Record => ("Record", String::new()),
+                    K::Use => ("Use", String::new()),
+                    K::Public => ("Public", String::new()),
+                    K::Return => ("Return", String::new()),
+                    K::Colon => ("Colon", String::new()),
+                    K::Arrow => ("Arrow", String::new()),
+                    K::Slash => ("Slash", String::new()),
+                    K::Percent => ("Percent", String::new()),
+                    K::FatArrow => ("FatArrow", String::new()),
+                    K::Plus => ("Plus", String::new()),
+                    K::Minus => ("Minus", String::new()),
+                    K::Star => ("Star", String::new()),
+                    K::Equals => ("Equals", String::new()),
+                    K::EqEq => ("EqEq", String::new()),
+                    K::NotEq => ("NotEq", String::new()),
+                    K::Less => ("Less", String::new()),
+                    K::LessEq => ("LessEq", String::new()),
+                    K::Greater => ("Greater", String::new()),
+                    K::GreaterEq => ("GreaterEq", String::new()),
+                    K::OpenParen => ("OpenParen", String::new()),
+                    K::CloseParen => ("CloseParen", String::new()),
+                    K::OpenBrace => ("OpenBrace", String::new()),
+                    K::OpenBracket => ("OpenBracket", String::new()),
+                    K::CloseBracket => ("CloseBracket", String::new()),
+                    K::Dot => ("Dot", String::new()),
+                    K::CloseBrace => ("CloseBrace", String::new()),
+                    K::Comma => ("Comma", String::new()),
+                    K::Semicolon => ("Semicolon", String::new()),
+                    K::Newline => ("Newline", String::new()),
+                };
+                format!("{kind}({})", frontend_escape(&value))
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+
+    fn frontend_expr(expr: &Expr) -> String {
+        match expr {
+            Expr::Integer { value, .. } => format!("int({value})"),
+            Expr::Decimal {
+                coefficient, scale, ..
+            } => format!("dec({coefficient},{scale})"),
+            Expr::Text { value, .. } => format!("text({})", frontend_escape(value)),
+            Expr::Interpolated { parts, .. } => format!(
+                "interp[{}]",
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        tango_syntax::TextPart::Literal(text) =>
+                            format!("lit({})", frontend_escape(text)),
+                        tango_syntax::TextPart::Value(inner) =>
+                            format!("val({})", frontend_expr(inner)),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Expr::Bool { value, .. } => format!("bool({value})"),
+            Expr::Name { name, .. } => format!("name({name})"),
+            Expr::Binary {
+                op, left, right, ..
+            } => format!(
+                "binary({},{},{})",
+                op.symbol(),
+                frontend_expr(left),
+                frontend_expr(right)
+            ),
+            Expr::Unary { op, inner, .. } => format!(
+                "unary({},{})",
+                match op {
+                    UnaryOp::Negate => "-",
+                    UnaryOp::Not => "not",
+                },
+                frontend_expr(inner)
+            ),
+            Expr::Success { value, .. } => format!("success({})", frontend_expr(value)),
+            Expr::Failure { value, .. } => format!("failure({})", frontend_expr(value)),
+            Expr::Some { value, .. } => format!("some({})", frontend_expr(value)),
+            Expr::None { .. } => "none".to_string(),
+            Expr::Try { value, .. } => format!("try({})", frontend_expr(value)),
+            Expr::Prepare { value, .. } => format!("prepare({})", frontend_expr(value)),
+            Expr::Start { value, .. } => format!("start({})", frontend_expr(value)),
+            Expr::Stop { value, .. } => format!("stop({})", frontend_expr(value)),
+            Expr::Await { value, .. } => format!("await({})", frontend_expr(value)),
+            Expr::Match {
+                value, branches, ..
+            } => format!(
+                "match({},{})",
+                frontend_expr(value),
+                frontend_branches(branches)
+            ),
+            Expr::List { items, .. } => format!(
+                "list[{}]",
+                items
+                    .iter()
+                    .map(frontend_expr)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Expr::Index { target, index, .. } => {
+                format!("index({},{})", frontend_expr(target), frontend_expr(index))
+            }
+            Expr::Property { target, field, .. } => {
+                format!("prop({},{field})", frontend_expr(target))
+            }
+            Expr::Map { entries, .. } => format!(
+                "map[{}]",
+                entries
+                    .iter()
+                    .map(|(key, value)| format!(
+                        "({},{})",
+                        frontend_expr(key),
+                        frontend_expr(value)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Expr::RecordValue { name, fields, .. } => format!(
+                "recordval({name},[{}])",
+                fields
+                    .iter()
+                    .map(|(field, value)| format!("{field}:{}", frontend_expr(value)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Expr::Call { name, args, .. } => format!(
+                "call({name},[{}])",
+                args.iter().map(frontend_expr).collect::<Vec<_>>().join(",")
+            ),
+            Expr::Closure {
+                params,
+                return_type,
+                body,
+                ..
+            } => format!(
+                "closure({},{},{})",
+                frontend_params(params),
+                return_type.name(),
+                frontend_stmts(body)
+            ),
+            Expr::When { source, body, .. } => {
+                format!("when({},{})", frontend_expr(source), frontend_stmts(body))
+            }
+        }
+    }
+
+    fn frontend_params(params: &[Param]) -> String {
+        format!(
+            "[{}]",
+            params
+                .iter()
+                .map(|param| format!("{}:{}", param.name, param.ty.name()))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    fn frontend_branches(branches: &[tango_syntax::MatchBranch]) -> String {
+        format!(
+            "[{}]",
+            branches
+                .iter()
+                .map(|branch| {
+                    let pattern = match &branch.pattern {
+                        Pattern::Success(name, _) => format!("success({name})"),
+                        Pattern::Failure(name, _) => format!("failure({name})"),
+                        Pattern::Some(name, _) => format!("some({name})"),
+                        Pattern::None(_) => "none".to_string(),
+                        Pattern::Record { name, fields, .. } => format!(
+                            "record({name},[{}])",
+                            fields
+                                .iter()
+                                .map(|(field, binding)| format!("{field}:{binding}"))
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ),
+                        Pattern::Wildcard(_) => "wildcard".to_string(),
+                    };
+                    let body = match &branch.body {
+                        MatchBody::Expression(expr) => frontend_expr(expr),
+                        MatchBody::Block(stmts) => frontend_stmts(stmts),
+                    };
+                    format!("({pattern},{body})")
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    fn frontend_stmts(stmts: &[Stmt]) -> String {
+        format!(
+            "[{}]",
+            stmts
+                .iter()
+                .map(frontend_stmt)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    fn frontend_stmt(stmt: &Stmt) -> String {
+        let annotation = |ty: &Option<TypeName>| {
+            ty.as_ref()
+                .map(|ty| ty.name())
+                .unwrap_or_else(|| "-".to_string())
+        };
+        match stmt {
+            Stmt::Define {
+                public,
+                name,
+                annotation: ty,
+                value,
+                ..
+            } => format!(
+                "define({public},{name},{},{})",
+                annotation(ty),
+                frontend_expr(value)
+            ),
+            Stmt::Change {
+                name,
+                annotation: ty,
+                value,
+                ..
+            } => format!("change({name},{},{})", annotation(ty), frontend_expr(value)),
+            Stmt::Assign { name, value, .. } => {
+                format!("assign({name},{})", frontend_expr(value))
+            }
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => format!(
+                "indexassign({name},{},{})",
+                frontend_expr(index),
+                frontend_expr(value)
+            ),
+            Stmt::FieldAssign {
+                name, field, value, ..
+            } => format!("fieldassign({name},{field},{})", frontend_expr(value)),
+            Stmt::Expression(expr) => format!("expr({})", frontend_expr(expr)),
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+            } => format!(
+                "if({},{},{})",
+                frontend_expr(condition),
+                frontend_stmts(then_block),
+                else_block
+                    .as_ref()
+                    .map(|stmts| frontend_stmts(stmts))
+                    .unwrap_or_else(|| "-".to_string())
+            ),
+            Stmt::While {
+                condition, body, ..
+            } => format!(
+                "while({},{})",
+                frontend_expr(condition),
+                frontend_stmts(body)
+            ),
+            Stmt::Function {
+                public,
+                name,
+                params,
+                return_type,
+                body,
+                ..
+            } => format!(
+                "function({public},{name},{},{},{})",
+                frontend_params(params),
+                return_type.name(),
+                frontend_stmts(body)
+            ),
+            Stmt::Use { path, alias, .. } => format!(
+                "use({},{})",
+                frontend_escape(path),
+                alias.clone().unwrap_or_else(|| "-".to_string())
+            ),
+            Stmt::Allow { capability, .. } => format!("allow({capability})"),
+            Stmt::ForEach {
+                name,
+                iterable,
+                body,
+                ..
+            } => format!(
+                "foreach({name},{},{})",
+                frontend_expr(iterable),
+                frontend_stmts(body)
+            ),
+            Stmt::RecordDecl {
+                public,
+                name,
+                fields,
+                ..
+            } => format!("record({public},{name},{})", frontend_params(fields)),
+            Stmt::Return { value, .. } => format!(
+                "return({})",
+                value
+                    .as_ref()
+                    .map(frontend_expr)
+                    .unwrap_or_else(|| "-".to_string())
+            ),
+            Stmt::Break { .. } => "break".to_string(),
+            Stmt::Continue { .. } => "continue".to_string(),
+        }
+    }
+
+    fn frontend_expected(source: &str) -> String {
+        match parse(source) {
+            Ok(program) => format!(
+                "ok tokens={} ast={}",
+                frontend_tokens(source),
+                frontend_stmts(&program.statements)
+            ),
+            Err(diagnostic) => format!("error {}", diagnostic.code),
+        }
+    }
+
+    fn frontend_run(source: &str, dir: &std::path::Path) -> String {
+        struct FrontendHost {
+            lines: Vec<String>,
+            answers: std::collections::VecDeque<String>,
+            root: std::path::PathBuf,
+        }
+        impl Host for FrontendHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn ask(&mut self, _prompt: &str) -> Option<String> {
+                self.answers.pop_front()
+            }
+            fn allow_files(&self) -> bool {
+                true
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        std::fs::write(dir.join("input.tc"), source).expect("write parity input");
+        let mut host = FrontendHost {
+            lines: Vec::new(),
+            answers: vec!["input.tc".to_string()].into(),
+            root: dir.to_path_buf(),
+        };
+        let frontend = include_str!("../../../tools/frontend.tc");
+        match run_source(frontend, &mut host) {
+            Ok(()) => host.lines.join("\n"),
+            Err(diagnostic) => format!("frontend itself failed: {diagnostic:?}"),
+        }
+    }
+
+    #[test]
+    fn tangocode_frontend_matches_rust_on_corpus_and_tables() {
+        let dir =
+            std::env::temp_dir().join(format!("tango-frontend-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("parity temp dir");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut corpus: Vec<std::path::PathBuf> = Vec::new();
+        for area in ["examples", "stdlib", "apps", "tools"] {
+            let mut stack = vec![root.join(area)];
+            while let Some(path) = stack.pop() {
+                for entry in std::fs::read_dir(&path).expect("corpus dir") {
+                    let entry = entry.expect("corpus entry").path();
+                    if entry.is_dir() {
+                        stack.push(entry);
+                    } else if entry.extension().is_some_and(|ext| ext == "tc") {
+                        corpus.push(entry);
+                    }
+                }
+            }
+        }
+        corpus.sort();
+        assert!(
+            corpus.len() >= 25,
+            "corpus should cover the repo .tc files: {}",
+            corpus.len()
+        );
+        let mut cases = 0usize;
+        for path in &corpus {
+            let source = std::fs::read_to_string(path).expect("corpus source");
+            assert_eq!(
+                frontend_run(&source, &dir),
+                frontend_expected(&source),
+                "parity: {}",
+                path.display()
+            );
+            cases += 1;
+        }
+        // Valid table: every grammar corner the corpus may miss.
+        let valid: &[&str] = &[
+            "",
+            "# only a comment\n// both spellings\n",
+            "show(1 + 2 * 3 == 7 and not false or true)\n",
+            "show(not 1 > 2 and 3 < 4)\n",
+            "define x: List<Map<Text, Option<Int>>> = []\n",
+            "define f: Function<(Int, Text) -> Result<Int, Text>> = function(a: Int, b: Text) -> Result<Int, Text> { success(a) }\n",
+            "use \"helpers.tc\" as helpers\nuse stdlib text as words\npublic define limit = 10\n",
+            "public record Person { name: Text, age: Int }\ndefine p = Person { name: \"Jason\", age: 36 }\ndefine q = helpers.Person { name: \"Jen\" }\n",
+            "match value { helpers.Person { name: n } => show(n) _ => show(0) }\n",
+            "define task = prepare work()\nstart task\nmatch await task { success(v) => show(v) failure(e) => show(e) }\nstop task\n",
+            "define ticker = when every(milliseconds(30)) { show(1) }\n",
+            "function f() -> Result<Int, Text> { define x = try g()\n success(x) }\ndefine a: Option<Int> = some(1)\ndefine b: Option<Int> = none\n",
+            "show({\"a\": 1, 2: [1, 2.5e3, 1_000]})\nshow(xs[0].name)\nxs[0] = 9\nperson.age = 37\n",
+            "show(\"Hello {name}, {{literal}} and {1 + 2}\")\nshow(\"tab\\t quote\\\" slash\\\\\")\n",
+            "allow files\nfor each item in items { if item > 0 { continue } else if item < 0 { break } else { show(item) } }\nwhile true { return }\n",
+            "show(1); show(2)\r\nshow(3)\rshow(4)\n",
+            "define x = - -1\nshow(10 % 3 / 2)\nshow(text.shout(\"hi\"))\n",
+        ];
+        for source in valid {
+            assert!(parse(source).is_ok(), "valid table: {source:?}");
+            assert_eq!(
+                frontend_run(source, &dir),
+                frontend_expected(source),
+                "parity valid: {source:?}"
+            );
+            cases += 1;
+        }
+        // Invalid table: error code parity, each code named.
+        let deep = format!("show({}1{})\n", "(".repeat(140), ")".repeat(140));
+        let invalid: &[(&str, &str)] = &[
+            ("show(@)\n", "TC001"),
+            ("show(!true)\n", "TC001"),
+            ("show(99999999999999999999999)\n", "TC002"),
+            ("show(12345678901234567890123456789.0)\n", "TC002"),
+            ("define x =\n", "TC003"),
+            ("show(1\n", "TC005"),
+            (deep.as_str(), "TC006"),
+            ("define = 1\n", "TC007"),
+            ("public change x = 1\n", "TC007"),
+            ("define x 1\n", "TC008"),
+            ("show(1) show(2)\n", "TC009"),
+            ("show(\"unclosed)\n", "TC010"),
+            ("show(\"hi {}\")\n", "TC010"),
+            ("show(\"hi {name\")\n", "TC010"),
+            ("show(\"hi }\")\n", "TC010"),
+            ("show(\"bad \\q\")\n", "TC011"),
+            ("show 1\n", "TC012"),
+            ("define x = success 1\n", "TC012"),
+            ("show(1 2)\n", "TC012"),
+            ("if true show(1)\n", "TC014"),
+            ("if true { show(1)\n", "TC015"),
+            ("show(1 < 2 < 3)\n", "TC016"),
+            ("define x: banana = 1\n", "TC017"),
+            ("show({\"a\" 1})\n", "TC017"),
+            ("function f(x Int) -> Int { x }\n", "TC018"),
+            ("match value { success(v) show(v) }\n", "TC018"),
+            ("show(1.)\n", "TC019"),
+            ("show(1e)\n", "TC019"),
+        ];
+        for (source, code) in invalid {
+            assert_eq!(
+                parse(source).expect_err("invalid table").code,
+                *code,
+                "rust code: {source:?}"
+            );
+            assert_eq!(
+                frontend_run(source, &dir),
+                format!("error {code}"),
+                "parity invalid: {source:?}"
+            );
+            cases += 1;
+        }
+        // Super-hardening: deterministic token soup, valid or
+        // not, must agree on the canonical form or error code.
+        let pieces = [
+            "define",
+            "change",
+            "show",
+            "if",
+            "else",
+            "while",
+            "function",
+            "return",
+            "match",
+            "success",
+            "failure",
+            "some",
+            "none",
+            "try",
+            "when",
+            "prepare",
+            "x",
+            "Person",
+            "1",
+            "2.5",
+            "\"hi\"",
+            "true",
+            "+",
+            "-",
+            "*",
+            "/",
+            "%",
+            "==",
+            "<",
+            "and",
+            "or",
+            "not",
+            "(",
+            ")",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            ".",
+            "=",
+            "=>",
+            "->",
+            ";",
+            "\n",
+            "# note\n",
+            "// note\n",
+        ];
+        let mut state: u64 = 0x0bad_5eed_0bad_5eed;
+        for _ in 0..60 {
+            let mut source = String::new();
+            for _ in 0..12 {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                source.push_str(pieces[((state >> 33) as usize) % pieces.len()]);
+                source.push(' ');
+            }
+            source.push('\n');
+            assert_eq!(
+                frontend_run(&source, &dir),
+                frontend_expected(&source),
+                "parity soup: {source:?}"
+            );
+            cases += 1;
+        }
+        assert!(cases >= 130, "parity cases: {cases}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
