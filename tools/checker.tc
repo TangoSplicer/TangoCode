@@ -1,0 +1,4095 @@
+allow files
+
+# Checker in TangoCode: name resolution, mutability and
+# type checking mirroring crates/tango-semantics check()
+# for one file, on the tools/frontend.tc lexer/parser.
+# It reads one file (named through ask, like the other
+# tools) and shows "ok" or "error TCxxx at L:C <message>".
+# The Rust checker stays the bootstrap that actually gates
+# programs; parity tests compare this output against parse
+# plus tango-semantics on the repo corpus and valid/invalid
+# tables, code, span and message exact.
+#
+# Scope, honestly: this is semantics for a single parsed
+# file, exactly as tango-semantics sees it. `use` checks
+# clean and qualified module names are unknown here, just
+# as in tango-semantics without the runtime module loader
+# merging them first; loading modules is not duplicated.
+# Known gaps inherited from the front end: nesting caps
+# are lower than Rust (expression 64, block 100,
+# interpolation 32, against Rust 128 and no explicit
+# block limit), and the checker walk itself recurses, so
+# deeply nested or very long expressions can error here
+# where Rust accepts them. Interpolation inner spans
+# are inner-relative, where Rust maps the inner byte offset over the whole
+# source, so they can differ once that offset crosses a
+# source newline. Unknown-name suggestions pick the first
+# closest candidate in scope order; Rust iterates hash
+# maps, so an exact tie there is not a stable target.
+
+change kinds: List<Text> = []
+change values: List<Text> = []
+change token_lines: List<Int> = []
+change token_cols: List<Int> = []
+change eof_line = 1
+change eof_col = 1
+change pos = 0
+change error_code = ""
+change error_message = ""
+change error_line = 1
+change error_col = 1
+change block_depth = 0
+change interp_depth = 0
+
+change ast_chars: List<Text> = []
+change ast_pos = 0
+change cur_kind = ""
+change cur_line = 1
+change cur_col = 1
+change scope_names: List<Text> = []
+change scope_types: List<Text> = []
+change scope_mutables: List<Bool> = []
+change scope_params: List<Bool> = []
+change scope_depths: List<Int> = []
+change cur_depth = 0
+change scope_len = 0
+change scope_sizes: List<Int> = []
+change fn_names: List<Text> = []
+change fn_specs: List<Text> = []
+change fn_returns: List<Text> = []
+change rec_names: List<Text> = []
+change rec_specs: List<Text> = []
+change checked_fns: List<Text> = []
+
+function fail_at(code: Text, message: Text, line: Int, col: Int) -> Text {
+  if error_code == "" {
+    error_code = code
+    error_message = message
+    error_line = line
+    error_col = col
+  }
+  ""
+}
+
+# Parser errors point at the current token, or at the end of
+# the program when there is no current token, like the Rust
+# peek_span/end_span. Lexer errors use fail_at with the exact
+# character position instead, and a few parser errors use it
+# for a token already consumed (a number, a text literal, a
+# type or reserved word).
+function fail(code: Text, message: Text) -> Text {
+  if pos < length(kinds) {
+    return fail_at(code, message, token_lines[pos], token_cols[pos])
+  }
+  fail_at(code, message, eof_line, eof_col)
+}
+
+function tok_line(offset: Int) -> Int {
+  if pos + offset < length(token_lines) {
+    return token_lines[pos + offset]
+  }
+  eof_line
+}
+
+function tok_col(offset: Int) -> Int {
+  if pos + offset < length(token_cols) {
+    return token_cols[pos + offset]
+  }
+  eof_col
+}
+
+function atom(value: Text) -> Text {
+  "A" + text(length(value)) + ":" + value
+}
+
+function node(kind: Text, line: Int, col: Int, children: List<Text>) -> Text {
+  define body = join_items(children, ";")
+  change digits = 1
+  change total = 0
+  change done = false
+  while not done {
+    total = length(kind) + length(text(line)) + length(text(col)) + digits + length(body) + 5
+    if length(text(total)) == digits {
+      done = true
+    } else {
+      digits = digits + 1
+    }
+  }
+  kind + "@" + text(line) + ":" + text(col) + "#" + text(total) + "(" + body + ")"
+}
+
+function list_of(children: List<Text>) -> Text {
+  define body = join_items(children, ";")
+  change digits = 1
+  change total = 0
+  change done = false
+  while not done {
+    total = digits + length(body) + 4
+    if length(text(total)) == digits {
+      done = true
+    } else {
+      digits = digits + 1
+    }
+  }
+  "L#" + text(total) + "(" + body + ")"
+}
+
+function name_node(name: Text, line: Int, col: Int) -> Text {
+  node("name", line, col, [atom(name)])
+}
+
+function is_digit(letter: Text) -> Bool {
+  contains("0123456789", letter)
+}
+
+function is_name_start(letter: Text) -> Bool {
+  contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", letter)
+}
+
+function is_name_char(letter: Text) -> Bool {
+  is_name_start(letter) or is_digit(letter)
+}
+
+function is_upper(letter: Text) -> Bool {
+  contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", letter)
+}
+
+function is_carriage_return(letter: Text) -> Bool {
+  letter == "\r"
+}
+
+function add_token(kind: Text, value: Text, line: Int, col: Int) -> Unit {
+  kinds = append(kinds, kind)
+  values = append(values, value)
+  token_lines = append(token_lines, line)
+  token_cols = append(token_cols, col)
+}
+
+function word_kind(word: Text) -> Text {
+  if word == "define" { return "Define" }
+  if word == "change" { return "Change" }
+  if word == "show" { return "Show" }
+  if word == "if" { return "If" }
+  if word == "else" { return "Else" }
+  if word == "while" { return "While" }
+  if word == "and" { return "And" }
+  if word == "or" { return "Or" }
+  if word == "not" { return "Not" }
+  if word == "break" { return "Break" }
+  if word == "continue" { return "Continue" }
+  if word == "function" { return "Function" }
+  if word == "match" { return "Match" }
+  if word == "try" { return "Try" }
+  if word == "for" { return "For" }
+  if word == "record" { return "Record" }
+  if word == "use" { return "Use" }
+  if word == "public" { return "Public" }
+  if word == "return" { return "Return" }
+  if word == "true" or word == "false" { return "Bool" }
+  if word == "when" or word == "prepare" or word == "start" or word == "await" or word == "success" or word == "failure" or word == "stop" or word == "some" or word == "none" {
+    return "Reserved"
+  }
+  "Name"
+}
+
+function single_kind(letter: Text) -> Text {
+  if letter == "+" { return "Plus" }
+  if letter == "*" { return "Star" }
+  if letter == "/" { return "Slash" }
+  if letter == "%" { return "Percent" }
+  if letter == "(" { return "OpenParen" }
+  if letter == ")" { return "CloseParen" }
+  if letter == "{{" { return "OpenBrace" }
+  if letter == "}}" { return "CloseBrace" }
+  if letter == "[" { return "OpenBracket" }
+  if letter == "]" { return "CloseBracket" }
+  if letter == "." { return "Dot" }
+  if letter == "," { return "Comma" }
+  if letter == ";" { return "Semicolon" }
+  if letter == ":" { return "Colon" }
+  ""
+}
+
+function lex_source(source: Text) -> Bool {
+  kinds = []
+  values = []
+  token_lines = []
+  token_cols = []
+  pos = 0
+  error_code = ""
+  error_message = ""
+  error_line = 1
+  error_col = 1
+  define letters = split(source, "")
+  define total = length(letters)
+  # Span line/column of the current character, counted the
+  # Rust Span::line_col way: only a newline starts a new
+  # line, a carriage return is an ordinary column. Tracked
+  # as the scan advances (col moves by the characters each
+  # branch consumes; only the newline branches change line)
+  # instead of precomputing a position for every character.
+  change line = 1
+  change col = 1
+  change i = 0
+  while i < total and error_code == "" {
+    define letter = letters[i]
+    define at = i
+    define start_line = line
+    define start_col = col
+    if letter == " " or letter == "\t" {
+      i = i + 1
+      col = col + 1
+    } else if letter == "\n" {
+      add_token("Newline", "", start_line, start_col)
+      i = i + 1
+      line = line + 1
+      col = 1
+    } else if is_carriage_return(letter) {
+      add_token("Newline", "", start_line, start_col)
+      i = i + 1
+      col = col + 1
+      if i < total and letters[i] == "\n" {
+        i = i + 1
+        line = line + 1
+        col = 1
+      }
+    } else if letter == "#" {
+      while i < total and letters[i] != "\n" and not is_carriage_return(letters[i]) {
+        i = i + 1
+      }
+      col = col + i - at
+    } else if letter == "/" and i + 1 < total and letters[i + 1] == "/" {
+      while i < total and letters[i] != "\n" and not is_carriage_return(letters[i]) {
+        i = i + 1
+      }
+      col = col + i - at
+    } else if contains("0123456789", letter) {
+      change raw = ""
+      while i < total and (contains("0123456789", letters[i]) or letters[i] == "_") {
+        if letters[i] != "_" {
+          raw = raw + letters[i]
+        }
+        i = i + 1
+      }
+      change decimal = false
+      if i < total and letters[i] == "." {
+        if i + 1 < total and contains("0123456789", letters[i + 1]) {
+          decimal = true
+          raw = raw + "."
+          i = i + 1
+          while i < total and (contains("0123456789", letters[i]) or letters[i] == "_") {
+            if letters[i] != "_" {
+              raw = raw + letters[i]
+            }
+            i = i + 1
+          }
+        } else {
+          fail_at("TC019", "this number looks unfinished — write digits after the `.`, like `1.5`, or remove the dot", start_line, start_col)
+        }
+      }
+      if error_code == "" and i < total and (letters[i] == "e" or letters[i] == "E") {
+        change j = i + 1
+        change sign = ""
+        if j < total and (letters[j] == "+" or letters[j] == "-") {
+          sign = letters[j]
+          j = j + 1
+        }
+        if j < total and contains("0123456789", letters[j]) {
+          decimal = true
+          raw = raw + letters[i] + sign
+          i = j
+          while i < total and is_digit(letters[i]) {
+            raw = raw + letters[i]
+            i = i + 1
+          }
+        } else {
+          fail_at("TC019", "this number looks unfinished — write digits after the `e`, like `1.5e3`", start_line, start_col)
+        }
+      }
+      if error_code == "" {
+        if decimal {
+          add_token("Decimal", raw, start_line, start_col)
+        } else {
+          add_token("Integer", raw, start_line, start_col)
+        }
+      }
+    } else if contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", letter) {
+      change word = ""
+      while i < total and contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", letters[i]) {
+        word = word + letters[i]
+        i = i + 1
+      }
+      define kind = word_kind(word)
+      if kind == "Name" or kind == "Reserved" or kind == "Bool" {
+        add_token(kind, word, start_line, start_col)
+      } else {
+        add_token(kind, "", start_line, start_col)
+      }
+    } else if letter == "\"" {
+      i = i + 1
+      change decoded = ""
+      change closed = false
+      while i < total and not closed and error_code == "" {
+        define inner = letters[i]
+        if inner == "\"" {
+          closed = true
+          i = i + 1
+        } else if inner == "\n" or is_carriage_return(inner) {
+          fail_at("TC010", "this text is not closed — add a `\"` before the end of the line", start_line, start_col)
+        } else if inner == "\\" {
+          if i + 1 >= total {
+            fail_at("TC010", "this text is not closed — add a `\"` at the end", start_line, start_col)
+          } else if letters[i + 1] == "n" {
+            decoded = decoded + "\n"
+            i = i + 2
+          } else if letters[i + 1] == "r" {
+            decoded = decoded + "\r"
+            i = i + 2
+          } else if letters[i + 1] == "t" {
+            decoded = decoded + "\t"
+            i = i + 2
+          } else if letters[i + 1] == "\"" {
+            decoded = decoded + "\""
+            i = i + 2
+          } else if letters[i + 1] == "\\" {
+            decoded = decoded + "\\"
+            i = i + 2
+          } else {
+            fail_at("TC011", "unknown escape `\\" + letters[i + 1] + "` in text — use \\\\n, \\\\r, \\\\t, \\\\\" or \\\\\\\\", start_line, start_col + i - at)
+          }
+        } else if inner == "{{" {
+          # Literal braces stay doubled in the token value;
+          # single braces mark interpolation for the parser.
+          if i + 1 < total and letters[i + 1] == "{{" {
+            decoded = decoded + "{{{{"
+            i = i + 2
+          } else {
+            decoded = decoded + "{{"
+            i = i + 1
+          }
+        } else if inner == "}}" {
+          if i + 1 < total and letters[i + 1] == "}}" {
+            decoded = decoded + "}}}}"
+            i = i + 2
+          } else {
+            decoded = decoded + "}}"
+            i = i + 1
+          }
+        } else {
+          decoded = decoded + inner
+          i = i + 1
+        }
+      }
+      if error_code == "" {
+        if closed {
+          add_token("Text", decoded, start_line, start_col)
+        } else {
+          fail_at("TC010", "this text is not closed — add a `\"` at the end", start_line, start_col)
+        }
+      }
+    } else if single_kind(letter) != "" {
+      add_token(single_kind(letter), "", start_line, start_col)
+      i = i + 1
+    } else if letter == "-" {
+      if i + 1 < total and letters[i + 1] == ">" {
+        add_token("Arrow", "", start_line, start_col)
+        i = i + 2
+      } else {
+        add_token("Minus", "", start_line, start_col)
+        i = i + 1
+      }
+    } else if letter == "=" or letter == "!" or letter == "<" or letter == ">" {
+      change next = ""
+      if i + 1 < total {
+        next = letters[i + 1]
+      }
+      if letter == "=" and next == ">" {
+        add_token("FatArrow", "", start_line, start_col)
+        i = i + 2
+      } else if next == "=" {
+        if letter == "=" { add_token("EqEq", "", start_line, start_col) }
+        if letter == "!" { add_token("NotEq", "", start_line, start_col) }
+        if letter == "<" { add_token("LessEq", "", start_line, start_col) }
+        if letter == ">" { add_token("GreaterEq", "", start_line, start_col) }
+        i = i + 2
+      } else if letter == "=" {
+        add_token("Equals", "", start_line, start_col)
+        i = i + 1
+      } else if letter == "<" {
+        add_token("Less", "", start_line, start_col)
+        i = i + 1
+      } else if letter == ">" {
+        add_token("Greater", "", start_line, start_col)
+        i = i + 1
+      } else {
+        fail_at("TC001", "unexpected character `!` — use `not` for logic, or `!=` for not equal", start_line, start_col)
+      }
+    } else if letter == "&" or letter == "|" {
+      fail_at("TC001", "unexpected character `" + letter + "` — TangoCode uses the words `and` and `or`", start_line, start_col)
+    } else {
+      fail_at("TC001", "unexpected character `" + letter + "`", start_line, start_col)
+    }
+    if letter != "\n" and not is_carriage_return(letter) {
+      col = start_col + i - at
+    }
+  }
+  eof_line = line
+  eof_col = col
+  error_code == ""
+}
+
+function peek_kind(offset: Int) -> Text {
+  if pos + offset < length(kinds) {
+    return kinds[pos + offset]
+  }
+  ""
+}
+
+function peek_value(offset: Int) -> Text {
+  if pos + offset < length(values) {
+    return values[pos + offset]
+  }
+  ""
+}
+
+function advance() -> Text {
+  if pos < length(kinds) {
+    define kind = kinds[pos]
+    pos = pos + 1
+    return kind
+  }
+  ""
+}
+
+function skip_newlines() -> Unit {
+  while pos < length(kinds) and kinds[pos] == "Newline" {
+    pos = pos + 1
+  }
+}
+
+function skip_terminators() -> Unit {
+  while pos < length(kinds) and (kinds[pos] == "Newline" or kinds[pos] == "Semicolon") {
+    pos = pos + 1
+  }
+}
+
+function expect_name(keyword: Text) -> Text {
+  if peek_kind(0) == "Name" {
+    define name = peek_value(0)
+    pos = pos + 1
+    return name
+  }
+  if peek_kind(0) == "Show" {
+    return fail("TC007", "`show` is built in and cannot be used as a name — choose another name")
+  }
+  define kind = peek_kind(0)
+  if kind == "Define" or kind == "Change" or kind == "If" or kind == "Else" or kind == "While" or kind == "And" or kind == "Or" or kind == "Not" or kind == "Break" or kind == "Continue" or kind == "Function" or kind == "Return" or kind == "Bool" or kind == "Reserved" {
+    return fail("TC007", "expected a name after `" + keyword + "` — that word is reserved, choose another name")
+  }
+  fail("TC007", "expected a name after `" + keyword + "`, like `" + keyword + " score = 0`")
+}
+
+function join_items(items: List<Text>, separator: Text) -> Text {
+  # The join builtin builds the text in one pass;
+  # concatenating in a loop copies it every item.
+  join(items, separator)
+}
+
+function strip_leading_zeros(digits: Text) -> Text {
+  change kept = ""
+  change seen = false
+  for each letter in split(digits, "") {
+    if seen or letter != "0" {
+      kept = kept + letter
+      seen = true
+    }
+  }
+  if kept == "" {
+    return "0"
+  }
+  kept
+}
+
+function integer_canonical(raw: Text, line: Int, col: Int) -> Text {
+  define digits = strip_leading_zeros(raw)
+  if length(digits) > 19 or (length(digits) == 19 and digits > "9223372036854775807") {
+    return fail_at("TC002", "integer literal `" + raw + "` is out of range", line, col)
+  }
+  "ok"
+}
+
+function decimal_canonical(raw: Text, line: Int, col: Int) -> Text {
+  change mantissa = raw
+  change exponent = 0
+  change has_exponent = false
+  change exponent_text = ""
+  change whole = ""
+  change fraction = ""
+  change seen_dot = false
+  for each letter in split(raw, "") {
+    if letter == "e" or letter == "E" {
+      has_exponent = true
+    } else if has_exponent {
+      exponent_text = exponent_text + letter
+    } else if letter == "." {
+      seen_dot = true
+    } else if seen_dot {
+      fraction = fraction + letter
+    } else {
+      whole = whole + letter
+    }
+  }
+  if has_exponent {
+    match parse_int(exponent_text) {
+      success(number) => { exponent = number }
+      failure(problem) => { exponent = 1000000 }
+    }
+  }
+  define digits = whole + fraction
+  define significant = strip_leading_zeros(digits)
+  change significant_count = length(significant)
+  if significant == "0" {
+    significant_count = 0
+  }
+  if significant_count > 28 {
+    return fail_at("TC002", "this Decimal has more than 28 significant digits — TangoCode Decimal keeps 28", line, col)
+  }
+  define scale = length(fraction) - exponent
+  if scale < -100 or scale > 100 {
+    return fail_at("TC002", "this Decimal is out of range", line, col)
+  }
+  "ok"
+}
+
+# One frame per nesting level (the depth is a parameter,
+# not a wrapper call), so List<List<...>> reaches 127 deep
+# inside the interpreter call-depth limit. Rust has no
+# type limit; past 127 this is a clean TC006.
+function parse_type(allow_unit: Bool, depth: Int) -> Text {
+  if depth > 127 {
+    return fail("TC006", "expression is nested more than 128 levels deep")
+  }
+  if peek_kind(0) != "Name" {
+    return fail("TC017", "expected a type here — Int, Decimal, Float64, Text or Bool")
+  }
+  define word = peek_value(0)
+  define word_line = token_lines[pos]
+  define word_col = token_cols[pos]
+  pos = pos + 1
+  if word == "Result" or word == "Map" {
+    change missing = "write the Result types like `Result<Decimal, Text>`"
+    change comma_missing = "write the Result types like `Result<Decimal, Text>` — success type, comma, failure type"
+    change close_missing = "close the Result type with `>`, like `Result<Decimal, Text>`"
+    if word == "Map" {
+      missing = "write the map type like `Map<Text, Int>`"
+      comma_missing = missing
+      close_missing = "close the map type with `>`, like `Map<Text, Int>`"
+    }
+    if peek_kind(0) != "Less" {
+      return fail_at("TC017", missing, word_line, word_col)
+    }
+    pos = pos + 1
+    define first = parse_type(true, depth + 1)
+    if error_code != "" { return "" }
+    if peek_kind(0) != "Comma" {
+      return fail("TC017", comma_missing)
+    }
+    pos = pos + 1
+    define second = parse_type(true, depth + 1)
+    if error_code != "" { return "" }
+    if peek_kind(0) != "Greater" {
+      return fail("TC017", close_missing)
+    }
+    pos = pos + 1
+    return word + "<" + first + ", " + second + ">"
+  }
+  if word == "Option" or word == "Task" or word == "List" {
+    change missing = "write the Option type like `Option<Int>`"
+    change close_missing = "close the Option type with `>`, like `Option<Int>`"
+    if word == "Task" {
+      missing = "write the task type like `Task<Text>`"
+      close_missing = "close the task type with `>`, like `Task<Text>`"
+    }
+    if word == "List" {
+      missing = "write the list type like `List<Int>`"
+      close_missing = "close the list type with `>`, like `List<Int>`"
+    }
+    if peek_kind(0) != "Less" {
+      return fail_at("TC017", missing, word_line, word_col)
+    }
+    pos = pos + 1
+    define inner = parse_type(true, depth + 1)
+    if error_code != "" { return "" }
+    if peek_kind(0) != "Greater" {
+      return fail("TC017", close_missing)
+    }
+    pos = pos + 1
+    return word + "<" + inner + ">"
+  }
+  if word == "Function" {
+    define example = "write the function type like `Function<(Int) -> Int>`"
+    if peek_kind(0) != "Less" {
+      return fail_at("TC017", example, word_line, word_col)
+    }
+    pos = pos + 1
+    if peek_kind(0) != "OpenParen" {
+      return fail("TC017", example)
+    }
+    pos = pos + 1
+    change params: List<Text> = []
+    if peek_kind(0) != "CloseParen" {
+      change done = false
+      while not done and error_code == "" {
+        define param = parse_type(false, depth + 1)
+        if error_code == "" {
+          params = append(params, param)
+          if peek_kind(0) == "Comma" {
+            pos = pos + 1
+          } else {
+            done = true
+          }
+        }
+      }
+    }
+    if error_code != "" { return "" }
+    if peek_kind(0) != "CloseParen" {
+      return fail("TC017", example)
+    }
+    pos = pos + 1
+    if peek_kind(0) != "Arrow" {
+      return fail("TC017", example)
+    }
+    pos = pos + 1
+    define result = parse_type(true, depth + 1)
+    if error_code != "" { return "" }
+    if peek_kind(0) != "Greater" {
+      return fail("TC017", "close the function type with `>`, like `Function<(Int) -> Int>`")
+    }
+    pos = pos + 1
+    return "Function<(" + join_items(params, ", ") + ") -> " + result + ">"
+  }
+  if word == "Int" or word == "Decimal" or word == "Float64" or word == "Text" or word == "Bool" or word == "Angle" or word == "Duration" {
+    return word
+  }
+  if word == "Unit" {
+    if allow_unit {
+      return "Unit"
+    }
+    return fail_at("TC017", "a parameter cannot be Unit — use Int, Decimal, Float64, Text or Bool", word_line, word_col)
+  }
+  if is_upper(split(word, "")[0]) {
+    return word
+  }
+  if peek_kind(0) == "Dot" and peek_kind(1) == "Name" and is_upper(split(peek_value(1), "")[0]) {
+    pos = pos + 1
+    define member = expect_name("type")
+    if error_code != "" { return "" }
+    return word + "." + member
+  }
+  change message = "`" + word + "` is not a type TangoCode knows yet — use Int, Decimal, Float64, Text or Bool"
+  if allow_unit {
+    message = message + " (or Unit for no result)"
+  }
+  fail_at("TC017", message, word_line, word_col)
+}
+
+# Parser: same grammar and error sites as tools/frontend.tc,
+# but each node is encoded with its span for the checker:
+# kind@line:col#total(child;child), atoms A<len>:<text>,
+# lists L#total(child;child). The total length lets the
+# checker skip a subtree in one step. Spans follow the Rust
+# AST: binary/unary nodes carry the operator, index the
+# bracket, property the dot, calls and record values the
+# name, statements the name or keyword the Rust diagnostic
+# sites use. `public` is dropped: semantics ignores it.
+
+function parse_params(is_decl: Bool, owner: Text) -> Text {
+  if peek_kind(0) != "OpenParen" {
+    if is_decl {
+      return fail("TC012", "expected `(` after the function name, like `function " + owner + "(score: Int) -> Int {{ score * 2 }}`")
+    }
+    if peek_kind(0) == "" {
+      return fail("TC012", "expected `(`")
+    }
+    return fail("TC012", "expected `(` like `function(x: Int) -> Int {{ x * 2 }}`")
+  }
+  pos = pos + 1
+  skip_newlines()
+  change params: List<Text> = []
+  if peek_kind(0) == "CloseParen" {
+    pos = pos + 1
+    return list_of(params)
+  }
+  change done = false
+  while not done and error_code == "" {
+    define name_line = tok_line(0)
+    define name_col = tok_col(0)
+    define name = expect_name("function parameter")
+    if error_code == "" {
+      if peek_kind(0) != "Colon" {
+        if is_decl {
+          fail("TC018", "expected `:` and a type after `" + name + "`, like `" + name + ": Int`")
+        } else if peek_kind(0) == "" {
+          fail("TC018", "expected `:`")
+        } else {
+          fail("TC018", "expected `:` and a type after `" + name + "`")
+        }
+      } else {
+        pos = pos + 1
+        define ty = parse_type(false, 0)
+        if error_code == "" {
+          params = append(params, node("param", name_line, name_col, [atom(name), atom(ty)]))
+          skip_newlines()
+          if peek_kind(0) == "Comma" {
+            pos = pos + 1
+            skip_newlines()
+          } else if peek_kind(0) == "CloseParen" {
+            pos = pos + 1
+            done = true
+          } else if peek_kind(0) == "" {
+            if is_decl {
+              fail("TC005", "expected `)` but the program ended")
+            } else {
+              fail("TC005", "expected `)`")
+            }
+          } else {
+            fail("TC012", "expected `,` or `)` here")
+          }
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  list_of(params)
+}
+
+function expect_arrow_type(is_decl: Bool, owner: Text) -> Text {
+  if peek_kind(0) != "Arrow" {
+    if is_decl {
+      return fail("TC018", "expected `->` and the result type, like `function " + owner + "(score: Int) -> Int`")
+    }
+    if peek_kind(0) == "" {
+      return fail("TC018", "expected `->`")
+    }
+    return fail("TC018", "expected `->` and the result type")
+  }
+  pos = pos + 1
+  parse_type(true, 0)
+}
+
+function parse_block(keyword: Text) -> Text {
+  # One frame per block and a 100 cap, as in frontend.tc.
+  block_depth = block_depth + 1
+  if block_depth > 100 {
+    block_depth = block_depth - 1
+    return fail("TC006", "expression is nested more than 128 levels deep")
+  }
+  skip_newlines()
+  if peek_kind(0) != "OpenBrace" {
+    block_depth = block_depth - 1
+    if peek_kind(0) == "" {
+      return fail("TC014", "expected a block `{{ ... }}` after `" + keyword + " ...`")
+    }
+    if keyword == "function" {
+      return fail("TC014", "expected a block `{{ ... }}` for the function body")
+    }
+    return fail("TC014", "expected a block after `" + keyword + " ...`, like `" + keyword + " score > 10 {{ show(\"You win\") }}`")
+  }
+  pos = pos + 1
+  change statements: List<Text> = []
+  change done = false
+  while not done and error_code == "" {
+    skip_terminators()
+    if peek_kind(0) == "CloseBrace" {
+      pos = pos + 1
+      done = true
+    } else if peek_kind(0) == "" {
+      fail("TC015", "expected `}}` to close this block, but the program ended")
+    } else {
+      define statement = parse_statement()
+      if error_code == "" {
+        statements = append(statements, statement)
+        if peek_kind(0) != "" and peek_kind(0) != "Newline" and peek_kind(0) != "Semicolon" and peek_kind(0) != "CloseBrace" {
+          fail("TC009", "expected the end of the statement here — put each statement on its own line")
+        }
+      }
+    }
+  }
+  block_depth = block_depth - 1
+  if error_code != "" { return "" }
+  list_of(statements)
+}
+
+function parse_annotation() -> Text {
+  if peek_kind(0) == "Colon" {
+    pos = pos + 1
+    return parse_type(false, 0)
+  }
+  "-"
+}
+
+function expect_equals(name: Text) -> Bool {
+  if peek_kind(0) == "Equals" {
+    pos = pos + 1
+    skip_newlines()
+    return true
+  }
+  fail("TC008", "expected `=` after `" + name + "`, like `define " + name + " = 0`")
+  false
+}
+
+function parse_define(is_public: Bool) -> Text {
+  pos = pos + 1
+  define name_line = tok_line(0)
+  define name_col = tok_col(0)
+  define name = expect_name("define")
+  if error_code != "" { return "" }
+  define annotation = parse_annotation()
+  if error_code != "" { return "" }
+  if not expect_equals(name) { return "" }
+  define value = parse_expr(0, 0)
+  if error_code != "" { return "" }
+  node("define", name_line, name_col, [atom(name), atom(annotation), value])
+}
+
+function parse_record(is_public: Bool) -> Text {
+  define keyword_line = tok_line(0)
+  define keyword_col = tok_col(0)
+  pos = pos + 1
+  define name_line = tok_line(0)
+  define name_col = tok_col(0)
+  define name = expect_name("record")
+  if error_code != "" { return "" }
+  skip_newlines()
+  if peek_kind(0) != "OpenBrace" {
+    return fail("TC014", "write the record like `record Person {{ name: Text }}`")
+  }
+  pos = pos + 1
+  change fields: List<Text> = []
+  change done = false
+  while not done and error_code == "" {
+    skip_terminators()
+    if peek_kind(0) == "CloseBrace" {
+      pos = pos + 1
+      done = true
+    } else {
+      define field_line = tok_line(0)
+      define field_col = tok_col(0)
+      define field = expect_name("record")
+      if error_code == "" {
+        if peek_kind(0) != "Colon" {
+          fail("TC017", "write the field type like `" + field + ": Text`")
+        } else {
+          pos = pos + 1
+          define ty = parse_type(false, 0)
+          if error_code == "" {
+            fields = append(fields, node("param", field_line, field_col, [atom(field), atom(ty)]))
+            if peek_kind(0) == "Comma" {
+              pos = pos + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  node("recorddecl", keyword_line, keyword_col, [name_node(name, name_line, name_col), list_of(fields)])
+}
+
+function parse_function_decl(is_public: Bool) -> Text {
+  define keyword_line = tok_line(0)
+  define keyword_col = tok_col(0)
+  pos = pos + 1
+  define name_line = tok_line(0)
+  define name_col = tok_col(0)
+  define name = expect_name("function")
+  if error_code != "" { return "" }
+  define params = parse_params(true, name)
+  if error_code != "" { return "" }
+  define result = expect_arrow_type(true, name)
+  if error_code != "" { return "" }
+  define body = parse_block("function")
+  if error_code != "" { return "" }
+  node("function", keyword_line, keyword_col, [name_node(name, name_line, name_col), params, atom(result), body])
+}
+
+function parse_use() -> Text {
+  define keyword_line = tok_line(0)
+  define keyword_col = tok_col(0)
+  pos = pos + 1
+  change path = ""
+  if peek_kind(0) == "Name" and peek_value(0) == "stdlib" {
+    pos = pos + 1
+    if peek_kind(0) != "Name" {
+      return fail("TC007", "write the standard library module like `use stdlib text`")
+    }
+    define module = peek_value(0)
+    pos = pos + 1
+    path = "stdlib:" + module
+  } else if peek_kind(0) == "Text" {
+    path = peek_value(0)
+    pos = pos + 1
+  } else {
+    return fail("TC007", "write the module like `use \"helpers.tc\"`")
+  }
+  change alias = "-"
+  if peek_kind(0) == "Name" and peek_value(0) == "as" {
+    pos = pos + 1
+    if peek_kind(0) != "Name" {
+      return fail("TC007", "write the namespace like `use \"helpers.tc\" as helpers`")
+    }
+    alias = peek_value(0)
+    pos = pos + 1
+  }
+  node("use", keyword_line, keyword_col, [atom(path), atom(alias)])
+}
+
+function parse_if() -> Text {
+  define keyword_line = tok_line(0)
+  define keyword_col = tok_col(0)
+  pos = pos + 1
+  define condition = parse_expr(0, 0)
+  if error_code != "" { return "" }
+  define then_block = parse_block("if")
+  if error_code != "" { return "" }
+  define saved = pos
+  skip_newlines()
+  change else_block = atom("-")
+  if peek_kind(0) == "Else" {
+    pos = pos + 1
+    if peek_kind(0) == "If" {
+      define nested = parse_if()
+      if error_code != "" { return "" }
+      else_block = list_of([nested])
+    } else {
+      else_block = parse_block("else")
+      if error_code != "" { return "" }
+    }
+  } else {
+    pos = saved
+  }
+  node("if", keyword_line, keyword_col, [condition, then_block, else_block])
+}
+
+function parse_statement() -> Text {
+  define kind = peek_kind(0)
+  define start_line = tok_line(0)
+  define start_col = tok_col(0)
+  if kind == "Use" {
+    return parse_use()
+  }
+  if kind == "Public" {
+    pos = pos + 1
+    if peek_kind(0) == "Function" {
+      return parse_function_decl(true)
+    }
+    if peek_kind(0) == "Record" {
+      return parse_record(true)
+    }
+    if peek_kind(0) == "Define" {
+      return parse_define(true)
+    }
+    return fail("TC007", "`public` goes before a function, record or define, like `public define limit = 10`")
+  }
+  if kind == "For" {
+    pos = pos + 1
+    if peek_kind(0) != "Name" or peek_value(0) != "each" {
+      return fail("TC007", "write the loop like `for each item in scores {{ show(item) }}`")
+    }
+    pos = pos + 1
+    define name_line = tok_line(0)
+    define name_col = tok_col(0)
+    define name = expect_name("for each")
+    if error_code != "" { return "" }
+    if peek_kind(0) != "Name" or peek_value(0) != "in" {
+      return fail("TC007", "write the loop like `for each item in scores {{ show(item) }}`")
+    }
+    pos = pos + 1
+    define iterable = parse_expr(0, 0)
+    if error_code != "" { return "" }
+    define body = parse_block("for each")
+    if error_code != "" { return "" }
+    return node("foreach", start_line, start_col, [name_node(name, name_line, name_col), iterable, body])
+  }
+  if kind == "Record" {
+    return parse_record(false)
+  }
+  if kind == "Define" {
+    return parse_define(false)
+  }
+  if kind == "Change" {
+    pos = pos + 1
+    define name_line = tok_line(0)
+    define name_col = tok_col(0)
+    define name = expect_name("change")
+    if error_code != "" { return "" }
+    define annotation = parse_annotation()
+    if error_code != "" { return "" }
+    if not expect_equals(name) { return "" }
+    define value = parse_expr(0, 0)
+    if error_code != "" { return "" }
+    return node("change", name_line, name_col, [atom(name), atom(annotation), value])
+  }
+  if kind == "If" {
+    return parse_if()
+  }
+  if kind == "While" {
+    pos = pos + 1
+    define condition = parse_expr(0, 0)
+    if error_code != "" { return "" }
+    define body = parse_block("while")
+    if error_code != "" { return "" }
+    return node("while", start_line, start_col, [condition, body])
+  }
+  if kind == "Function" and peek_kind(1) != "OpenParen" {
+    return parse_function_decl(false)
+  }
+  if kind == "Return" {
+    pos = pos + 1
+    if peek_kind(0) == "" or peek_kind(0) == "Newline" or peek_kind(0) == "Semicolon" or peek_kind(0) == "CloseBrace" {
+      return node("return", start_line, start_col, [atom("-")])
+    }
+    define value = parse_expr(0, 0)
+    if error_code != "" { return "" }
+    return node("return", start_line, start_col, [value])
+  }
+  if kind == "Break" {
+    pos = pos + 1
+    return node("break", start_line, start_col, [])
+  }
+  if kind == "Continue" {
+    pos = pos + 1
+    return node("continue", start_line, start_col, [])
+  }
+  if kind == "Reserved" {
+    define word = peek_value(0)
+    if word == "success" or word == "failure" or word == "some" or word == "none" or word == "prepare" or word == "start" or word == "stop" or word == "await" or word == "when" {
+      define value = parse_expr(0, 0)
+      if error_code != "" { return "" }
+      return node("expr", start_line, start_col, [value])
+    }
+    return fail("TC013", "`" + word + "` is a reserved word and is not available yet")
+  }
+  if kind == "Name" {
+    define name = peek_value(0)
+    if name == "allow" {
+      pos = pos + 1
+      if peek_kind(0) != "Name" {
+        return fail("TC007", "write what to allow, like `allow files`")
+      }
+      define capability = peek_value(0)
+      pos = pos + 1
+      return node("allow", start_line, start_col, [atom(capability)])
+    }
+    if peek_kind(1) == "Dot" {
+      define saved = pos
+      pos = pos + 2
+      if peek_kind(0) == "Name" {
+        define field = peek_value(0)
+        pos = pos + 1
+        if peek_kind(0) == "Equals" {
+          pos = pos + 1
+          skip_newlines()
+          define value = parse_expr(0, 0)
+          if error_code != "" { return "" }
+          return node("fieldassign", start_line, start_col, [atom(name), atom(field), value])
+        }
+      }
+      pos = saved
+    } else if peek_kind(1) == "OpenBracket" {
+      define saved = pos
+      pos = pos + 2
+      define index = parse_expr(0, 0)
+      if error_code != "" { return "" }
+      if peek_kind(0) == "CloseBracket" {
+        pos = pos + 1
+        if peek_kind(0) == "Equals" {
+          pos = pos + 1
+          skip_newlines()
+          define value = parse_expr(0, 0)
+          if error_code != "" { return "" }
+          return node("indexassign", start_line, start_col, [atom(name), index, value])
+        }
+      }
+      pos = saved
+    } else if peek_kind(1) == "Equals" {
+      pos = pos + 2
+      skip_newlines()
+      define value = parse_expr(0, 0)
+      if error_code != "" { return "" }
+      return node("assign", start_line, start_col, [atom(name), value])
+    }
+  }
+  define value = parse_expr(0, 0)
+  if error_code != "" { return "" }
+  node("expr", start_line, start_col, [value])
+}
+
+function parse_program() -> Text {
+  change statements: List<Text> = []
+  change done = false
+  while not done and error_code == "" {
+    skip_terminators()
+    if peek_kind(0) == "" {
+      done = true
+    } else {
+      define statement = parse_statement()
+      if error_code == "" {
+        statements = append(statements, statement)
+        if peek_kind(0) != "" and peek_kind(0) != "Newline" and peek_kind(0) != "Semicolon" {
+          fail("TC009", "expected the end of the statement here — put each statement on its own line")
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  list_of(statements)
+}
+
+function parse_expr(min_prec: Int, depth: Int) -> Text {
+  if error_code != "" { return "" }
+  # Same depth cap and named gap as tools/frontend.tc.
+  if depth > 64 {
+    return fail("TC006", "expression is nested more than 128 levels deep")
+  }
+  change left = ""
+  define kind = peek_kind(0)
+  define start_line = tok_line(0)
+  define start_col = tok_col(0)
+  if kind == "Not" and min_prec <= 3 {
+    pos = pos + 1
+    define inner = parse_expr(3, depth + 1)
+    if error_code != "" { return "" }
+    left = node("unary", start_line, start_col, [atom("not"), inner])
+  } else if kind == "Minus" {
+    pos = pos + 1
+    define inner = parse_expr(6, depth + 1)
+    if error_code != "" { return "" }
+    left = node("unary", start_line, start_col, [atom("-"), inner])
+  } else if kind == "Try" {
+    pos = pos + 1
+    define inner = parse_expr(6, depth + 1)
+    if error_code != "" { return "" }
+    left = node("try", start_line, start_col, [inner])
+  } else if kind == "Reserved" {
+    define word = peek_value(0)
+    if word == "prepare" or word == "start" or word == "stop" or word == "await" {
+      pos = pos + 1
+      define inner = parse_expr(6, depth + 1)
+      if error_code != "" { return "" }
+      left = node(word, start_line, start_col, [inner])
+    }
+    if word == "when" {
+      pos = pos + 1
+      define source = parse_expr(6, depth + 1)
+      if error_code != "" { return "" }
+      define body = parse_block("when")
+      if error_code != "" { return "" }
+      left = node("when", start_line, start_col, [source, body])
+    }
+    if word == "none" {
+      pos = pos + 1
+      left = node("none", start_line, start_col, [])
+    }
+    if word == "success" or word == "failure" or word == "some" {
+      left = parse_wrapped(word, depth)
+    }
+    if left == "" { fail("TC013", "`" + word + "` is a reserved word and is not available yet") }
+  } else if kind == "Function" {
+    pos = pos + 1
+    define params = parse_params(false, "")
+    if error_code != "" { return "" }
+    define result = expect_arrow_type(false, "")
+    if error_code != "" { return "" }
+    define body = parse_block("function")
+    if error_code != "" { return "" }
+    left = node("closure", start_line, start_col, [params, atom(result), body])
+  } else if kind == "Match" {
+    left = parse_match(depth)
+  } else if kind == "OpenBrace" {
+    pos = pos + 1
+    change entries: List<Text> = []
+    change done = false
+    while not done and error_code == "" {
+      skip_terminators()
+      if peek_kind(0) == "CloseBrace" {
+        pos = pos + 1
+        done = true
+      } else {
+        define key = parse_expr(0, depth + 1)
+        if error_code == "" {
+          if peek_kind(0) != "Colon" {
+            fail("TC017", "write a map entry like `\"Jason\": 36`")
+          } else {
+            pos = pos + 1
+            skip_newlines()
+            define entry_value = parse_expr(0, depth + 1)
+            if error_code == "" {
+              entries = append(entries, node("entry", start_line, start_col, [key, entry_value]))
+              if peek_kind(0) == "Comma" {
+                pos = pos + 1
+              }
+            }
+          }
+        }
+      }
+    }
+    if error_code != "" { return "" }
+    left = node("map", start_line, start_col, [list_of(entries)])
+  } else if kind == "OpenBracket" {
+    pos = pos + 1
+    change items: List<Text> = []
+    change done = false
+    while not done and error_code == "" {
+      skip_newlines()
+      if peek_kind(0) == "CloseBracket" {
+        pos = pos + 1
+        done = true
+      } else {
+        define item = parse_expr(0, depth + 1)
+        if error_code == "" {
+          items = append(items, item)
+          skip_newlines()
+          if peek_kind(0) == "Comma" {
+            pos = pos + 1
+          } else if peek_kind(0) == "CloseBracket" {
+            pos = pos + 1
+            done = true
+          } else {
+            fail("TC005", "expected `,` or `]` in the list")
+          }
+        }
+      }
+    }
+    if error_code != "" { return "" }
+    left = node("list", start_line, start_col, [list_of(items)])
+  } else if kind == "Integer" {
+    define raw = peek_value(0)
+    pos = pos + 1
+    define checked = integer_canonical(raw, start_line, start_col)
+    if error_code != "" { return "" }
+    left = node("int", start_line, start_col, [])
+  } else if kind == "Decimal" {
+    define raw = peek_value(0)
+    pos = pos + 1
+    define checked = decimal_canonical(raw, start_line, start_col)
+    if error_code != "" { return "" }
+    left = node("dec", start_line, start_col, [])
+  } else if kind == "Text" {
+    define value = peek_value(0)
+    pos = pos + 1
+    left = parse_text_value(value, start_line, start_col)
+  } else if kind == "Bool" {
+    define value = peek_value(0)
+    pos = pos + 1
+    left = node("bool", start_line, start_col, [atom(value)])
+  } else if kind == "Show" {
+    pos = pos + 1
+    if peek_kind(0) != "OpenParen" {
+      return fail_at("TC012", "`show` needs a value in brackets, like `show(score)`", start_line, start_col)
+    }
+    left = parse_call_args("show", depth, start_line, start_col)
+  } else if kind == "OpenParen" {
+    pos = pos + 1
+    skip_newlines()
+    define inner = parse_expr(0, depth + 1)
+    if error_code != "" { return "" }
+    skip_newlines()
+    if peek_kind(0) != "CloseParen" {
+      if peek_kind(0) == "" {
+        left = fail("TC005", "expected `)` but the program ended")
+      } else {
+        left = fail("TC005", "expected `)` here")
+      }
+    }
+    pos = pos + 1
+    left = inner
+  } else if kind == "Name" {
+    define name = peek_value(0)
+    if is_upper(split(name, "")[0]) and peek_kind(1) == "OpenBrace" {
+      pos = pos + 2
+      left = parse_record_value(name, depth, start_line, start_col)
+    } else if peek_kind(1) == "Dot" and peek_kind(2) == "Name" and is_upper(split(peek_value(2), "")[0]) and peek_kind(3) == "OpenBrace" {
+      define qualified = name + "." + peek_value(2)
+      pos = pos + 4
+      left = parse_record_value(qualified, depth, start_line, start_col)
+    } else if peek_kind(1) == "Dot" and peek_kind(2) == "Name" and peek_kind(3) == "OpenParen" {
+      define qualified = name + "." + peek_value(2)
+      pos = pos + 3
+      left = parse_call_args(qualified, depth, start_line, start_col)
+    } else {
+      pos = pos + 1
+      if peek_kind(0) == "OpenParen" {
+        left = parse_call_args(name, depth, start_line, start_col)
+      } else {
+        left = name_node(name, start_line, start_col)
+      }
+    }
+  }
+  if left == "" {
+    if peek_kind(0) == "" {
+      fail("TC003", "expected an expression but the program ended")
+    } else {
+      fail("TC003", "expected an expression here")
+    }
+  }
+  if error_code != "" { return "" }
+  change saw_comparison = false
+  change done = false
+  while not done and error_code == "" {
+    if peek_kind(0) == "OpenBracket" {
+      define bracket_line = tok_line(0)
+      define bracket_col = tok_col(0)
+      pos = pos + 1
+      skip_newlines()
+      define index = parse_expr(0, depth + 1)
+      if error_code == "" {
+        skip_newlines()
+        if peek_kind(0) == "CloseBracket" {
+          pos = pos + 1
+          left = node("index", bracket_line, bracket_col, [left, index])
+        } else {
+          fail("TC005", "expected `]` to close the index")
+        }
+      }
+    } else if peek_kind(0) == "Dot" {
+      define dot_line = tok_line(0)
+      define dot_col = tok_col(0)
+      pos = pos + 1
+      define field = expect_name("property")
+      if error_code == "" {
+        left = node("prop", dot_line, dot_col, [left, atom(field)])
+      }
+    } else {
+      define prec = operator_prec(peek_kind(0))
+      if prec == 0 or prec < min_prec {
+        done = true
+      } else if prec == 3 and saw_comparison {
+        fail("TC016", "comparisons cannot be chained — write them separately with `and`, like `x > 1 and x < 3`")
+      } else {
+        define symbol = operator_symbol(peek_kind(0))
+        define operator_line = tok_line(0)
+        define operator_col = tok_col(0)
+        if prec == 3 {
+          saw_comparison = true
+        }
+        pos = pos + 1
+        skip_newlines()
+        define right = parse_expr(prec + 1, depth + 1)
+        if error_code == "" {
+          left = node("binary", operator_line, operator_col, [atom(symbol), left, right])
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  left
+}
+
+function parse_call_args(name: Text, depth: Int, line: Int, col: Int) -> Text {
+  pos = pos + 1
+  skip_newlines()
+  change args: List<Text> = []
+  if peek_kind(0) == "CloseParen" {
+    pos = pos + 1
+    return node("call", line, col, [atom(name), list_of(args)])
+  }
+  change done = false
+  while not done and error_code == "" {
+    define arg = parse_expr(0, depth + 1)
+    if error_code == "" {
+      args = append(args, arg)
+      skip_newlines()
+      if peek_kind(0) == "Comma" {
+        pos = pos + 1
+        skip_newlines()
+      } else if peek_kind(0) == "CloseParen" {
+        pos = pos + 1
+        done = true
+      } else if peek_kind(0) == "" {
+        fail("TC005", "expected `)` but the program ended")
+      } else {
+        fail("TC012", "expected `,` or `)` here")
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  node("call", line, col, [atom(name), list_of(args)])
+}
+
+function parse_wrapped(word: Text, depth: Int) -> Text {
+  define word_line = tok_line(0)
+  define word_col = tok_col(0)
+  pos = pos + 1
+  if peek_kind(0) != "OpenParen" {
+    return fail_at("TC012", "write `" + word + "(value)` with brackets", word_line, word_col)
+  }
+  pos = pos + 1
+  skip_newlines()
+  define value = parse_expr(0, depth + 1)
+  if error_code != "" { return "" }
+  skip_newlines()
+  if peek_kind(0) != "CloseParen" {
+    return fail("TC005", "expected `)` to close `" + word + "(...)`")
+  }
+  pos = pos + 1
+  node(word, word_line, word_col, [value])
+}
+
+function parse_pattern() -> Text {
+  define start_line = tok_line(0)
+  define start_col = tok_col(0)
+  if peek_kind(0) == "Name" and peek_value(0) == "_" {
+    pos = pos + 1
+    return node("pwildcard", start_line, start_col, [])
+  }
+  if peek_kind(0) == "Reserved" and peek_value(0) == "none" {
+    pos = pos + 1
+    return node("pnone", start_line, start_col, [])
+  }
+  if peek_kind(0) == "Reserved" and (peek_value(0) == "success" or peek_value(0) == "failure" or peek_value(0) == "some") {
+    define word = peek_value(0)
+    pos = pos + 1
+    if peek_kind(0) != "OpenParen" {
+      return fail_at("TC012", "write the pattern like `" + word + "(answer)`", start_line, start_col)
+    }
+    pos = pos + 1
+    define name_line = tok_line(0)
+    define name_col = tok_col(0)
+    define name = expect_name("match")
+    if error_code != "" { return "" }
+    if peek_kind(0) != "CloseParen" {
+      return fail("TC005", "expected `)` to close the pattern")
+    }
+    pos = pos + 1
+    return node("p" + word, name_line, name_col, [atom(name)])
+  }
+  if peek_kind(0) == "Name" {
+    change name = peek_value(0)
+    if is_upper(split(name, "")[0]) and peek_kind(1) == "OpenBrace" {
+      pos = pos + 1
+    } else if peek_kind(1) == "Dot" and peek_kind(2) == "Name" and is_upper(split(peek_value(2), "")[0]) and peek_kind(3) == "OpenBrace" {
+      name = name + "." + peek_value(2)
+      pos = pos + 3
+    } else {
+      return fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none`, a record pattern or `_`")
+    }
+    pos = pos + 1
+    change fields: List<Text> = []
+    change done = false
+    while not done and error_code == "" {
+      skip_terminators()
+      if peek_kind(0) == "CloseBrace" {
+        pos = pos + 1
+        done = true
+      } else {
+        define field_line = tok_line(0)
+        define field_col = tok_col(0)
+        define field = expect_name("match")
+        if error_code == "" {
+          if peek_kind(0) != "Colon" {
+            fail("TC017", "write the pattern field like `" + field + ": value`")
+          } else {
+            pos = pos + 1
+            define binding = expect_name("match")
+            if error_code == "" {
+              fields = append(fields, node("pfield", field_line, field_col, [atom(field), atom(binding)]))
+              if peek_kind(0) == "Comma" {
+                pos = pos + 1
+              }
+            }
+          }
+        }
+      }
+    }
+    if error_code != "" { return "" }
+    return node("precord", start_line, start_col, [atom(name), list_of(fields)])
+  }
+  if peek_kind(0) == "" {
+    return fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none` or `_`")
+  }
+  fail("TC007", "a match branch starts with `success(name)`, `failure(name)`, `some(name)`, `none`, a record pattern or `_`")
+}
+
+function parse_match(depth: Int) -> Text {
+  define keyword_line = tok_line(0)
+  define keyword_col = tok_col(0)
+  pos = pos + 1
+  define value = parse_expr(0, depth + 1)
+  if error_code != "" { return "" }
+  skip_newlines()
+  if peek_kind(0) != "OpenBrace" {
+    return fail("TC014", "expected `{{ ... }}` with the match branches")
+  }
+  pos = pos + 1
+  change branches: List<Text> = []
+  change done = false
+  while not done and error_code == "" {
+    skip_terminators()
+    if peek_kind(0) == "CloseBrace" {
+      pos = pos + 1
+      done = true
+    } else if peek_kind(0) == "" {
+      fail("TC015", "expected `}}` to close the match")
+    } else {
+      define pattern = parse_pattern()
+      if error_code == "" {
+        skip_newlines()
+        if peek_kind(0) != "FatArrow" {
+          if peek_kind(0) == "" {
+            fail("TC018", "expected `=>` after the pattern")
+          } else {
+            fail("TC018", "expected `=>` after the pattern, like `success(answer) => show(answer)`")
+          }
+        } else {
+          pos = pos + 1
+          skip_newlines()
+          change body = ""
+          if peek_kind(0) == "OpenBrace" {
+            body = parse_block("match")
+          } else {
+            body = parse_expr(0, depth + 1)
+          }
+          if error_code == "" {
+            branches = append(branches, node("branch", keyword_line, keyword_col, [pattern, body]))
+          }
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  node("match", keyword_line, keyword_col, [value, list_of(branches)])
+}
+
+function parse_text_value(value: Text, line: Int, col: Int) -> Text {
+  if interp_depth > 32 {
+    return fail_at("TC006", "expression is nested more than 128 levels deep", line, col)
+  }
+  define letters = split(value, "")
+  change has_interp = false
+  change i = 0
+  while i < length(letters) {
+    if letters[i] == "{{" and not (i + 1 < length(letters) and letters[i + 1] == "{{") {
+      has_interp = true
+    }
+    if letters[i] == "{{" and i + 1 < length(letters) and letters[i + 1] == "{{" {
+      i = i + 1
+    }
+    i = i + 1
+  }
+  if not has_interp {
+    change j = 0
+    while j < length(letters) {
+      if letters[j] == "}}" and not (j + 1 < length(letters) and letters[j + 1] == "}}") {
+        return fail_at("TC010", "this text has a `}}` without a matching `{{` — write `}}}}` for a literal brace", line, col)
+      }
+      if letters[j] == "}}" and j + 1 < length(letters) and letters[j + 1] == "}}" {
+        j = j + 1
+      }
+      j = j + 1
+    }
+    return node("text", line, col, [atom(decode_literal(value))])
+  }
+  change parts: List<Text> = []
+  change literal = ""
+  change k = 0
+  while k < length(letters) and error_code == "" {
+    if letters[k] == "{{" and k + 1 < length(letters) and letters[k + 1] == "{{" {
+      literal = literal + "{{{{"
+      k = k + 2
+    } else if letters[k] == "}}" and k + 1 < length(letters) and letters[k + 1] == "}}" {
+      literal = literal + "}}}}"
+      k = k + 2
+    } else if letters[k] == "{{" {
+      if literal != "" {
+        parts = append(parts, node("lit", line, col, [atom(decode_literal(literal))]))
+        literal = ""
+      }
+      change inner = ""
+      change m = k + 1
+      change found = false
+      while m < length(letters) and not found {
+        if letters[m] == "}}" and not (m + 1 < length(letters) and letters[m + 1] == "}}") {
+          found = true
+        } else {
+          inner = inner + letters[m]
+          m = m + 1
+        }
+      }
+      if not found {
+        fail_at("TC010", "this text has a `{{` without a matching `}}` — write `{{{{` for a literal brace", line, col)
+      } else if trim(inner) == "" {
+        fail_at("TC010", "write a value inside the braces, like `\"Hello {{name}}\"`", line, col)
+      } else {
+        interp_depth = interp_depth + 1
+        define saved_kinds = kinds
+        define saved_values = values
+        define saved_lines = token_lines
+        define saved_cols = token_cols
+        define saved_eof_line = eof_line
+        define saved_eof_col = eof_col
+        define saved_pos = pos
+        if lex_source(inner) {
+          skip_newlines()
+          define inner_expr = parse_expr(0, 0)
+          if error_code == "" {
+            skip_terminators()
+            if peek_kind(0) != "" {
+              fail_at("TC010", "write one value inside the braces, like `\"Hello {{name}}\"`", line, col)
+            } else {
+              parts = append(parts, node("val", line, col, [inner_expr]))
+            }
+          }
+        }
+        kinds = saved_kinds
+        values = saved_values
+        token_lines = saved_lines
+        token_cols = saved_cols
+        eof_line = saved_eof_line
+        eof_col = saved_eof_col
+        pos = saved_pos
+        interp_depth = interp_depth - 1
+        k = m + 1
+      }
+    } else if letters[k] == "}}" {
+      literal = literal + "}}"
+      k = k + 1
+    } else {
+      literal = literal + letters[k]
+      k = k + 1
+    }
+  }
+  if error_code != "" { return "" }
+  if literal != "" {
+    parts = append(parts, node("lit", line, col, [atom(decode_literal(literal))]))
+  }
+  node("interp", line, col, [list_of(parts)])
+}
+
+function parse_record_value(name: Text, depth: Int, line: Int, col: Int) -> Text {
+  change fields: List<Text> = []
+  change done = false
+  while not done and error_code == "" {
+    skip_terminators()
+    if peek_kind(0) == "CloseBrace" {
+      pos = pos + 1
+      done = true
+    } else {
+      define field_line = tok_line(0)
+      define field_col = tok_col(0)
+      define field = expect_name("record value")
+      if error_code == "" {
+        if peek_kind(0) != "Colon" {
+          fail("TC017", "write the field like `" + field + ": value`")
+        } else {
+          pos = pos + 1
+          skip_newlines()
+          define value = parse_expr(0, depth + 1)
+          if error_code == "" {
+            fields = append(fields, node("rfield", field_line, field_col, [atom(field), value]))
+            if peek_kind(0) == "Comma" {
+              pos = pos + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  if error_code != "" { return "" }
+  node("recordval", line, col, [atom(name), list_of(fields)])
+}
+
+function operator_prec(kind: Text) -> Int {
+  if kind == "Or" { return 1 }
+  if kind == "And" { return 2 }
+  if kind == "EqEq" or kind == "NotEq" or kind == "Less" or kind == "LessEq" or kind == "Greater" or kind == "GreaterEq" {
+    return 3
+  }
+  if kind == "Plus" or kind == "Minus" { return 4 }
+  if kind == "Star" or kind == "Slash" or kind == "Percent" { return 5 }
+  0
+}
+
+function operator_symbol(kind: Text) -> Text {
+  if kind == "Or" { return "or" }
+  if kind == "And" { return "and" }
+  if kind == "EqEq" { return "==" }
+  if kind == "NotEq" { return "!=" }
+  if kind == "Less" { return "<" }
+  if kind == "LessEq" { return "<=" }
+  if kind == "Greater" { return ">" }
+  if kind == "GreaterEq" { return ">=" }
+  if kind == "Plus" { return "+" }
+  if kind == "Minus" { return "-" }
+  if kind == "Star" { return "*" }
+  if kind == "Slash" { return "/" }
+  "%"
+}
+
+# Binary/postfix continuation of an expression frame:
+# consume index/property postfixes and operators at or
+# above min_prec, building the canonical text. This is the
+# loop every parse_expr frame used to run; factoring it out
+# lets the iterative deep paths below (parentheses, call,
+# list and wrapped chains) unwind one level at a time and
+# still pick up operators that belong to that level, like
+# the `+ b` in `((a) + b)` or `f(g(x) + y)`. depth is the
+# frame depth, so a right operand parses at depth + 1 and
+# an index at depth + 1, as the recursive parser did.
+function decode_literal(segment: Text) -> Text {
+  # Doubled braces in a token value are literal braces.
+  change out = ""
+  define letters = split(segment, "")
+  change i = 0
+  while i < length(letters) {
+    if (letters[i] == "{{" or letters[i] == "}}") and i + 1 < length(letters) and letters[i + 1] == letters[i] {
+      out = out + letters[i]
+      i = i + 2
+    } else {
+      out = out + letters[i]
+      i = i + 1
+    }
+  }
+  out
+}
+
+# Checker: a walk over the encoded AST mirroring
+# crates/tango-semantics check() — same order of checks,
+# same codes, spans and messages, including its quirks
+# (extra record fields ignored, collections fallthrough,
+# final-if result, unknown annotation types accepted until
+# compared). Types are canonical text, except a record type
+# is Record<Name|field:Type|...> so field snapshots survive
+# a later record redeclaration, as in Rust. An expected or
+# enclosing return type of "" means none. A type result of
+# "" means error_code is set.
+
+function digit_value(letter: Text) -> Int {
+  if letter == "0" { return 0 }
+  if letter == "1" { return 1 }
+  if letter == "2" { return 2 }
+  if letter == "3" { return 3 }
+  if letter == "4" { return 4 }
+  if letter == "5" { return 5 }
+  if letter == "6" { return 6 }
+  if letter == "7" { return 7 }
+  if letter == "8" { return 8 }
+  9
+}
+
+function read_number_until(end_char: Text) -> Int {
+  change value = 0
+  while ast_chars[ast_pos] != end_char {
+    value = value * 10 + digit_value(ast_chars[ast_pos])
+    ast_pos = ast_pos + 1
+  }
+  ast_pos = ast_pos + 1
+  value
+}
+
+function header_at(at: Int) -> Unit {
+  ast_pos = at
+  change kind = ""
+  while ast_chars[ast_pos] != "@" {
+    kind = kind + ast_chars[ast_pos]
+    ast_pos = ast_pos + 1
+  }
+  ast_pos = ast_pos + 1
+  cur_kind = kind
+  cur_line = read_number_until(":")
+  cur_col = read_number_until("#")
+  define total = read_number_until("(")
+}
+
+function skip_node() -> Unit {
+  if ast_chars[ast_pos] == "A" {
+    ast_pos = ast_pos + 1
+    define size = read_number_until(":")
+    ast_pos = ast_pos + size
+  } else {
+    define from_at = ast_pos
+    while ast_chars[ast_pos] != "#" {
+      ast_pos = ast_pos + 1
+    }
+    ast_pos = ast_pos + 1
+    define total = read_number_until("(")
+    ast_pos = from_at + total
+  }
+}
+
+function collect_positions() -> List<Int> {
+  change positions: List<Int> = []
+  change done = false
+  if ast_chars[ast_pos] == ")" {
+    ast_pos = ast_pos + 1
+    done = true
+  }
+  while not done {
+    positions = append(positions, ast_pos)
+    skip_node()
+    if ast_chars[ast_pos] == ";" {
+      ast_pos = ast_pos + 1
+    } else {
+      ast_pos = ast_pos + 1
+      done = true
+    }
+  }
+  positions
+}
+
+function children_of(at: Int) -> List<Int> {
+  header_at(at)
+  collect_positions()
+}
+
+function list_children(at: Int) -> List<Int> {
+  ast_pos = at + 1
+  while ast_chars[ast_pos] != "#" {
+    ast_pos = ast_pos + 1
+  }
+  ast_pos = ast_pos + 1
+  define total = read_number_until("(")
+  collect_positions()
+}
+
+function is_list_at(at: Int) -> Bool {
+  ast_chars[at] == "L"
+}
+
+function is_atom_at(at: Int) -> Bool {
+  ast_chars[at] == "A"
+}
+
+function kind_at(at: Int) -> Text {
+  if ast_chars[at] == "A" {
+    return "atom"
+  }
+  if ast_chars[at] == "L" {
+    return "list"
+  }
+  header_at(at)
+  cur_kind
+}
+
+function atom_at(at: Int) -> Text {
+  ast_pos = at + 1
+  define size = read_number_until(":")
+  change value = ""
+  change i = 0
+  while i < size {
+    value = value + ast_chars[ast_pos]
+    ast_pos = ast_pos + 1
+    i = i + 1
+  }
+  value
+}
+
+function slice_text(value: Text, from_at: Int, end_at: Int) -> Text {
+  define letters = split(value, "")
+  change out = ""
+  change i = from_at
+  while i < end_at and i < length(letters) {
+    out = out + letters[i]
+    i = i + 1
+  }
+  out
+}
+
+function text_from(value: Text, from_at: Int) -> Text {
+  slice_text(value, from_at, length(value))
+}
+
+function find_char(value: Text, needle: Text, from_at: Int) -> Int {
+  define letters = split(value, "")
+  change i = from_at
+  change found = -1
+  while i < length(letters) and found < 0 {
+    if letters[i] == needle {
+      found = i
+    }
+    i = i + 1
+  }
+  found
+}
+
+function split_top(value: Text, separator: Text) -> List<Text> {
+  change parts: List<Text> = []
+  if value == "" {
+    return parts
+  }
+  change depth = 0
+  change current = ""
+  for each letter in split(value, "") {
+    if letter == separator and depth == 0 {
+      parts = append(parts, trim(current))
+      current = ""
+    } else {
+      if letter == "<" or letter == "(" or letter == "[" {
+        depth = depth + 1
+      }
+      if letter == ">" or letter == ")" or letter == "]" {
+        depth = depth - 1
+      }
+      current = current + letter
+    }
+  }
+  parts = append(parts, trim(current))
+  parts
+}
+
+function split_first(value: Text, separator: Text) -> List<Text> {
+  define at = find_char(value, separator, 0)
+  if at < 0 {
+    return [value, ""]
+  }
+  [slice_text(value, 0, at), text_from(value, at + 1)]
+}
+
+function type_head(ty: Text) -> Text {
+  if not contains(ty, "<") { return ty }
+  if starts_with(ty, "List<") { return "List" }
+  if starts_with(ty, "Map<") { return "Map" }
+  if starts_with(ty, "Result<") { return "Result" }
+  if starts_with(ty, "Option<") { return "Option" }
+  if starts_with(ty, "Task<") { return "Task" }
+  if starts_with(ty, "Function<") { return "Function" }
+  if starts_with(ty, "Record<") { return "Record" }
+  ty
+}
+
+function type_inner(ty: Text) -> Text {
+  define open = find_char(ty, "<", 0)
+  slice_text(ty, open + 1, length(ty) - 1)
+}
+
+function record_name_of(ty: Text) -> Text {
+  define inner = type_inner(ty)
+  define pipe = find_char(inner, "|", 0)
+  if pipe < 0 {
+    return inner
+  }
+  slice_text(inner, 0, pipe)
+}
+
+function record_spec_of(ty: Text) -> Text {
+  define inner = type_inner(ty)
+  define pipe = find_char(inner, "|", 0)
+  if pipe < 0 {
+    return ""
+  }
+  text_from(inner, pipe + 1)
+}
+
+function make_record_type(name: Text, spec: Text) -> Text {
+  if spec == "" {
+    return "Record<" + name + ">"
+  }
+  "Record<" + name + "|" + spec + ">"
+}
+
+function spec_field_type(spec: Text, field: Text) -> Text {
+  change found = ""
+  for each entry in split_top(spec, "|") {
+    define parts = split_first(entry, ":")
+    if parts[0] == field and found == "" {
+      found = parts[1]
+    }
+  }
+  found
+}
+
+function function_parts(ty: Text) -> List<Text> {
+  define inner = type_inner(ty)
+  define letters = split(inner, "")
+  change depth = 0
+  change close_at = 0
+  change i = 0
+  change done = false
+  while i < length(letters) and not done {
+    if letters[i] == "(" {
+      depth = depth + 1
+    }
+    if letters[i] == ")" {
+      depth = depth - 1
+      if depth == 0 {
+        close_at = i
+        done = true
+      }
+    }
+    i = i + 1
+  }
+  define params = slice_text(inner, 1, close_at)
+  change result = trim(text_from(inner, close_at + 1))
+  if starts_with(result, "->") {
+    result = trim(text_from(result, 2))
+  }
+  [params, result]
+}
+
+function is_primitive_type(name: Text) -> Bool {
+  contains(split("Int,Decimal,Float64,Text,Bool,Unit,Angle,Duration", ","), name)
+}
+
+function type_from_name(name: Text) -> Text {
+  define head = type_head(name)
+  if head == "List" or head == "Option" or head == "Task" {
+    return head + "<" + type_from_name(type_inner(name)) + ">"
+  }
+  if head == "Map" or head == "Result" {
+    define args = split_top(type_inner(name), ",")
+    return head + "<" + type_from_name(args[0]) + ", " + type_from_name(args[1]) + ">"
+  }
+  if head == "Function" {
+    define parts = function_parts(name)
+    change converted: List<Text> = []
+    for each param in split_top(parts[0], ",") {
+      converted = append(converted, type_from_name(param))
+    }
+    return "Function<(" + join_items(converted, ", ") + ") -> " + type_from_name(parts[1]) + ">"
+  }
+  if is_primitive_type(name) {
+    return name
+  }
+  make_record_type(name, record_spec_lookup(name))
+}
+
+function validate_type(name: Text, line: Int, col: Int) -> Bool {
+  define head = type_head(name)
+  if head == "List" or head == "Option" or head == "Task" {
+    return validate_type(type_inner(name), line, col)
+  }
+  if head == "Map" or head == "Result" {
+    define args = split_top(type_inner(name), ",")
+    if not validate_type(args[0], line, col) {
+      return false
+    }
+    return validate_type(args[1], line, col)
+  }
+  if head == "Function" {
+    define parts = function_parts(name)
+    change ok = true
+    for each param in split_top(parts[0], ",") {
+      if ok and not validate_type(param, line, col) {
+        ok = false
+      }
+    }
+    if not ok {
+      return false
+    }
+    return validate_type(parts[1], line, col)
+  }
+  if is_primitive_type(name) {
+    return true
+  }
+  if record_index(name) >= 0 {
+    return true
+  }
+  fail_at("TC017", "`" + name + "` is not a type TangoCode knows — declare it with `record " + name + " {{ ... }}` (experimental collections) or use Int, Decimal, Float64, Text, Bool, Angle", line, col)
+  false
+}
+
+function type_display(ty: Text) -> Text {
+  define head = type_head(ty)
+  if head == "Record" {
+    return record_name_of(ty)
+  }
+  if head == "List" or head == "Option" or head == "Task" {
+    return head + "<" + type_display(type_inner(ty)) + ">"
+  }
+  if head == "Map" or head == "Result" {
+    define args = split_top(type_inner(ty), ",")
+    return head + "<" + type_display(args[0]) + ", " + type_display(args[1]) + ">"
+  }
+  if head == "Function" {
+    define parts = function_parts(ty)
+    change shown: List<Text> = []
+    for each param in split_top(parts[0], ",") {
+      shown = append(shown, type_display(param))
+    }
+    return "Function<(" + join_items(shown, ", ") + ") -> " + type_display(parts[1]) + ">"
+  }
+  ty
+}
+
+function type_eq(left: Text, right: Text) -> Bool {
+  define head = type_head(left)
+  if head != type_head(right) {
+    return false
+  }
+  if head == "Record" {
+    return record_name_of(left) == record_name_of(right)
+  }
+  if head == "List" or head == "Option" or head == "Task" {
+    return type_eq(type_inner(left), type_inner(right))
+  }
+  if head == "Map" or head == "Result" {
+    define left_args = split_top(type_inner(left), ",")
+    define right_args = split_top(type_inner(right), ",")
+    return type_eq(left_args[0], right_args[0]) and type_eq(left_args[1], right_args[1])
+  }
+  if head == "Function" {
+    define left_parts = function_parts(left)
+    define right_parts = function_parts(right)
+    define left_params = split_top(left_parts[0], ",")
+    define right_params = split_top(right_parts[0], ",")
+    if length(left_params) != length(right_params) {
+      return false
+    }
+    change i = 0
+    change ok = true
+    while i < length(left_params) {
+      if not type_eq(left_params[i], right_params[i]) {
+        ok = false
+      }
+      i = i + 1
+    }
+    return ok and type_eq(left_parts[1], right_parts[1])
+  }
+  left == right
+}
+
+function accepts(expected: Text, actual: Text) -> Bool {
+  expected == actual or (expected == "Decimal" and actual == "Int") or type_eq(expected, actual)
+}
+
+function is_equatable(ty: Text) -> Bool {
+  define head = type_head(ty)
+  if head == "List" or head == "Option" {
+    return is_equatable(type_inner(ty))
+  }
+  if head == "Map" or head == "Result" {
+    define args = split_top(type_inner(ty), ",")
+    return is_equatable(args[0]) and is_equatable(args[1])
+  }
+  if head == "Record" {
+    change ok = true
+    for each entry in split_top(record_spec_of(ty), "|") {
+      define parts = split_first(entry, ":")
+      if not is_equatable(parts[1]) {
+        ok = false
+      }
+    }
+    return ok
+  }
+  if head == "Unit" or head == "Task" or head == "Function" {
+    return false
+  }
+  true
+}
+
+function same_record_shape(left: Text, right: Text) -> Bool {
+  if type_head(left) == "Record" and type_head(right) == "Record" {
+    if record_name_of(left) != record_name_of(right) {
+      return false
+    }
+    define left_fields = split_top(record_spec_of(left), "|")
+    define right_fields = split_top(record_spec_of(right), "|")
+    if length(left_fields) != length(right_fields) {
+      return false
+    }
+    change i = 0
+    change ok = true
+    while i < length(left_fields) {
+      define left_parts = split_first(left_fields[i], ":")
+      define right_parts = split_first(right_fields[i], ":")
+      if left_parts[0] != right_parts[0] or not type_eq(left_parts[1], right_parts[1]) {
+        ok = false
+      }
+      i = i + 1
+    }
+    return ok
+  }
+  type_eq(left, right)
+}
+
+function binding_index(name: Text) -> Int {
+  change i = scope_len - 1
+  change found = -1
+  while i >= 0 and found < 0 {
+    if scope_names[i] == name {
+      found = i
+    }
+    i = i - 1
+  }
+  found
+}
+
+function scope_contains(name: Text) -> Bool {
+  binding_index(name) >= 0
+}
+
+function current_contains(name: Text) -> Bool {
+  change i = scope_len - 1
+  change found = false
+  while i >= 0 and not found {
+    if scope_depths[i] == cur_depth and scope_names[i] == name {
+      found = true
+    }
+    i = i - 1
+  }
+  found
+}
+
+function push_scope() -> Unit {
+  scope_sizes = append(scope_sizes, scope_len)
+  cur_depth = cur_depth + 1
+}
+
+function pop_scope() -> Unit {
+  scope_len = scope_sizes[length(scope_sizes) - 1]
+  change kept: List<Int> = []
+  change i = 0
+  while i < length(scope_sizes) - 1 {
+    kept = append(kept, scope_sizes[i])
+    i = i + 1
+  }
+  scope_sizes = kept
+  cur_depth = cur_depth - 1
+}
+
+function add_binding(name: Text, ty: Text, mutable: Bool, parameter: Bool) -> Unit {
+  if scope_len < length(scope_names) {
+    scope_names[scope_len] = name
+    scope_types[scope_len] = ty
+    scope_mutables[scope_len] = mutable
+    scope_params[scope_len] = parameter
+    scope_depths[scope_len] = cur_depth
+  } else {
+    scope_names = append(scope_names, name)
+    scope_types = append(scope_types, ty)
+    scope_mutables = append(scope_mutables, mutable)
+    scope_params = append(scope_params, parameter)
+    scope_depths = append(scope_depths, cur_depth)
+  }
+  scope_len = scope_len + 1
+}
+
+function set_binding_current(name: Text, ty: Text, mutable: Bool, parameter: Bool) -> Unit {
+  change i = scope_len - 1
+  change done = false
+  while i >= 0 and not done {
+    if scope_depths[i] == cur_depth and scope_names[i] == name {
+      scope_types[i] = ty
+      scope_mutables[i] = mutable
+      scope_params[i] = parameter
+      done = true
+    }
+    i = i - 1
+  }
+  if not done {
+    add_binding(name, ty, mutable, parameter)
+  }
+}
+
+function fn_index(name: Text) -> Int {
+  change i = 0
+  change found = -1
+  while i < length(fn_names) and found < 0 {
+    if fn_names[i] == name {
+      found = i
+    }
+    i = i + 1
+  }
+  found
+}
+
+function register_fn(name: Text, spec: Text, result: Text, replace: Bool) -> Unit {
+  define at = fn_index(name)
+  if at >= 0 {
+    if replace {
+      fn_specs[at] = spec
+      fn_returns[at] = result
+    }
+  } else {
+    fn_names = append(fn_names, name)
+    fn_specs = append(fn_specs, spec)
+    fn_returns = append(fn_returns, result)
+  }
+}
+
+function record_index(name: Text) -> Int {
+  change i = 0
+  change found = -1
+  while i < length(rec_names) and found < 0 {
+    if rec_names[i] == name {
+      found = i
+    }
+    i = i + 1
+  }
+  found
+}
+
+function record_spec_lookup(name: Text) -> Text {
+  define at = record_index(name)
+  if at < 0 {
+    return ""
+  }
+  rec_specs[at]
+}
+
+function set_record(name: Text, spec: Text) -> Unit {
+  define at = record_index(name)
+  if at >= 0 {
+    rec_specs[at] = spec
+  } else {
+    rec_names = append(rec_names, name)
+    rec_specs = append(rec_specs, spec)
+  }
+}
+
+function min_int(left: Int, right: Int) -> Int {
+  if left < right {
+    return left
+  }
+  right
+}
+
+function edit_distance(left: Text, right: Text) -> Int {
+  define left_letters = split(left, "")
+  define right_letters = split(right, "")
+  change previous: List<Int> = []
+  change j = 0
+  while j <= length(right_letters) {
+    previous = append(previous, j)
+    j = j + 1
+  }
+  change i = 1
+  while i <= length(left_letters) {
+    change current: List<Int> = [i]
+    change k = 1
+    while k <= length(right_letters) {
+      change substitution = previous[k - 1]
+      if left_letters[i - 1] != right_letters[k - 1] {
+        substitution = substitution + 1
+      }
+      current = append(current, min_int(substitution, min_int(previous[k] + 1, current[k - 1] + 1)))
+      k = k + 1
+    }
+    previous = current
+    i = i + 1
+  }
+  previous[length(right_letters)]
+}
+
+function closest_name(name: Text) -> Text {
+  change threshold = 2
+  if length(name) <= 4 {
+    threshold = 1
+  }
+  change best = ""
+  change best_distance = 100
+  change candidate_at = 0
+  while candidate_at < scope_len {
+    define candidate = scope_names[candidate_at]
+    define distance = edit_distance(name, candidate)
+    if distance <= threshold and distance < best_distance {
+      best = candidate
+      best_distance = distance
+    }
+    candidate_at = candidate_at + 1
+  }
+  for each candidate in fn_names {
+    define distance = edit_distance(name, candidate)
+    if distance <= threshold and distance < best_distance {
+      best = candidate
+      best_distance = distance
+    }
+  }
+  best
+}
+
+function unknown_name(name: Text, line: Int, col: Int, for_assignment: Bool) -> Text {
+  change message = "I don't know `" + name + "` yet — define it before using it, like `define " + name + " = 0`"
+  if for_assignment {
+    message = "I don't know `" + name + "` yet — make it first with `change " + name + " = ...` if it needs to change"
+  }
+  define suggestion = closest_name(name)
+  if suggestion != "" {
+    message = "I don't know `" + name + "` — did you mean `" + suggestion + "`?"
+  }
+  fail_at("TC201", message, line, col)
+}
+
+function in_names(name: Text, names: Text) -> Bool {
+  contains(split(names, ","), name)
+}
+
+function is_shadowed(name: Text) -> Bool {
+  scope_contains(name) or fn_index(name) >= 0
+}
+
+function param_name(param_at: Int) -> Text {
+  atom_at(children_of(param_at)[0])
+}
+
+function param_type_name(param_at: Int) -> Text {
+  atom_at(children_of(param_at)[1])
+}
+
+function check_block(list_at: Int, loop_depth: Int, return_type: Text) -> Bool {
+  push_scope()
+  define statements = list_children(list_at)
+  change ok = true
+  change i = 0
+  while i < length(statements) and ok {
+    ok = check_statement(statements[i], loop_depth, return_type, false)
+    i = i + 1
+  }
+  pop_scope()
+  ok
+}
+
+function last_kind(statements: List<Int>) -> Text {
+  if length(statements) == 0 {
+    return ""
+  }
+  kind_at(statements[length(statements) - 1])
+}
+
+function check_function_body(statements: List<Int>, result_type: Text, display_name: Text, line: Int, col: Int) -> Bool {
+  change ok = true
+  change i = 0
+  while i < length(statements) and ok {
+    define is_final_expr = i + 1 == length(statements) and kind_at(statements[i]) == "expr" and result_type != "Unit"
+    if not is_final_expr {
+      ok = check_statement(statements[i], 0, result_type, false)
+    }
+    i = i + 1
+  }
+  if not ok {
+    return false
+  }
+  if length(statements) > 0 and last_kind(statements) == "expr" {
+    define expr_at = children_of(statements[length(statements) - 1])[0]
+    define actual = type_of_expected(expr_at, result_type, result_type)
+    if error_code != "" {
+      return false
+    }
+    if not accepts(result_type, actual) {
+      header_at(expr_at)
+      fail_at("TC210", "`" + display_name + "` must return " + type_display(result_type) + ", but its final expression is " + type_display(actual), cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if last_kind(statements) == "return" {
+    return true
+  }
+  if last_kind(statements) == "if" {
+    define children = children_of(statements[length(statements) - 1])
+    if is_list_at(children[2]) {
+      define then_last = last_kind(list_children(children[1]))
+      define else_last = last_kind(list_children(children[2]))
+      if (then_last == "return" or then_last == "expr") and (else_last == "return" or else_last == "expr") {
+        return true
+      }
+    }
+  }
+  if result_type == "Unit" {
+    return true
+  }
+  fail_at("TC210", "`" + display_name + "` must return " + type_display(result_type) + " — end it with an expression of that type, or use `return`", line, col)
+  false
+}
+
+function check_function_statement(at: Int, top_level: Bool) -> Bool {
+  header_at(at)
+  define fn_line = cur_line
+  define fn_col = cur_col
+  define children = children_of(at)
+  define name_at = children[0]
+  header_at(name_at)
+  define name_line = cur_line
+  define name_col = cur_col
+  define name = atom_at(children_of(name_at)[0])
+  define params = list_children(children[1])
+  define return_type_name = atom_at(children[2])
+  define body = list_children(children[3])
+  change ok = true
+  change i = 0
+  while i < length(params) and ok {
+    header_at(params[i])
+    ok = validate_type(param_type_name(params[i]), cur_line, cur_col)
+    i = i + 1
+  }
+  if not ok {
+    return false
+  }
+  if not validate_type(return_type_name, fn_line, fn_col) {
+    return false
+  }
+  if not top_level {
+    fail_at("TC209", "functions go at the top level of the program for now — move this one out of the block", fn_line, fn_col)
+    return false
+  }
+  if contains(checked_fns, name) or current_contains(name) {
+    fail_at("TC203", "`" + name + "` is already defined. Choose another name for this function", name_line, name_col)
+    return false
+  }
+  change param_names: List<Text> = []
+  change param_types: List<Text> = []
+  change spec_entries: List<Text> = []
+  change j = 0
+  change duplicate = false
+  while j < length(params) and not duplicate {
+    define pname = param_name(params[j])
+    if contains(param_names, pname) {
+      header_at(params[j])
+      fail_at("TC203", "`" + pname + "` is used twice as a parameter. Give each parameter its own name", cur_line, cur_col)
+      duplicate = true
+    } else {
+      define ptype = type_from_name(param_type_name(params[j]))
+      param_names = append(param_names, pname)
+      param_types = append(param_types, ptype)
+      spec_entries = append(spec_entries, pname + ":" + ptype)
+    }
+    j = j + 1
+  }
+  if duplicate {
+    return false
+  }
+  define result_type = type_from_name(return_type_name)
+  checked_fns = append(checked_fns, name)
+  register_fn(name, join_items(spec_entries, ";"), result_type, true)
+  push_scope()
+  change k = 0
+  while k < length(param_names) {
+    add_binding(param_names[k], param_types[k], false, true)
+    k = k + 1
+  }
+  define body_ok = check_function_body(body, result_type, name, fn_line, fn_col)
+  pop_scope()
+  body_ok
+}
+
+function define_binding(name: Text, line: Int, col: Int, annotation: Text, value_at: Int, mutable: Bool, return_type: Text) -> Bool {
+  if fn_index(name) >= 0 and cur_depth == 0 {
+    fail_at("TC203", "`" + name + "` is already a function. Choose another name", line, col)
+    return false
+  }
+  if current_contains(name) {
+    fail_at("TC203", "`" + name + "` is already defined. Choose another name, or assign to it if it was made with `change`", line, col)
+    return false
+  }
+  change annotated = ""
+  if annotation != "-" {
+    annotated = type_from_name(annotation)
+  }
+  define value_type = type_of_expected(value_at, annotated, return_type)
+  if error_code != "" {
+    return false
+  }
+  change ty = value_type
+  if annotated != "" {
+    if not accepts(annotated, value_type) {
+      header_at(value_at)
+      fail_at("TC204", "`" + name + "` is marked " + type_display(annotated) + ", but this value is " + type_display(value_type), cur_line, cur_col)
+      return false
+    }
+    ty = annotated
+  }
+  if ty == "Unit" {
+    header_at(value_at)
+    fail_at("TC204", "`" + name + "` cannot hold the result of `show` — `show` displays a value, it does not produce one", cur_line, cur_col)
+    return false
+  }
+  add_binding(name, ty, mutable, false)
+  true
+}
+
+function check_condition(condition_at: Int, keyword: Text, return_type: Text) -> Bool {
+  define ty = type_of(condition_at, "")
+  if error_code != "" {
+    return false
+  }
+  if ty != "Bool" {
+    header_at(condition_at)
+    fail_at("TC208", "the condition after `" + keyword + "` must be true or false, but this is " + type_display(ty) + ". Compare it, like `" + keyword + " score > 10`", cur_line, cur_col)
+    return false
+  }
+  true
+}
+
+function check_statement(at: Int, loop_depth: Int, return_type: Text, top_level: Bool) -> Bool {
+  header_at(at)
+  define kind = cur_kind
+  define line = cur_line
+  define col = cur_col
+  define children = collect_positions()
+  if kind == "define" or kind == "change" {
+    return define_binding(atom_at(children[0]), line, col, atom_at(children[1]), children[2], kind == "change", return_type)
+  }
+  if kind == "assign" {
+    define name = atom_at(children[0])
+    if fn_index(name) >= 0 and not scope_contains(name) {
+      fail_at("TC202", "`" + name + "` is a function, so it cannot be assigned to", line, col)
+      return false
+    }
+    define at_index = binding_index(name)
+    if at_index < 0 {
+      unknown_name(name, line, col, true)
+      return false
+    }
+    define binding_type = scope_types[at_index]
+    if not scope_mutables[at_index] {
+      if scope_params[at_index] {
+        fail_at("TC202", "`" + name + "` is a function parameter, so it cannot change. Make a `change` copy if it needs to change", line, col)
+      } else {
+        fail_at("TC202", "`" + name + "` was defined with `define`, so it cannot change. Use `change " + name + " = ...` if it needs to change", line, col)
+      }
+      return false
+    }
+    define value_type = type_of_expected(children[1], binding_type, return_type)
+    if error_code != "" {
+      return false
+    }
+    if not accepts(binding_type, value_type) {
+      header_at(children[1])
+      fail_at("TC204", "`" + name + "` holds " + type_display(binding_type) + ", but this value is " + type_display(value_type) + ". A name keeps the type of its first value", cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if kind == "fieldassign" {
+    define name = atom_at(children[0])
+    define field = atom_at(children[1])
+    define at_index = binding_index(name)
+    if at_index < 0 {
+      unknown_name(name, line, col, true)
+      return false
+    }
+    define binding_type = scope_types[at_index]
+    if not scope_mutables[at_index] {
+      fail_at("TC202", "`" + name + "` was defined with `define`, so its fields cannot change. Use `change " + name + " = ...`", line, col)
+      return false
+    }
+    if type_head(binding_type) != "Record" {
+      fail_at("TC204", "only a record has fields, but `" + name + "` is " + type_display(binding_type), line, col)
+      return false
+    }
+    define field_type = spec_field_type(record_spec_of(binding_type), field)
+    if field_type == "" {
+      fail_at("TC204", "`" + name + "` has no field `" + field + "`", line, col)
+      return false
+    }
+    define value_type = type_of_expected(children[2], field_type, return_type)
+    if error_code != "" {
+      return false
+    }
+    if not accepts(field_type, value_type) {
+      header_at(children[2])
+      fail_at("TC204", "field `" + field + "` holds " + type_display(field_type) + ", but this value is " + type_display(value_type), cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if kind == "indexassign" {
+    define name = atom_at(children[0])
+    define at_index = binding_index(name)
+    if at_index < 0 {
+      unknown_name(name, line, col, true)
+      return false
+    }
+    define binding_type = scope_types[at_index]
+    if not scope_mutables[at_index] {
+      fail_at("TC202", "`" + name + "` was defined with `define`, so its items cannot change. Use `change " + name + " = ...` if they need to change", line, col)
+      return false
+    }
+    if type_head(binding_type) != "List" {
+      fail_at("TC204", "only a list can be changed by position, but `" + name + "` is " + type_display(binding_type), line, col)
+      return false
+    }
+    define element = type_inner(binding_type)
+    define index_type = type_of(children[1], return_type)
+    if error_code != "" {
+      return false
+    }
+    if index_type != "Int" {
+      header_at(children[1])
+      fail_at("TC204", "a list position is a whole number, but this is " + type_display(index_type), cur_line, cur_col)
+      return false
+    }
+    define value_type = type_of_expected(children[2], element, return_type)
+    if error_code != "" {
+      return false
+    }
+    if not accepts(element, value_type) {
+      header_at(children[2])
+      fail_at("TC204", "this list holds " + type_display(element) + ", but this value is " + type_display(value_type), cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if kind == "expr" {
+    define ty = type_of(children[0], return_type)
+    if error_code != "" {
+      return false
+    }
+    if type_head(ty) == "Option" {
+      header_at(children[0])
+      fail_at("TC229", "this Option is being ignored — handle both cases with `match` (`some(...)` and `none`)", cur_line, cur_col)
+      return false
+    }
+    if type_head(ty) == "Result" {
+      header_at(children[0])
+      fail_at("TC215", "this Result is being ignored — handle both cases with `match`, or pass the failure on with `try` inside a Result function", cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if kind == "function" {
+    return check_function_statement(at, top_level)
+  }
+  if kind == "use" {
+    return true
+  }
+  if kind == "allow" {
+    define capability = atom_at(children[0])
+    if capability == "files" {
+      return true
+    }
+    fail_at("TC227", "I don't know how to allow `" + capability + "` yet — try `allow files`", line, col)
+    return false
+  }
+  if kind == "foreach" {
+    define iterable_type = type_of(children[1], return_type)
+    if error_code != "" {
+      return false
+    }
+    if type_head(iterable_type) != "List" {
+      header_at(children[1])
+      fail_at("TC204", "`for each` walks a list, but this is " + type_display(iterable_type), cur_line, cur_col)
+      return false
+    }
+    define name = atom_at(children_of(children[0])[0])
+    push_scope()
+    add_binding(name, type_inner(iterable_type), false, false)
+    define ok = check_block(children[2], loop_depth + 1, return_type)
+    pop_scope()
+    return ok
+  }
+  if kind == "recorddecl" {
+    define name = atom_at(children_of(children[0])[0])
+    define fields = list_children(children[1])
+    change entries: List<Text> = []
+    for each field_at in fields {
+      entries = append(entries, param_name(field_at) + ":" + type_from_name(param_type_name(field_at)))
+    }
+    set_record(name, join_items(entries, "|"))
+    return true
+  }
+  if kind == "return" {
+    if return_type == "" {
+      fail_at("TC209", "`return` only works inside a `function`", line, col)
+      return false
+    }
+    if is_atom_at(children[0]) {
+      if return_type == "Unit" {
+        return true
+      }
+      fail_at("TC210", "this function must return " + type_display(return_type) + ", like `return ...` with a value", line, col)
+      return false
+    }
+    if return_type == "Unit" {
+      fail_at("TC210", "this function returns Unit (no result), so `return` takes no value here", line, col)
+      return false
+    }
+    define actual = type_of_expected(children[0], return_type, return_type)
+    if error_code != "" {
+      return false
+    }
+    if not accepts(return_type, actual) {
+      header_at(children[0])
+      fail_at("TC210", "this function must return " + type_display(return_type) + ", but this value is " + type_display(actual), cur_line, cur_col)
+      return false
+    }
+    return true
+  }
+  if kind == "if" {
+    if not check_condition(children[0], "if", return_type) {
+      return false
+    }
+    if not check_block(children[1], loop_depth, return_type) {
+      return false
+    }
+    if is_list_at(children[2]) {
+      return check_block(children[2], loop_depth, return_type)
+    }
+    return true
+  }
+  if kind == "while" {
+    if not check_condition(children[0], "while", return_type) {
+      return false
+    }
+    return check_block(children[1], loop_depth + 1, return_type)
+  }
+  if kind == "break" {
+    if loop_depth == 0 {
+      fail_at("TC207", "`break` only works inside a `while` loop", line, col)
+      return false
+    }
+    return true
+  }
+  if kind == "continue" {
+    if loop_depth == 0 {
+      fail_at("TC207", "`continue` only works inside a `while` loop", line, col)
+      return false
+    }
+    return true
+  }
+  true
+}
+
+function check_program(ast: Text) -> Unit {
+  ast_chars = split(ast, "")
+  define statements = list_children(0)
+  # Forward references: register every top-level function
+  # signature first (records are still empty, as in Rust),
+  # then check statements in program order.
+  for each at in statements {
+    if kind_at(at) == "function" {
+      define children = children_of(at)
+      define name = atom_at(children_of(children[0])[0])
+      define params = list_children(children[1])
+      change entries: List<Text> = []
+      for each param_at in params {
+        entries = append(entries, param_name(param_at) + ":" + type_from_name(param_type_name(param_at)))
+      }
+      register_fn(name, join_items(entries, ";"), type_from_name(atom_at(children[2])), false)
+    }
+  }
+  change ok = true
+  change i = 0
+  while i < length(statements) and ok {
+    ok = check_statement(statements[i], 0, "", true)
+    i = i + 1
+  }
+}
+
+function type_of_expected(at: Int, expected: Text, enclosing: Text) -> Text {
+  header_at(at)
+  define kind = cur_kind
+  define line = cur_line
+  define col = cur_col
+  define children = collect_positions()
+  if kind == "success" or kind == "failure" {
+    if type_head(expected) != "Result" {
+      return fail_at("TC212", "`" + kind + "` needs to know the full Result type — annotate it, like `define answer: Result<Int, Text> = " + kind + "(...)`, or return it from a function declared to return a Result", line, col)
+    }
+    define args = split_top(type_inner(expected), ",")
+    change inner_expected = args[0]
+    if kind == "failure" {
+      inner_expected = args[1]
+    }
+    define value_at = children[0]
+    define inner = type_of_expected(value_at, inner_expected, enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if not accepts(inner_expected, inner) {
+      header_at(value_at)
+      return fail_at("TC204", "this " + kind + " value is " + type_display(inner) + ", but " + type_display(expected) + " expects " + type_display(inner_expected), cur_line, cur_col)
+    }
+    return expected
+  }
+  if kind == "some" {
+    if expected != "" and type_head(expected) != "Option" {
+      return fail_at("TC204", "`some(...)` is an Option value, but " + type_display(expected) + " is expected here", line, col)
+    }
+    if expected == "" {
+      return fail_at("TC228", "`some` needs to know the full Option type — annotate it, like `define answer: Option<Int> = some(...)`, or return it from a function declared to return an Option", line, col)
+    }
+    define inner_expected = type_inner(expected)
+    define value_at = children[0]
+    define inner = type_of_expected(value_at, inner_expected, enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if not accepts(inner_expected, inner) {
+      header_at(value_at)
+      return fail_at("TC204", "this some value is " + type_display(inner) + ", but " + type_display(expected) + " expects " + type_display(inner_expected), cur_line, cur_col)
+    }
+    return expected
+  }
+  if kind == "none" {
+    if expected != "" and type_head(expected) != "Option" {
+      return fail_at("TC204", "`none` is an Option value, but " + type_display(expected) + " is expected here", line, col)
+    }
+    if expected == "" {
+      return fail_at("TC228", "`none` needs to know the full Option type — annotate it, like `define answer: Option<Int> = none`, or return it from a function declared to return an Option", line, col)
+    }
+    return expected
+  }
+  if kind == "match" {
+    return type_of_match(at, expected, enclosing)
+  }
+  if kind == "list" and type_head(expected) == "List" {
+    define element = type_inner(expected)
+    define items = list_children(children[0])
+    change i = 0
+    while i < length(items) and error_code == "" {
+      define item_type = type_of_expected(items[i], element, enclosing)
+      if error_code == "" and not accepts(element, item_type) {
+        header_at(items[i])
+        fail_at("TC204", "this list holds " + type_display(element) + ", but this item is " + type_display(item_type), cur_line, cur_col)
+      }
+      i = i + 1
+    }
+    if error_code != "" {
+      return ""
+    }
+    return expected
+  }
+  if kind == "map" and type_head(expected) == "Map" {
+    define entries = list_children(children[0])
+    if length(entries) == 0 {
+      return expected
+    }
+  }
+  type_of(at, enclosing)
+}
+
+function branch_pattern(branch_at: Int) -> Int {
+  children_of(branch_at)[0]
+}
+
+function branch_body(branch_at: Int) -> Int {
+  children_of(branch_at)[1]
+}
+
+function check_branch_body(body_at: Int, result_type: Text, enclosing: Text) -> Text {
+  if is_list_at(body_at) {
+    if check_block(body_at, 0, enclosing) {
+      return "Unit"
+    }
+    return ""
+  }
+  type_of_expected(body_at, result_type, enclosing)
+}
+
+function type_of_match(at: Int, expected: Text, enclosing: Text) -> Text {
+  header_at(at)
+  define line = cur_line
+  define col = cur_col
+  define children = collect_positions()
+  define value_at = children[0]
+  define branches = list_children(children[1])
+  define value_type = type_of(value_at, enclosing)
+  if error_code != "" {
+    return ""
+  }
+  define head = type_head(value_type)
+  if head == "Record" {
+    define record_name = record_name_of(value_type)
+    change covered = false
+    for each branch_at in branches {
+      define pattern_at = branch_pattern(branch_at)
+      if kind_at(pattern_at) == "pwildcard" {
+        covered = true
+      }
+      if kind_at(pattern_at) == "precord" and atom_at(children_of(pattern_at)[0]) == record_name {
+        covered = true
+      }
+    }
+    if not covered {
+      return fail_at("TC214", "this match forgets the `" + record_name + "` case — add a `" + record_name + " {{ ... }} => ...` branch", line, col)
+    }
+    change result_type = expected
+    change i = 0
+    while i < length(branches) and error_code == "" {
+      define pattern_at = branch_pattern(branches[i])
+      push_scope()
+      if kind_at(pattern_at) == "precord" {
+        header_at(pattern_at)
+        define pattern_line = cur_line
+        define pattern_col = cur_col
+        define pattern_children = children_of(pattern_at)
+        define pattern_name = atom_at(pattern_children[0])
+        if pattern_name != record_name {
+          fail_at("TC204", "this value is `" + record_name + "`, but the pattern is `" + pattern_name + "`", pattern_line, pattern_col)
+        } else {
+          for each field_at in list_children(pattern_children[1]) {
+            if error_code == "" {
+              define field_children = children_of(field_at)
+              define field = atom_at(field_children[0])
+              define field_type = spec_field_type(record_spec_of(value_type), field)
+              if field_type == "" {
+                fail_at("TC201", "`" + record_name + "` has no field `" + field + "`", pattern_line, pattern_col)
+              } else {
+                set_binding_current(atom_at(field_children[1]), field_type, false, false)
+              }
+            }
+          }
+        }
+      }
+      change branch_type = ""
+      if error_code == "" {
+        branch_type = check_branch_body(branch_body(branches[i]), result_type, enclosing)
+      }
+      pop_scope()
+      if error_code == "" {
+        if result_type == "" {
+          result_type = branch_type
+        } else if not accepts(result_type, branch_type) {
+          fail_at("TC204", "match branches must agree — this branch is " + type_display(branch_type) + ", earlier branches are " + type_display(result_type), line, col)
+        }
+      }
+      i = i + 1
+    }
+    if error_code != "" {
+      return ""
+    }
+    if result_type == "" {
+      return "Unit"
+    }
+    return result_type
+  }
+  if head == "Option" {
+    for each branch_at in branches {
+      define pattern_at = branch_pattern(branch_at)
+      if error_code == "" and (kind_at(pattern_at) == "psuccess" or kind_at(pattern_at) == "pfailure") {
+        header_at(pattern_at)
+        fail_at("TC213", "this is an Option — match it with `some(name)` and `none`, not `success`/`failure`", cur_line, cur_col)
+      }
+    }
+    if error_code != "" {
+      return ""
+    }
+    change has_some = false
+    change has_none = false
+    for each branch_at in branches {
+      define pattern_kind = kind_at(branch_pattern(branch_at))
+      if pattern_kind == "psome" or pattern_kind == "pwildcard" {
+        has_some = true
+      }
+      if pattern_kind == "pnone" or pattern_kind == "pwildcard" {
+        has_none = true
+      }
+    }
+    if not has_some or not has_none {
+      change missing = "none"
+      change hint = "none"
+      if not has_some {
+        missing = "some"
+        hint = "some(value)"
+      }
+      return fail_at("TC214", "this match forgets the `" + missing + "` case — add a `" + hint + " => ...` branch so every outcome is handled", line, col)
+    }
+    change result_type = expected
+    change i = 0
+    while i < length(branches) and error_code == "" {
+      define pattern_at = branch_pattern(branches[i])
+      if kind_at(pattern_at) == "precord" {
+        header_at(pattern_at)
+        fail_at("TC213", "this is an Option — match it with `some(name)` and `none`", cur_line, cur_col)
+      }
+      push_scope()
+      if error_code == "" and kind_at(pattern_at) == "psome" {
+        add_binding(atom_at(children_of(pattern_at)[0]), type_inner(value_type), false, false)
+      }
+      change branch_type = ""
+      if error_code == "" {
+        branch_type = check_branch_body(branch_body(branches[i]), result_type, enclosing)
+      }
+      pop_scope()
+      if error_code == "" {
+        if result_type == "" {
+          result_type = branch_type
+        } else {
+          if not accepts(result_type, branch_type) and branch_type != "Unit" {
+            fail_at("TC204", "match branches must give the same type — this one gives " + type_display(branch_type) + ", earlier branches give " + type_display(result_type), line, col)
+          }
+          if result_type == "Unit" and branch_type != "Unit" {
+            result_type = branch_type
+          }
+        }
+      }
+      i = i + 1
+    }
+    if error_code != "" {
+      return ""
+    }
+    if result_type == "" {
+      return "Unit"
+    }
+    return result_type
+  }
+  if head != "Result" {
+    header_at(value_at)
+    return fail_at("TC213", "`match` handles a Result, an Option or a record, but this is " + type_display(value_type) + " — match the result of a function that can fail", cur_line, cur_col)
+  }
+  change has_success = false
+  change has_failure = false
+  for each branch_at in branches {
+    define pattern_kind = kind_at(branch_pattern(branch_at))
+    if pattern_kind == "psuccess" or pattern_kind == "pwildcard" {
+      has_success = true
+    }
+    if pattern_kind == "pfailure" or pattern_kind == "pwildcard" {
+      has_failure = true
+    }
+  }
+  if not has_success or not has_failure {
+    change missing = "failure"
+    if not has_success {
+      missing = "success"
+    }
+    return fail_at("TC214", "this match forgets the `" + missing + "` case — add a `" + missing + "(...) => ...` branch so every outcome is handled", line, col)
+  }
+  define args = split_top(type_inner(value_type), ",")
+  change result_type = expected
+  change i = 0
+  while i < length(branches) and error_code == "" {
+    define pattern_at = branch_pattern(branches[i])
+    define pattern_kind = kind_at(pattern_at)
+    if pattern_kind == "psome" or pattern_kind == "pnone" {
+      header_at(pattern_at)
+      fail_at("TC213", "this is a Result — match it with `success(name)` and `failure(name)`, not `some`/`none`", cur_line, cur_col)
+    }
+    push_scope()
+    if error_code == "" and pattern_kind == "psuccess" {
+      add_binding(atom_at(children_of(pattern_at)[0]), args[0], false, false)
+    }
+    if error_code == "" and pattern_kind == "pfailure" {
+      add_binding(atom_at(children_of(pattern_at)[0]), args[1], false, false)
+    }
+    change branch_type = ""
+    if error_code == "" {
+      branch_type = check_branch_body(branch_body(branches[i]), result_type, enclosing)
+    }
+    pop_scope()
+    if error_code == "" {
+      if result_type == "" {
+        result_type = branch_type
+      } else {
+        if not accepts(result_type, branch_type) and branch_type != "Unit" {
+          fail_at("TC204", "match branches must give the same type — this one gives " + type_display(branch_type) + ", earlier branches give " + type_display(result_type), line, col)
+        }
+        if result_type == "Unit" and branch_type != "Unit" {
+          result_type = branch_type
+        }
+      }
+    }
+    i = i + 1
+  }
+  if error_code != "" {
+    return ""
+  }
+  if result_type == "" {
+    return "Unit"
+  }
+  result_type
+}
+
+function binary_type(op: Text, left: Text, right: Text, line: Int, col: Int) -> Text {
+  define arithmetic = op == "+" or op == "-" or op == "*"
+  define comparison = op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
+  define ordering = op == "<" or op == "<=" or op == ">" or op == ">="
+  if (arithmetic and ((left == "Decimal" and (right == "Decimal" or right == "Int")) or (left == "Int" and right == "Decimal"))) or (op == "/" and (left == "Int" or left == "Decimal") and (right == "Int" or right == "Decimal")) {
+    return "Decimal"
+  }
+  if (arithmetic or op == "/") and left == "Float64" and right == "Float64" {
+    return "Float64"
+  }
+  if op == "%" and left == "Int" and right == "Int" {
+    return "Int"
+  }
+  if comparison and ((left == "Decimal" and (right == "Decimal" or right == "Int")) or (left == "Int" and right == "Decimal") or (left == "Float64" and right == "Float64")) {
+    return "Bool"
+  }
+  if (op == "and" or op == "or") and left == "Bool" and right == "Bool" {
+    return "Bool"
+  }
+  if (op == "==" or op == "!=") and same_record_shape(left, right) and is_equatable(left) {
+    return "Bool"
+  }
+  if ordering and ((left == "Int" and right == "Int") or (left == "Text" and right == "Text")) {
+    return "Bool"
+  }
+  if arithmetic and left == "Int" and right == "Int" {
+    return "Int"
+  }
+  if op == "+" and left == "Text" and right == "Text" {
+    return "Text"
+  }
+  change verb = "combine"
+  if op == "+" { verb = "add" }
+  if op == "-" { verb = "subtract" }
+  if op == "*" { verb = "multiply" }
+  if op == "/" { verb = "divide" }
+  if op == "%" { verb = "take the remainder of" }
+  if op == "==" or op == "!=" { verb = "compare" }
+  if ordering { verb = "order" }
+  change suffix = ""
+  if left == "Unit" or right == "Unit" {
+    suffix = " — `show` displays a value, it does not produce one to calculate with"
+  } else if op == "+" {
+    suffix = " — show them separately, or make both the same type"
+  }
+  fail_at("TC204", "cannot " + verb + " " + type_display(left) + " and " + type_display(right) + " with `" + op + "`" + suffix, line, col)
+}
+
+function type_of(at: Int, enclosing: Text) -> Text {
+  header_at(at)
+  define kind = cur_kind
+  define line = cur_line
+  define col = cur_col
+  define children = collect_positions()
+  if kind == "int" {
+    return "Int"
+  }
+  if kind == "dec" {
+    return "Decimal"
+  }
+  if kind == "text" {
+    return "Text"
+  }
+  if kind == "bool" {
+    return "Bool"
+  }
+  if kind == "success" or kind == "failure" or kind == "some" or kind == "none" {
+    return type_of_expected(at, "", enclosing)
+  }
+  if kind == "match" {
+    return type_of_match(at, "", enclosing)
+  }
+  if kind == "binary" {
+    define left = type_of(children[1], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    define right = type_of(children[2], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    return binary_type(atom_at(children[0]), left, right, line, col)
+  }
+  if kind == "unary" {
+    define op = atom_at(children[0])
+    define inner = type_of(children[1], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if op == "-" {
+      if inner == "Int" or inner == "Decimal" or inner == "Float64" {
+        return inner
+      }
+      return fail_at("TC204", "cannot put `-` in front of " + type_display(inner) + " — only numbers can be negative", line, col)
+    }
+    if inner == "Bool" {
+      return "Bool"
+    }
+    return fail_at("TC204", "`not` needs true or false, but this is " + type_display(inner), line, col)
+  }
+  if kind == "name" {
+    define name = atom_at(children[0])
+    define at_index = binding_index(name)
+    if at_index >= 0 {
+      return scope_types[at_index]
+    }
+    if fn_index(name) >= 0 {
+      return fail_at("TC206", "`" + name + "` is a function — call it with brackets, like `" + name + "(...)`", line, col)
+    }
+    if name == "pi" or name == "e" {
+      return "Float64"
+    }
+    return unknown_name(name, line, col, false)
+  }
+  if kind == "interp" {
+    for each part_at in list_children(children[0]) {
+      if error_code == "" and kind_at(part_at) == "val" {
+        define value_at = children_of(part_at)[0]
+        define ty = type_of(value_at, enclosing)
+        if error_code == "" and (ty == "Unit" or type_head(ty) == "Result" or type_head(ty) == "Option") {
+          header_at(value_at)
+          fail_at("TC204", "this cannot go inside text directly — handle it with `match` first", cur_line, cur_col)
+        }
+      }
+    }
+    if error_code != "" {
+      return ""
+    }
+    return "Text"
+  }
+  if kind == "list" {
+    change element = ""
+    for each item_at in list_children(children[0]) {
+      if error_code == "" {
+        define item_type = type_of(item_at, enclosing)
+        if error_code == "" {
+          if element == "" {
+            element = item_type
+          } else if not accepts(element, item_type) {
+            header_at(item_at)
+            fail_at("TC204", "every item in a list must be the same type — this one is " + type_display(item_type) + ", earlier items are " + type_display(element), cur_line, cur_col)
+          }
+        }
+      }
+    }
+    if error_code != "" {
+      return ""
+    }
+    if element == "" {
+      element = "Int"
+    }
+    return "List<" + element + ">"
+  }
+  if kind == "map" {
+    change key_type = ""
+    change value_type = ""
+    for each entry_at in list_children(children[0]) {
+      if error_code == "" {
+        define entry_children = children_of(entry_at)
+        define kt = type_of(entry_children[0], enclosing)
+        if error_code == "" and kt != "Text" and kt != "Int" {
+          header_at(entry_children[0])
+          fail_at("TC204", "map keys must be Text or Int", cur_line, cur_col)
+        }
+        change vt = ""
+        if error_code == "" {
+          vt = type_of(entry_children[1], enclosing)
+        }
+        if error_code == "" {
+          if key_type == "" {
+            key_type = kt
+            value_type = vt
+          } else if kt != key_type or not accepts(value_type, vt) {
+            header_at(entry_children[0])
+            fail_at("TC204", "every map entry must have the same key and value types", cur_line, cur_col)
+          }
+        }
+      }
+    }
+    if error_code != "" {
+      return ""
+    }
+    if key_type == "" {
+      key_type = "Text"
+      value_type = "Int"
+    }
+    return "Map<" + key_type + ", " + value_type + ">"
+  }
+  if kind == "index" {
+    define target_type = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    define index_type = type_of(children[1], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(target_type) == "List" {
+      if index_type != "Int" {
+        header_at(children[1])
+        return fail_at("TC204", "a list index must be an Int, like `scores[0]`", cur_line, cur_col)
+      }
+      return type_inner(target_type)
+    }
+    if type_head(target_type) == "Map" {
+      define args = split_top(type_inner(target_type), ",")
+      if index_type != args[0] {
+        header_at(children[1])
+        return fail_at("TC204", "this map is keyed by " + type_display(args[0]) + ", like `ages[\"Jason\"]`", cur_line, cur_col)
+      }
+      return "Result<" + args[1] + ", Text>"
+    }
+    header_at(children[0])
+    return fail_at("TC204", "only a list or map can be indexed, but this is " + type_display(target_type), cur_line, cur_col)
+  }
+  if kind == "prop" {
+    define field = atom_at(children[1])
+    if kind_at(children[0]) == "name" {
+      define namespace = atom_at(children_of(children[0])[0])
+      define qualified = namespace + "." + field
+      if not scope_contains(namespace) and scope_contains(qualified) {
+        return scope_types[binding_index(qualified)]
+      }
+    }
+    define target_type = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(target_type) == "Record" {
+      define field_type = spec_field_type(record_spec_of(target_type), field)
+      if field_type == "" {
+        return fail_at("TC201", "`" + record_name_of(target_type) + "` has no field `" + field + "`", line, col)
+      }
+      return field_type
+    }
+    header_at(children[0])
+    return fail_at("TC204", "only a record has fields, but this is " + type_display(target_type), cur_line, cur_col)
+  }
+  if kind == "recordval" {
+    define name = atom_at(children[0])
+    if record_index(name) < 0 {
+      return fail_at("TC201", "I don't know a record called `" + name + "` — declare it first with `record " + name + " {{ ... }}`", line, col)
+    }
+    define declared = record_spec_lookup(name)
+    define provided = list_children(children[1])
+    for each entry in split_top(declared, "|") {
+      if error_code == "" {
+        define parts = split_first(entry, ":")
+        change value_at = -1
+        for each field_at in provided {
+          define field_children = children_of(field_at)
+          if value_at < 0 and atom_at(field_children[0]) == parts[0] {
+            value_at = field_children[1]
+          }
+        }
+        if value_at < 0 {
+          fail_at("TC204", "`" + name + "` needs a `" + parts[0] + "` field", line, col)
+        } else {
+          define actual = type_of_expected(value_at, parts[1], enclosing)
+          if error_code == "" and not accepts(parts[1], actual) {
+            header_at(value_at)
+            fail_at("TC204", "`" + name + "." + parts[0] + "` must be " + type_display(parts[1]) + ", but this value is " + type_display(actual), cur_line, cur_col)
+          }
+        }
+      }
+    }
+    if error_code != "" {
+      return ""
+    }
+    return make_record_type(name, declared)
+  }
+  if kind == "try" {
+    define operand = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(operand) != "Result" {
+      return fail_at("TC216", "`try` unwraps a Result, but this is " + type_display(operand), line, col)
+    }
+    define args = split_top(type_inner(operand), ",")
+    if type_head(enclosing) == "Result" {
+      define enclosing_args = split_top(type_inner(enclosing), ",")
+      if type_eq(enclosing_args[1], args[1]) {
+        return args[0]
+      }
+      return fail_at("TC216", "`try` here can fail with " + type_display(args[1]) + ", but this function returns failures of " + type_display(enclosing_args[1]) + " — the error types must match", line, col)
+    }
+    return fail_at("TC216", "`try` only works inside a function that returns a Result — elsewhere, handle both cases with `match`", line, col)
+  }
+  if kind == "closure" {
+    define params = list_children(children[0])
+    define return_type_name = atom_at(children[1])
+    define body = list_children(children[2])
+    change param_names: List<Text> = []
+    change param_types: List<Text> = []
+    change ok = true
+    change i = 0
+    while i < length(params) and ok {
+      header_at(params[i])
+      ok = validate_type(param_type_name(params[i]), cur_line, cur_col)
+      if ok {
+        param_names = append(param_names, param_name(params[i]))
+        param_types = append(param_types, type_from_name(param_type_name(params[i])))
+      }
+      i = i + 1
+    }
+    if not ok {
+      return ""
+    }
+    if not validate_type(return_type_name, line, col) {
+      return ""
+    }
+    define result_type = type_from_name(return_type_name)
+    push_scope()
+    change j = 0
+    while j < length(param_names) {
+      set_binding_current(param_names[j], param_types[j], false, true)
+      j = j + 1
+    }
+    define body_ok = check_function_body(body, result_type, "this function", line, col)
+    pop_scope()
+    if not body_ok {
+      return ""
+    }
+    return "Function<(" + join_items(param_types, ", ") + ") -> " + result_type + ">"
+  }
+  if kind == "when" {
+    define source_at = children[0]
+    change valid = false
+    change arg_at = -1
+    if kind_at(source_at) == "call" {
+      define source_children = children_of(source_at)
+      define source_name = atom_at(source_children[0])
+      define source_args = list_children(source_children[1])
+      if (source_name == "every" or source_name == "after") and length(source_args) == 1 {
+        valid = true
+        arg_at = source_args[0]
+      }
+    }
+    if not valid {
+      return fail_at("TC227", "write `when every(seconds(1)) {{ ... }}` or `when after(seconds(5)) {{ ... }}`", line, col)
+    }
+    define arg_type = type_of(arg_at, enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if arg_type != "Duration" {
+      header_at(arg_at)
+      return fail_at("TC204", "events need a Duration, like `every(seconds(1))`", cur_line, cur_col)
+    }
+    if not check_block(children[1], 0, "") {
+      return ""
+    }
+    return "Task<Unit>"
+  }
+  if kind == "prepare" {
+    if kind_at(children[0]) != "call" {
+      return fail_at("TC227", "`prepare` takes a function call, like `prepare boil_kettle()`", line, col)
+    }
+    define inner = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    return "Task<" + inner + ">"
+  }
+  if kind == "start" or kind == "stop" {
+    define inner = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(inner) != "Task" {
+      return fail_at("TC227", "this is " + type_display(inner) + ", not a task — prepare one first", line, col)
+    }
+    return "Unit"
+  }
+  if kind == "await" {
+    define inner = type_of(children[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(inner) != "Task" {
+      return fail_at("TC227", "`await` waits for a task, but this is " + type_display(inner), line, col)
+    }
+    return "Result<" + type_inner(inner) + ", Text>"
+  }
+  if kind == "call" {
+    return type_of_call(at, enclosing)
+  }
+  ""
+}
+
+function call_args(at: Int) -> List<Int> {
+  list_children(children_of(at)[1])
+}
+
+function wrong_args(message: Text, line: Int, col: Int) -> Text {
+  fail_at("TC211", message, line, col)
+}
+
+function arg_wrong_args(message: Text, arg_at: Int) -> Text {
+  header_at(arg_at)
+  fail_at("TC211", message, cur_line, cur_col)
+}
+
+function call_show(args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  if length(args) != 1 {
+    return fail_at("TC205", "`show` needs exactly one value, like `show(score)` — this call has " + text(length(args)), line, col)
+  }
+  define arg_type = type_of(args[0], enclosing)
+  if error_code != "" {
+    return ""
+  }
+  header_at(args[0])
+  if type_head(arg_type) == "Option" {
+    return fail_at("TC229", "an Option cannot be shown directly — handle both cases with `match` and show the value inside", cur_line, cur_col)
+  }
+  if type_head(arg_type) == "Result" {
+    return fail_at("TC215", "a Result cannot be shown directly — handle both cases with `match` and show the value inside", cur_line, cur_col)
+  }
+  if type_head(arg_type) == "Task" {
+    return fail_at("TC227", "a task cannot be shown — `await` it and show the result", cur_line, cur_col)
+  }
+  if arg_type == "Unit" {
+    return fail_at("TC204", "`show` needs a value to display — the result of another `show` is not a value", cur_line, cur_col)
+  }
+  "Unit"
+}
+
+function call_conversion(name: Text, args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  if length(args) != 1 {
+    return wrong_args("`" + name + "(...)` converts one value, like `" + name + "(score)` — this call has " + text(length(args)), line, col)
+  }
+  define arg_type = type_of(args[0], enclosing)
+  if error_code != "" {
+    return ""
+  }
+  if arg_type != "Int" and arg_type != "Decimal" and arg_type != "Float64" {
+    header_at(args[0])
+    return fail_at("TC204", "cannot convert " + type_display(arg_type) + " to " + name + " — only numbers convert", cur_line, cur_col)
+  }
+  name
+}
+
+function text_arg(name: Text, arg_at: Int, enclosing: Text) -> Bool {
+  define ty = type_of(arg_at, enclosing)
+  if error_code != "" {
+    return false
+  }
+  if ty != "Text" {
+    arg_wrong_args("`" + name + "` works on Text", arg_at)
+    return false
+  }
+  true
+}
+
+function call_text_builtin(name: Text, args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  if (name == "trim" or name == "upper" or name == "lower") and length(args) == 1 {
+    if not text_arg(name, args[0], enclosing) {
+      return ""
+    }
+    return "Text"
+  }
+  if name == "parse_int" and length(args) == 1 {
+    if not text_arg(name, args[0], enclosing) {
+      return ""
+    }
+    return "Result<Int, Text>"
+  }
+  if name == "split" and length(args) == 2 {
+    if not text_arg(name, args[0], enclosing) {
+      return ""
+    }
+    if not text_arg(name, args[1], enclosing) {
+      return ""
+    }
+    return "List<Text>"
+  }
+  if (name == "starts_with" or name == "ends_with") and length(args) == 2 {
+    if not text_arg(name, args[0], enclosing) {
+      return ""
+    }
+    if not text_arg(name, args[1], enclosing) {
+      return ""
+    }
+    return "Bool"
+  }
+  if name == "join" and length(args) == 2 {
+    define list_type = type_of_expected(args[0], "List<Text>", enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if list_type != "List<Text>" {
+      return arg_wrong_args("`join` takes a list of Text and a separator", args[0])
+    }
+    if not text_arg(name, args[1], enclosing) {
+      return ""
+    }
+    return "Text"
+  }
+  wrong_args("`" + name + "` — check the values given", line, col)
+}
+
+function call_collections(name: Text, args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  if (name == "first" or name == "last") and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "List" {
+      return "Result<" + type_inner(actual) + ", Text>"
+    }
+    return arg_wrong_args("`" + name + "` takes a list and returns a Result", args[0])
+  }
+  if (name == "maybe_first" or name == "maybe_last") and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "List" {
+      return "Option<" + type_inner(actual) + ">"
+    }
+    return arg_wrong_args("`" + name + "` takes a list and returns an Option", args[0])
+  }
+  if name == "reverse" and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "List" {
+      return actual
+    }
+    return arg_wrong_args("`reverse` takes a list", args[0])
+  }
+  if name == "remove" and length(args) == 2 {
+    define list_type = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    define index_type = type_of(args[1], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(list_type) == "List" and index_type == "Int" {
+      return "Result<" + list_type + ", Text>"
+    }
+    return wrong_args("`remove` takes a list and an Int index and returns a Result", line, col)
+  }
+  if name == "sort" and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "List" {
+      define element = type_inner(actual)
+      if element == "Int" or element == "Text" or element == "Decimal" {
+        return actual
+      }
+    }
+    return arg_wrong_args("`sort` orders a list of Int, Decimal or Text", args[0])
+  }
+  if name == "contains" and length(args) == 2 {
+    define first_type = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if first_type == "Text" {
+      define second_type = type_of(args[1], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      if second_type == "Text" {
+        return "Bool"
+      }
+      return arg_wrong_args("`contains` on Text takes Text to look for", args[1])
+    }
+  }
+  if name == "replace" and length(args) == 3 {
+    define first_type = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if first_type == "Text" {
+      define second_type = type_of(args[1], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      change third_type = ""
+      if second_type == "Text" {
+        third_type = type_of(args[2], enclosing)
+        if error_code != "" {
+          return ""
+        }
+      }
+      if second_type == "Text" and third_type == "Text" {
+        return "Text"
+      }
+      return wrong_args("`replace` on Text takes Text to find and Text to use instead", line, col)
+    }
+    if type_head(first_type) == "List" {
+      define element = type_inner(first_type)
+      define index_type = type_of(args[1], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      define value_type = type_of(args[2], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      if index_type == "Int" and accepts(element, value_type) {
+        return "Result<" + first_type + ", Text>"
+      }
+    }
+    return wrong_args("`replace` takes a list, an Int index and a value of the list's type — it returns a Result", line, col)
+  }
+  if name == "keys" and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "Map" {
+      return "List<" + split_top(type_inner(actual), ",")[0] + ">"
+    }
+    return arg_wrong_args("`keys` lists the keys of a map", args[0])
+  }
+  if (name == "has" or name == "put") and length(args) >= 2 {
+    define map_type = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(map_type) == "Map" {
+      define map_args = split_top(type_inner(map_type), ",")
+      define actual_key = type_of(args[1], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      if not type_eq(actual_key, map_args[0]) {
+        return arg_wrong_args("this map is keyed by " + type_display(map_args[0]), args[1])
+      }
+      if name == "has" and length(args) == 2 {
+        return "Bool"
+      }
+      if name == "put" and length(args) == 3 {
+        define actual_value = type_of(args[2], enclosing)
+        if error_code != "" {
+          return ""
+        }
+        if not accepts(map_args[1], actual_value) {
+          return arg_wrong_args("this map holds " + type_display(map_args[1]), args[2])
+        }
+        return map_type
+      }
+    }
+    return wrong_args("`" + name + "` works on a map — check the values given", line, col)
+  }
+  if name == "length" and length(args) == 1 {
+    define actual = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(actual) == "List" or type_head(actual) == "Map" or actual == "Text" {
+      return "Int"
+    }
+    return arg_wrong_args("`length` counts a list or Text", args[0])
+  }
+  if length(args) == 2 {
+    define list_type = type_of(args[0], enclosing)
+    if error_code != "" {
+      return ""
+    }
+    if type_head(list_type) == "List" {
+      define element = type_inner(list_type)
+      define actual = type_of(args[1], enclosing)
+      if error_code != "" {
+        return ""
+      }
+      if not accepts(element, actual) {
+        return arg_wrong_args("this list holds " + type_display(element) + ", but this value is " + type_display(actual), args[1])
+      }
+      if name == "append" {
+        return list_type
+      }
+      return "Bool"
+    }
+  }
+  wrong_args("`" + name + "` works on a list — check the values given", line, col)
+}
+
+function builtin_signature(name: Text) -> Text {
+  if name == "power" {
+    return "Float64;Float64|Result<Float64, Text>"
+  }
+  if name == "square_root" or name == "log10" or name == "ln" or name == "exp" {
+    return "Float64|Result<Float64, Text>"
+  }
+  if name == "sin" or name == "cos" or name == "tan" {
+    return "Angle|Float64"
+  }
+  if name == "asin" or name == "acos" or name == "atan" {
+    return "Float64|Result<Angle, Text>"
+  }
+  if name == "round" or name == "floor" or name == "absolute" or name == "degrees" or name == "radians" {
+    if name == "degrees" or name == "radians" {
+      return "Float64|Angle"
+    }
+    return "Float64|Float64"
+  }
+  if name == "in_degrees" or name == "in_radians" {
+    return "Angle|Float64"
+  }
+  if name == "percent" {
+    return "Decimal|Decimal"
+  }
+  if name == "wait" {
+    return "Duration|Unit"
+  }
+  if name == "seconds" or name == "milliseconds" {
+    return "Decimal|Duration"
+  }
+  if name == "read_file" or name == "ask" {
+    return "Text|Result<Text, Text>"
+  }
+  if name == "write_file" or name == "append_file" {
+    return "Text;Text|Result<Text, Text>"
+  }
+  if name == "file_exists" {
+    return "Text|Bool"
+  }
+  if name == "parse_decimal" {
+    return "Text|Result<Decimal, Text>"
+  }
+  ""
+}
+
+function call_builtin(name: Text, signature: Text, args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  define parts = split_first(signature, "|")
+  define params = split_top(parts[0], ";")
+  if length(args) != length(params) {
+    return wrong_args("`" + name + "` needs " + text(length(params)) + " value(s), but this call has " + text(length(args)), line, col)
+  }
+  change i = 0
+  while i < length(args) and error_code == "" {
+    define actual = type_of(args[i], enclosing)
+    if error_code == "" {
+      define expected = params[i]
+      if not accepts(expected, actual) and not (expected == "Float64" and (actual == "Int" or actual == "Decimal")) {
+        change hint = ""
+        if expected == "Angle" {
+          hint = " — write the angle like `degrees(30)` or `radians(pi / 2)`"
+        }
+        arg_wrong_args("`" + name + "` expects " + type_display(expected) + ", but this value is " + type_display(actual) + hint, args[i])
+      }
+    }
+    i = i + 1
+  }
+  if error_code != "" {
+    return ""
+  }
+  parts[1]
+}
+
+function call_text_conversion(args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  if length(args) != 1 {
+    return wrong_args("`text(value)` converts one value to Text", line, col)
+  }
+  define actual = type_of(args[0], enclosing)
+  if error_code != "" {
+    return ""
+  }
+  if actual == "Unit" or type_head(actual) == "Result" or type_head(actual) == "Option" {
+    header_at(args[0])
+    return fail_at("TC204", "this cannot become Text directly — handle it with `match` first", cur_line, cur_col)
+  }
+  "Text"
+}
+
+function call_filter_map(name: Text, args: List<Int>, enclosing: Text, line: Int, col: Int) -> Text {
+  define list_type = type_of(args[0], enclosing)
+  if error_code != "" {
+    return ""
+  }
+  if type_head(list_type) != "List" {
+    return arg_wrong_args("`" + name + "` works on a list", args[0])
+  }
+  define element = type_inner(list_type)
+  define fn_type = type_of(args[1], enclosing)
+  if error_code != "" {
+    return ""
+  }
+  if type_head(fn_type) != "Function" {
+    return arg_wrong_args("`" + name + "` needs a function, like `function(x: Int) -> Bool {{ x > 2 }}`", args[1])
+  }
+  define parts = function_parts(fn_type)
+  define params = split_top(parts[0], ",")
+  if length(params) != 1 or not accepts(params[0], element) {
+    return arg_wrong_args("the function must take one " + type_display(element), args[1])
+  }
+  if name == "filter" {
+    if parts[1] != "Bool" {
+      return arg_wrong_args("`filter` needs a function giving true or false", args[1])
+    }
+    return list_type
+  }
+  "List<" + parts[1] + ">"
+}
+
+function type_of_call(at: Int, enclosing: Text) -> Text {
+  header_at(at)
+  define line = cur_line
+  define col = cur_col
+  define children = collect_positions()
+  define name = atom_at(children[0])
+  define args = list_children(children[1])
+  if name == "show" {
+    return call_show(args, enclosing, line, col)
+  }
+  define at_index = binding_index(name)
+  define fn_at = fn_index(name)
+  define shadowed = at_index >= 0 or fn_at >= 0
+  if not shadowed {
+    if name == "Int" or name == "Decimal" or name == "Float64" {
+      return call_conversion(name, args, enclosing, line, col)
+    }
+    if name == "split" or name == "join" or name == "trim" or name == "upper" or name == "lower" or name == "starts_with" or name == "ends_with" or name == "parse_int" {
+      return call_text_builtin(name, args, enclosing, line, col)
+    }
+    if name == "length" or name == "append" or name == "contains" or name == "keys" or name == "has" or name == "put" or name == "sort" or name == "replace" or name == "first" or name == "last" or name == "maybe_first" or name == "maybe_last" or name == "reverse" or name == "remove" {
+      return call_collections(name, args, enclosing, line, col)
+    }
+    define signature = builtin_signature(name)
+    if signature != "" {
+      return call_builtin(name, signature, args, enclosing, line, col)
+    }
+    if name == "text" {
+      return call_text_conversion(args, enclosing, line, col)
+    }
+    if (name == "filter" or name == "map") and length(args) == 2 {
+      return call_filter_map(name, args, enclosing, line, col)
+    }
+  }
+  if at_index >= 0 {
+    define binding_type = scope_types[at_index]
+    if type_head(binding_type) == "Function" {
+      define parts = function_parts(binding_type)
+      define params = split_top(parts[0], ",")
+      if length(args) != length(params) {
+        return wrong_args("`" + name + "` needs " + text(length(params)) + " value(s), but this call has " + text(length(args)), line, col)
+      }
+      change i = 0
+      while i < length(args) and error_code == "" {
+        define actual = type_of_expected(args[i], params[i], enclosing)
+        if error_code == "" and not accepts(params[i], actual) {
+          arg_wrong_args("`" + name + "` expects " + type_display(params[i]) + ", but this value is " + type_display(actual), args[i])
+        }
+        i = i + 1
+      }
+      if error_code != "" {
+        return ""
+      }
+      return parts[1]
+    }
+    return fail_at("TC206", "`" + name + "` is a value, not something you can call. To display it, use `show(" + name + ")`", line, col)
+  }
+  if fn_at >= 0 {
+    define entries = split_top(fn_specs[fn_at], ";")
+    if length(args) != length(entries) {
+      change shown: List<Text> = []
+      for each entry in entries {
+        define entry_parts = split_first(entry, ":")
+        shown = append(shown, entry_parts[0] + ": " + type_display(entry_parts[1]))
+      }
+      return wrong_args("`" + name + "` needs " + text(length(entries)) + " value(s) (" + join_items(shown, ", ") + "), but this call has " + text(length(args)), line, col)
+    }
+    change i = 0
+    while i < length(args) and error_code == "" {
+      define entry_parts = split_first(entries[i], ":")
+      define actual = type_of_expected(args[i], entry_parts[1], enclosing)
+      if error_code == "" and not accepts(entry_parts[1], actual) {
+        arg_wrong_args("`" + name + "` expects " + entry_parts[0] + " to be " + type_display(entry_parts[1]) + ", but this value is " + type_display(actual), args[i])
+      }
+      i = i + 1
+    }
+    if error_code != "" {
+      return ""
+    }
+    return fn_returns[fn_at]
+  }
+  unknown_name(name, line, col, false)
+}
+
+match ask("File to read: ") {
+  success(path) => {
+    match read_file(path) {
+      success(source) => {
+        if lex_source(source) {
+          define ast = parse_program()
+          if error_code == "" {
+            check_program(ast)
+          }
+          if error_code == "" {
+            show("ok")
+          } else {
+            show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+          }
+        } else {
+          show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+        }
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
