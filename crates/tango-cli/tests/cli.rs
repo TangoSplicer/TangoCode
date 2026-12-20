@@ -151,6 +151,10 @@ fn malformed_program_reports_location_and_exits_one() {
     assert!(err.contains(":1:8"), "stderr was: {err}");
     assert!(err.contains("show(2 & 3)"), "stderr was: {err}");
     assert!(err.contains('^'), "stderr was: {err}");
+    assert!(
+        err.contains("hint: run `tango explain TC001`"),
+        "stderr was: {err}"
+    );
     assert_eq!(stdout(&output), "");
 }
 
