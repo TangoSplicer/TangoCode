@@ -15,7 +15,7 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 use tango_runtime::{
-    check_source_with_loader_packs, run_source_with_loader_packs, Host, StdoutHost,
+    check_source_with_loader_packs, run_source, run_source_with_loader_packs, Host, StdoutHost,
 };
 use tango_syntax::{codes, Diagnostic};
 
@@ -453,52 +453,107 @@ fn build_for(platform: &str) -> ExitCode {
     }
 }
 
-/// The whole formatter, for now: trailing whitespace removed,
-/// file ends with a newline, indentation and everything else
-/// left exactly as written. One true style arrives only when
-/// it can be done without moving a beginner's code around.
-fn format_source(source: &str) -> String {
-    source
-        .lines()
-        .map(|line| line.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
+/// Tools written in TangoCode, embedded so `tango format` and
+/// the `tango test` report run the exact tools/*.tc sources
+/// (0.111.0, ADR 0013) — no Rust copy to drift. The host only
+/// answers ask() and grants the one file the user named.
+const FORMAT_TOOL: &str = include_str!("../../../tools/format.tc");
+const TEST_TOOL: &str = include_str!("../../../tools/test.tc");
+
+struct ToolHost {
+    answers: std::collections::VecDeque<String>,
+    lines: Vec<String>,
+    root: std::path::PathBuf,
+}
+impl Host for ToolHost {
+    fn print_line(&mut self, text: &str) {
+        self.lines.push(text.to_string());
+    }
+    fn ask(&mut self, _prompt: &str) -> Option<String> {
+        self.answers.pop_front()
+    }
+    fn allow_files(&self) -> bool {
+        true
+    }
+    fn file_root(&self) -> std::path::PathBuf {
+        self.root.clone()
+    }
+}
+
+fn run_tool(source: &str, answers: Vec<String>, root: std::path::PathBuf) -> Vec<String> {
+    let mut host = ToolHost {
+        answers: answers.into(),
+        lines: Vec::new(),
+        root,
+    };
+    match run_source(source, &mut host) {
+        Ok(()) => host.lines,
+        Err(d) => vec![format!("tool failed: {d:?}")],
+    }
 }
 
 fn format_file(path: &str) -> ExitCode {
-    match std::fs::read_to_string(path) {
-        Ok(source) => {
-            let formatted = format_source(&source);
-            match std::fs::write(path, formatted) {
-                Ok(()) => {
-                    println!("formatted {path}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("could not write {path}: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+    // The tool is sandboxed to the file's folder and given only
+    // its plain name, exactly like a user program (ADR 0026).
+    let target = std::path::Path::new(path);
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    let root = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Absolute roots: the sandbox canonicalises, relative is fine,
+    // but a bare name in cwd must resolve the same either way.
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    if !target.exists() {
+        eprintln!("could not read {path}: no such file");
+        return ExitCode::FAILURE;
+    }
+    let lines = run_tool(FORMAT_TOOL, vec![name], root);
+    match lines.first() {
+        Some(line) if line.starts_with("formatted ") => {
+            println!("formatted {path}");
+            ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("could not read {path}: {e}");
+        Some(line) => {
+            eprintln!("could not format {path}: {line}");
+            ExitCode::FAILURE
+        }
+        None => {
+            eprintln!("could not format {path}");
             ExitCode::FAILURE
         }
     }
 }
+
+fn test_report(passed: bool, path: &str) -> String {
+    let result = if passed { "passed" } else { "failed" };
+    run_tool(
+        TEST_TOOL,
+        vec![result.to_string(), path.to_string()],
+        std::path::PathBuf::from("."),
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_else(|| format!("{result}: {path}"))
+}
+
 fn test_file(path: &str) -> ExitCode {
-    // Plain-words test runner: run the file, report pass/fail.
-    match std::fs::read_to_string(path) {
+    // Plain-words test runner: the host runs the file (no eval
+    // in the language, on purpose); report wording is tools/test.tc.
+    match fs::read_to_string(path) {
         Ok(source) => {
-            let mut host = tango_runtime::StdoutHost::default();
+            let mut host = StdoutHost::default();
             match tango_runtime::run_source(&source, &mut host) {
                 Ok(()) => {
-                    println!("passed: {path}");
+                    println!("{}", test_report(true, path));
                     ExitCode::SUCCESS
                 }
                 Err(d) => {
-                    eprintln!("failed: {path}: {d:?}");
+                    eprintln!("{}: {d:?}", test_report(false, path));
                     ExitCode::FAILURE
                 }
             }
