@@ -1,12 +1,12 @@
-# TangoCode Guide v0.3 (from evidence, refreshed 0.110.0, 20 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed 0.111.0, 20 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
-rules are `docs/spec/language.md`; decisions are ADRs 0002-0026
+rules are `docs/spec/language.md`; decisions are ADRs 0002-0027
 in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (0.110.0)
+## What exists (0.111.0)
 
 Language: define/change, functions+closures (`Function<...>`
 types), if/while/for each, records, lists/maps, Result/Option/
@@ -17,8 +17,8 @@ stdlib namespaces (`use stdlib text; text.shout(...)`), async
 prepare/start/stop/await + when every/after, `allow files`
 permission with symlink-safe sandbox, equality by contents for
 every value type (map/record order does not matter; functions/
-tasks/Unit cannot be compared). Spec complete at 0.110.0 except
-comment spelling (`#` and `//` both lex; Jason's call, open).
+tasks/Unit cannot be compared). Spec complete; comments locked ADR 0027:
+`#` taught first, `//` also valid.
 
 CLI plain words: guided menu, new/run/check/try/watch/fix/
 explain/help <word>/benchmark/build for/format/test/version.
@@ -59,9 +59,10 @@ Stability phase (ADR 0022): stable language first, testing
 woven in, less reliance last. Done: equality, fuzz/examples,
 error catalogue, modules minimum, inference decision, stdlib
 minimum, security bounds, spec/guide, coverage. Left on the
-Must list: comment spelling (Jason), shell tests green in CI
-every slice + device proof rule, tools/front-end in TangoCode,
-shell glue shrunk to the narrow boundary, then the 1.0 gate.
+Must list: shell tests green in CI every slice + device proof
+rule, compiler front end in TangoCode, then the 1.0 gate.
+Done 0.111.0: comment lock, format/test tools in TangoCode,
+calculator page generated from screen.tc.
 No 1.0 yet. After 1.0: packages, dynamic objects, user
 generics/overloads, native/JIT, 3D after 2D is genuinely good,
 CLA before any outside contribution, trademark, licence change.
@@ -74,4 +75,4 @@ failure — shortcuts never again; 0.80 `//` comments beside `#`
 0.97 own Android host after breadcrumb panic proof, taps work;
 0.98 consistent signing; 0.99-0.100 Breakout; 0.101-0.107
 stability slices; 0.108 lives heading fix; 0.109 game-over
-reset; 0.110 spec/guide/equality verify/coverage.
+reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell shrink.
