@@ -22,10 +22,17 @@ function escape_tap(label: Text) -> Text {
   replace(out, "\"", "&quot;")
 }
 public function page(title: Text, body: Text) -> Text {
-  "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>{escape_text(title)}</title><style>body{{font-family:sans-serif;margin:2rem}}button{{font-size:1.2rem;padding:.6rem 1rem;margin:.2rem}}</style><h1>{escape_text(title)}</h1>{body}"
+  "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>{escape_text(title)}</title><style>body{{font-family:sans-serif;margin:1rem}}.display{{font-size:2.5rem;min-height:3rem;word-break:break-all}}.status{{color:gray}}.keypad{{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;max-width:28rem}}.keypad button{{font-size:1.4rem;padding:1rem .5rem}}.wide{{grid-column:span 4}}button{{font-size:1.2rem;padding:.6rem 1rem;margin:.2rem}}</style><h1>{escape_text(title)}</h1>{body}"
 }
 public function heading(text: Text) -> Text { "<h2>{escape_text(text)}</h2>" }
+# The one live display/status the shell updates on tap.
+public function display(text: Text) -> Text { "<h2 class=display id=display>{escape_text(text)}</h2>" }
+public function status(text: Text) -> Text { "<p class=status id=status>{escape_text(text)}</p>" }
+public function keypad(buttons: Text) -> Text { "<div class=keypad>{buttons}</div>" }
 public function paragraph(text: Text) -> Text { "<p>{escape_text(text)}</p>" }
 public function button(label: Text) -> Text {
-  "<button onclick=\"window.ipc && window.ipc.postMessage('tap:{escape_tap(label)}')\">{escape_text(label)}</button>"
+  "<button onclick=\"window.Tango?Tango.tap('{escape_tap(label)}'):(window.ipc&&window.ipc.postMessage('tap:{escape_tap(label)}'))\">{escape_text(label)}</button>"
+}
+public function wide_button(label: Text) -> Text {
+  "<button class=wide onclick=\"window.Tango?Tango.tap('{escape_tap(label)}'):(window.ipc&&window.ipc.postMessage('tap:{escape_tap(label)}'))\">{escape_text(label)}</button>"
 }
