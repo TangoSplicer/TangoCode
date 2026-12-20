@@ -472,7 +472,9 @@ fn cli_wording_comes_from_tools_cli_tc_exactly() {
 fn coverage_cli_remaining_branches() {
     // 1.2 CI coverage gate: CLI floor met by covering the
     // branches Phase 2 left untested, not by lowering it.
-    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::io::Read;
+    use std::io::Write;
     use std::process::Stdio;
     let run_stdin = |args: &[&str], input: &str, dir: Option<&std::path::Path>| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tango"));
