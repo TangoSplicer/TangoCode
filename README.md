@@ -93,9 +93,3 @@ Rust only, to keep Termux builds lean and fast.
   all of: time-to-first-program, build speed, code readability, and
   completing the calculator.
 
-## Inspiration
-
-TangoCode takes inspiration from
-[Sprout](https://github.com/TangoSplicer/sprout-app) — start from an idea,
-keep the user in control of explicit source, validate before running,
-learn by doing — but reuses none of its code.
