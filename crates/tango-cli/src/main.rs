@@ -19,38 +19,11 @@ use tango_runtime::{
 };
 use tango_syntax::{codes, Diagnostic};
 
-const USAGE: &str = "\
-TangoCode — a beginner-approachable programming language (early development)
-
-Usage:
-  tango                    Guided menu (just type tango)
-  tango new <name>         Start a new program that already runs
-  tango run [file.tc]      Run a program (finds main.tc itself)
-  tango check [file.tc]    Check without running
-  tango try                Scratchpad: type lines, see results
-  tango watch [file.tc]    Re-run whenever the file changes
-  tango fix [file.tc]      Apply the safe fix an error suggests
-  tango explain <code>     Explain an error code, e.g. tango explain TC202
-  tango help <word>        Help for a word, e.g. tango help show
-  tango benchmark        Time the language on this device
-  tango build for linux  Build for linux, windows or android
-  tango help             Show this help
-  tango version          Show the version
-
-Trying an experimental pack: tango run file.tc trying text
-
-Example program:
-  define name = \"Jason\"
-  change score = 2 + 3 * 4
-  show(name)
-  show(score)
-";
-
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
         [flag] if flag == "help" || flag == "--help" || flag == "-h" => {
-            print!("{USAGE}");
+            print_cli("usage", &[]);
             ExitCode::SUCCESS
         }
         [flag] if flag == "version" || flag == "--version" || flag == "-V" => {
@@ -112,17 +85,13 @@ fn main() -> ExitCode {
             match (valid, path) {
                 (true, Some(path)) => run_command(command, path, modules, text, async_pack),
                 _ => {
-                    eprint!("{USAGE}");
+                    eprint_cli("usage", &[]);
                     ExitCode::from(2)
                 }
             }
         }
         [command, ..] => {
-            if let Some(suggestion) = suggest(command) {
-                eprintln!("I don't know `{command}`. Did you mean `tango {suggestion}`?");
-            } else {
-                eprintln!("I don't know `{command}`. Type `tango` for the menu.");
-            }
+            eprint_cli("unknown", &[command]);
             ExitCode::from(2)
         }
     }
@@ -202,37 +171,11 @@ fn render_diagnostic(path: &str, source: &str, diagnostic: &Diagnostic) -> Strin
     )
 }
 
-fn suggest(command: &str) -> Option<&'static str> {
-    let known = [
-        "run", "check", "new", "try", "watch", "fix", "explain", "help",
-    ];
-    known
-        .iter()
-        .copied()
-        .min_by_key(|k| distance(command, k))
-        .filter(|k| distance(command, k) <= 2)
-}
-fn distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i];
-        for j in 1..=b.len() {
-            cur.push(
-                (prev[j] + 1)
-                    .min(cur[j - 1] + 1)
-                    .min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1])),
-            );
-        }
-        prev = cur;
-    }
-    prev[b.len()]
-}
 fn guided_menu() -> ExitCode {
-    println!("TangoCode — what would you like to do?\n  1  Run my program (main.tc)\n  2  Start a new program\n  3  Try lines in the scratchpad\n  4  Explain an error code\nType a number, or just press Enter to see all commands:");
+    print_cli("menu", &[]);
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).is_err() || line.trim().is_empty() {
-        print!("{USAGE}");
+        print_cli("usage", &[]);
         return ExitCode::SUCCESS;
     }
     match line.trim() {
@@ -250,16 +193,10 @@ fn guided_menu() -> ExitCode {
             let _ = std::io::stdin().read_line(&mut c);
             explain(c.trim())
         }
-        other => match suggest(other) {
-            Some(s) => {
-                println!("Did you mean `tango {s}`?");
-                ExitCode::SUCCESS
-            }
-            None => {
-                print!("{USAGE}");
-                ExitCode::SUCCESS
-            }
-        },
+        other => {
+            print_cli("menu-choice", &[other]);
+            ExitCode::SUCCESS
+        }
     }
 }
 fn new_program(name: &str) -> ExitCode {
@@ -371,32 +308,15 @@ fn fix(path: &str) -> ExitCode {
     }
 }
 fn explain(code: &str) -> ExitCode {
-    match codes::explain_code(code) {
-        Some(text) => println!("{}: {text}", code.to_uppercase()),
-        None => println!(
-            "I don't have an explanation for `{code}` yet. The error message itself should say what to do."
-        ),
-    }
+    // The explanation text itself comes from the tango-syntax
+    // catalogue (single source); tools/cli.tc owns the wording
+    // around it, including the unknown-code line.
+    let explanation = codes::explain_code(code).unwrap_or("");
+    print_cli("explain", &[code, explanation]);
     ExitCode::SUCCESS
 }
 fn help_word(word: &str) -> ExitCode {
-    let text = match word {
-        "show" => "show(value) — displays a value. Example: show(\"Hello\")",
-        "define" => "define name = value — a value that never changes.",
-        "change" => "change name = value — a value that can change later with name = ...",
-        "function" => "function name(x: Int) -> Int { x * 2 } — final expression is the result.",
-        "prepare" | "start" | "stop" | "await" => {
-            "Tasks: define t = prepare work() / start t / match await t { ... } / stop t cancels."
-        }
-        "ask" => "ask(\"Question?\") — asks the user, gives Result<Text, Text>.",
-        _ => {
-            println!(
-                "No help page for `{word}` yet. Try: show, define, change, function, prepare, ask."
-            );
-            return ExitCode::SUCCESS;
-        }
-    };
-    println!("{text}");
+    print_cli("help", &[word]);
     ExitCode::SUCCESS
 }
 
@@ -453,12 +373,35 @@ fn build_for(platform: &str) -> ExitCode {
     }
 }
 
-/// Tools written in TangoCode, embedded so `tango format` and
-/// the `tango test` report run the exact tools/*.tc sources
-/// (0.111.0, ADR 0013) — no Rust copy to drift. The host only
-/// answers ask() and grants the one file the user named.
+/// Tools written in TangoCode, embedded so `tango format`,
+/// the `tango test` report and the CLI wording (usage, menu,
+/// help, explain, did-you-mean) run the exact tools/*.tc
+/// sources (0.111.0 format/test, Phase 2 cli.tc, ADR 0013) —
+/// no Rust copy to drift. The host only answers ask() and
+/// grants the one file the user named.
 const FORMAT_TOOL: &str = include_str!("../../../tools/format.tc");
 const TEST_TOOL: &str = include_str!("../../../tools/test.tc");
+const CLI_TOOL: &str = include_str!("../../../tools/cli.tc");
+
+/// One run of tools/cli.tc: mode first, then that mode's
+/// values, answered through ask() exactly like format/test.
+fn cli_lines(mode: &str, values: &[&str]) -> Vec<String> {
+    let mut answers = vec![mode.to_string()];
+    answers.extend(values.iter().map(|value| value.to_string()));
+    run_tool(CLI_TOOL, answers, std::path::PathBuf::from("."))
+}
+
+fn print_cli(mode: &str, values: &[&str]) {
+    for line in cli_lines(mode, values) {
+        println!("{line}");
+    }
+}
+
+fn eprint_cli(mode: &str, values: &[&str]) {
+    for line in cli_lines(mode, values) {
+        eprintln!("{line}");
+    }
+}
 
 struct ToolHost {
     answers: std::collections::VecDeque<String>,
