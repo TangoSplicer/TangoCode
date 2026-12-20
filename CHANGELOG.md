@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 — Phase 1 self-hosting spine
+- Checker in TangoCode (tools/checker.tc) parity 339 cases code+span+message; single-file semantics, Rust checker still runs. ADR 0031.
+- Iterative frontend depth to Rust 127 parens/prefix/calls; blocks 100, List 127, clean TC006 beyond.
+- Speed: release self-parse 2.106s to 0.825s median VM; deterministic async scheduler exact tests; coverage gate 90.0% lines / 88.45% regions.
+
 ## 1.0.0 — candidate (not tagged; Jason final APK + call owed)
 - 1.0 gate audit (ADR 0030): every roadmap Must item checked against evidence; shell/Android rule ticked with Jason refined APK rule; release gate remains open until final CI + Jason device check + call.
 - README status rewritten (was stale at an early slice); guide/spec refreshed to candidate; versions bumped to 1.0.0, Android versionCode 1000 so it installs over 0.113.0.
