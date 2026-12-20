@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.112.0 — Compiler front end in TangoCode
+- `tools/frontend.tc`: lexer + parser for the whole spec'd language, written in TangoCode; shows canonical tokens + AST or the error code for one file.
+- Parity test vs the Rust front end: all 28 repo .tc files (incl. frontend.tc parsing itself) + 17 valid + 28 invalid (each syntax code named) + 60 token-soup cases = 133 cases. Roadmap front-end Must ticked.
+- Rust remains the bootstrap that runs programs; checker/runtime stay Rust. Named gaps (ADR 0028): spans/wording, speed, nesting depth cap 64 vs Rust 128, exotic unicode whitespace.
+
 ## 0.111.0 — Comment lock, tools in TangoCode, shell shrink
 - Comments locked (ADR 0027, Jason 20 Dec): both `#` and `//`, `#` taught first; spec/guide/roadmap updated, CLI test covers both plus `#` inside text.
 - `tango format` now runs embedded tools/format.tc (no Rust copy); formatter also collapses blank-line runs and drops leading blanks, indentation untouched. `tango test` report wording from embedded tools/test.tc; host still runs the program (no eval). Same CLI tests plus blank-collapse/pass/fail cases.
