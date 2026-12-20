@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0 — Phase 3 everyday completeness
+- New stdlib in TangoCode: physics (Vec2/projectile/collision/ray), json (flat objects, honest scope), dates (civil calendar), random (seeded deterministic). Example examples/everyday.tc CI-run.
+- Scale proof apps/scale (9 files, 478 lines, diamond namespaces); packages not demanded, private-function inference re-deferred, ADR 0033.
+- Diagnostics: module parse errors attributed to the module file (was innocent main line); every CLI error hints `tango explain <code>`. First-error-only stays.
+
 ## 1.2.0 — Phase 2 runtime/memory/CLI/shell
 - Runtime in TangoCode (tools/runtime.tc) parity vs Rust on 72 table cases; excluded Float64/Angle/Duration/async/modules/host IO clean TC109, lower caps named. Rust runtime still runs programs.
 - Memory ADR 0032: host Arc refcounting, no tracing GC; 256MiB aggregate live-heap budget TC108 wired at large bindings/append, exact deep check near limit.
