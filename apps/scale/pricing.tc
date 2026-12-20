@@ -1,0 +1,42 @@
+# Pricing: subtotal, loyalty discount, delivery, then VAT on the
+# discounted goods. One module owns the order of those steps.
+use "money.tc" as money
+use "customers.tc" as customers
+use "orders.tc" as orders
+
+public define quote_valid_days = 7
+public define vat_included_in_prices = false
+
+public record Quote {
+  subtotal_pence: Int
+  discount_pence: Int
+  delivery_pence: Int
+  vat_pence: Int
+  total_pence: Int
+  discount_percent: Int
+}
+
+public function quote(order: orders.Order, person: customers.Customer) -> Result<Quote, Text> {
+  define subtotal = try orders.subtotal_pence(order)
+  define percent = customers.discount_percent(person)
+  define discount = money.percent_of(subtotal, percent)
+  define goods = subtotal - discount
+  define delivery = money.delivery_for(goods)
+  define vat = money.vat_on(goods)
+  success(Quote {
+    subtotal_pence: subtotal,
+    discount_pence: discount,
+    delivery_pence: delivery,
+    vat_pence: vat,
+    total_pence: goods + delivery + vat,
+    discount_percent: percent
+  })
+}
+
+public function explain(quoted: Quote) -> Text {
+  change text_out = "subtotal " + money.format_pence(quoted.subtotal_pence)
+  text_out = text_out + ", discount " + text(quoted.discount_percent) + "% -" + money.format_pence(quoted.discount_pence)
+  text_out = text_out + ", delivery " + money.format_pence(quoted.delivery_pence)
+  text_out = text_out + ", VAT " + text(money.vat_percent) + "% " + money.format_pence(quoted.vat_pence)
+  text_out + ", total " + money.format_pence(quoted.total_pence)
+}

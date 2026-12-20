@@ -1,0 +1,41 @@
+# Money is kept in whole pence everywhere in this app, so totals
+# are exact integers and never depend on decimal rounding.
+public define currency = "GBP"
+public define vat_percent = 20
+public define free_delivery_over_pence = 5000
+public define delivery_fee_pence = 395
+
+function two_digits(value: Int) -> Text {
+  if value < 10 { return "0" + text(value) }
+  text(value)
+}
+
+# 1234 pence -> "£12.34"; -250 pence -> "-£2.50".
+public function format_pence(pence: Int) -> Text {
+  change sign = ""
+  change amount = pence
+  if amount < 0 {
+    sign = "-"
+    amount = 0 - amount
+  }
+  define remainder = amount % 100
+  define pounds = Int((amount - remainder) / 100)
+  sign + "£" + text(pounds) + "." + two_digits(remainder)
+}
+
+# A whole-number percentage of an amount, rounded down to a penny.
+# Discounts and VAT both use this one rule, so they agree.
+public function percent_of(pence: Int, percent: Int) -> Int {
+  define scaled = pence * percent
+  define remainder = scaled % 100
+  Int((scaled - remainder) / 100)
+}
+
+public function vat_on(pence: Int) -> Int {
+  percent_of(pence, vat_percent)
+}
+
+public function delivery_for(subtotal_pence: Int) -> Int {
+  if subtotal_pence >= free_delivery_over_pence { return 0 }
+  delivery_fee_pence
+}

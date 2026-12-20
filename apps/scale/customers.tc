@@ -1,0 +1,41 @@
+# Customers and the loyalty rule. A customer's past spend decides
+# their discount; pricing.tc asks here instead of copying the rule.
+public define gold_spend_pence = 50000
+public define silver_spend_pence = 20000
+public define gold_discount_percent = 10
+public define silver_discount_percent = 5
+
+public record Customer {
+  code: Text
+  name: Text
+  town: Text
+  past_spend_pence: Int
+}
+
+public function customers() -> List<Customer> {
+  [
+    Customer { code: "C001", name: "Amelia Hart", town: "Brighouse", past_spend_pence: 62400 },
+    Customer { code: "C002", name: "Noah Iqbal", town: "Elland", past_spend_pence: 23150 },
+    Customer { code: "C003", name: "Priya Shah", town: "Huddersfield", past_spend_pence: 4800 },
+    Customer { code: "C004", name: "Tom Whelan", town: "Halifax", past_spend_pence: 51200 }
+  ]
+}
+
+public function find_customer(code: Text) -> Result<Customer, Text> {
+  for each person in customers() {
+    if person.code == code { return success(person) }
+  }
+  failure("unknown customer " + code)
+}
+
+public function tier(person: Customer) -> Text {
+  if person.past_spend_pence >= gold_spend_pence { return "gold" }
+  if person.past_spend_pence >= silver_spend_pence { return "silver" }
+  "standard"
+}
+
+public function discount_percent(person: Customer) -> Int {
+  if tier(person) == "gold" { return gold_discount_percent }
+  if tier(person) == "silver" { return silver_discount_percent }
+  0
+}

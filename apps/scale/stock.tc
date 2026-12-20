@@ -1,0 +1,94 @@
+# Stock levels. Stock is a value: reserving returns a new list,
+# so a failed order can never half-empty the shelves.
+use "catalogue.tc" as catalogue
+
+public define opening_day = "Monday"
+public define reorder_batch = 12
+
+public record StockLine {
+  sku: Text
+  quantity: Int
+}
+
+function line(sku: Text, quantity: Int) -> StockLine {
+  StockLine { sku: sku, quantity: quantity }
+}
+
+public function opening_stock() -> List<StockLine> {
+  [
+    line("TEA-100", 14),
+    line("OAT-050", 20),
+    line("HON-340", 5),
+    line("JAM-227", 9),
+    line("RIC-100", 25),
+    line("LEN-500", 7),
+    line("CHO-100", 11),
+    line("COF-250", 3)
+  ]
+}
+
+public function quantity_of(stock: List<StockLine>, sku: Text) -> Int {
+  for each entry in stock {
+    if entry.sku == sku { return entry.quantity }
+  }
+  0
+}
+
+public function total_units(stock: List<StockLine>) -> Int {
+  change total = 0
+  for each entry in stock { total = total + entry.quantity }
+  total
+}
+
+# Reserve every line, or none of them: the first shortage fails
+# the whole reservation and the caller's stock is untouched.
+public function reserve(stock: List<StockLine>, wanted: List<StockLine>) -> Result<List<StockLine>, Text> {
+  change updated = stock
+  for each request in wanted {
+    if request.quantity <= 0 {
+      return failure("quantity for " + request.sku + " must be above zero")
+    }
+    define available = quantity_of(updated, request.sku)
+    if available < request.quantity {
+      return failure("only " + text(available) + " of " + request.sku + " in stock, " + text(request.quantity) + " asked for")
+    }
+    change next: List<StockLine> = []
+    for each entry in updated {
+      if entry.sku == request.sku {
+        next = append(next, line(entry.sku, entry.quantity - request.quantity))
+      } else {
+        next = append(next, entry)
+      }
+    }
+    updated = next
+  }
+  success(updated)
+}
+
+public function restock(stock: List<StockLine>, sku: Text, quantity: Int) -> List<StockLine> {
+  change next: List<StockLine> = []
+  change found = false
+  for each entry in stock {
+    if entry.sku == sku {
+      next = append(next, line(entry.sku, entry.quantity + quantity))
+      found = true
+    } else {
+      next = append(next, entry)
+    }
+  }
+  if not found { next = append(next, line(sku, quantity)) }
+  next
+}
+
+# One plain sentence per product at or below its reorder level,
+# in catalogue order so the report is deterministic.
+public function reorder_notes(stock: List<StockLine>) -> List<Text> {
+  change notes: List<Text> = []
+  for each item in catalogue.products() {
+    define quantity = quantity_of(stock, item.sku)
+    if quantity <= item.reorder_level {
+      notes = append(notes, "reorder " + text(reorder_batch) + " x " + catalogue.describe(item) + " — " + text(quantity) + " left, reorder at " + text(item.reorder_level))
+    }
+  }
+  notes
+}

@@ -1,0 +1,34 @@
+# End-of-day reporting: what is left on the shelves and what it
+# is worth, in catalogue order every time.
+use "catalogue.tc" as catalogue
+use "money.tc" as money
+use "stock.tc" as stock
+
+public define report_title = "End of day"
+public define low_stock_warning = "needs reorder"
+
+public function stock_value_pence(levels: List<stock.StockLine>) -> Int {
+  change total = 0
+  for each item in catalogue.products() {
+    total = total + item.price_pence * stock.quantity_of(levels, item.sku)
+  }
+  total
+}
+
+public function closing_lines(levels: List<stock.StockLine>) -> List<Text> {
+  change lines: List<Text> = []
+  for each item in catalogue.products() {
+    define quantity = stock.quantity_of(levels, item.sku)
+    change line = catalogue.describe(item) + ": " + text(quantity) + " left"
+    if quantity <= item.reorder_level { line = line + " (" + low_stock_warning + ")" }
+    lines = append(lines, line)
+  }
+  lines
+}
+
+public function summary(levels: List<stock.StockLine>, accepted: Int, refused: Int, takings_pence: Int) -> Text {
+  change text_out = report_title + ": " + text(accepted) + " order(s) accepted, " + text(refused) + " refused, takings "
+  text_out = text_out + money.format_pence(takings_pence) + " " + money.currency
+  text_out = text_out + ", " + text(stock.total_units(levels)) + " unit(s) left worth "
+  text_out + money.format_pence(stock_value_pence(levels)) + " before VAT"
+}

@@ -1,0 +1,79 @@
+# Scale proof (Phase 3): a small shop's inventory and orders,
+# split across modules the way a real app would be. Every module
+# is used through its namespace, constants are public defines,
+# and nothing here touches files or the network — the same run
+# always prints the same report.
+#
+# Run from the repo root: tango run apps/scale/main.tc
+use "money.tc" as money
+use "catalogue.tc" as catalogue
+use "customers.tc" as customers
+use "stock.tc" as stock
+use "orders.tc" as orders
+use "pricing.tc" as pricing
+use "fulfilment.tc" as fulfilment
+use "report.tc" as report
+
+show(catalogue.shop_name + " — " + stock.opening_day + " orders (catalogue v" + text(catalogue.catalogue_version) + ", prices in " + money.currency + ", VAT " + text(money.vat_percent) + "%)")
+change levels = stock.opening_stock()
+show(text(length(catalogue.products())) + " products, " + text(stock.total_units(levels)) + " units on the shelves, worth " + money.format_pence(report.stock_value_pence(levels)) + " before VAT")
+define quote_days = pricing.quote_valid_days
+define free_over = money.format_pence(money.free_delivery_over_pence)
+define standard_fee = money.format_pence(money.delivery_fee_pence)
+show("free delivery over " + free_over + ", otherwise " + standard_fee + "; quotes valid " + text(quote_days) + " days")
+
+change accepted = 0
+change refused = 0
+change takings_pence = 0
+change van_units = 0
+
+for each order in orders.todays_orders() {
+  match customers.find_customer(order.customer_code) {
+    success(person) => {
+      match pricing.quote(order, person) {
+        success(quoted) => {
+          match stock.reserve(levels, orders.as_stock_lines(order)) {
+            success(updated) => {
+              levels = updated
+              accepted = accepted + 1
+              takings_pence = takings_pence + quoted.total_pence
+              van_units = van_units + orders.units_in(order)
+              show(fulfilment.delivery_label(order, person))
+              show("  " + pricing.explain(quoted))
+              match fulfilment.picking_notes(order) {
+                success(notes) => {
+                  for each note in notes { show("  " + note) }
+                }
+                failure(problem) => show("  picking failed: " + problem)
+              }
+              show("  picking about " + text(fulfilment.picking_minutes(order)) + " minutes")
+            }
+            failure(problem) => {
+              refused = refused + 1
+              show("order " + text(order.number) + " refused: " + problem)
+            }
+          }
+        }
+        failure(problem) => {
+          refused = refused + 1
+          show("order " + text(order.number) + " refused: " + problem)
+        }
+      }
+    }
+    failure(problem) => {
+      refused = refused + 1
+      show("order " + text(order.number) + " refused: " + problem)
+    }
+  }
+}
+
+if fulfilment.fits_in_van(van_units) {
+  show("delivery round: " + text(van_units) + " units, fits the van (" + text(fulfilment.van_capacity_units) + " max)")
+} else {
+  show("delivery round: " + text(van_units) + " units, needs a second trip (van holds " + text(fulfilment.van_capacity_units) + ")")
+}
+
+show(report.report_title + " stock:")
+for each line in report.closing_lines(levels) { show("  " + line) }
+for each note in stock.reorder_notes(levels) { show("  " + note) }
+show(report.summary(levels, accepted, refused, takings_pence))

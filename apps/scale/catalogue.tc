@@ -1,0 +1,45 @@
+# The catalogue: what the shop sells. Prices are in pence and
+# exclude VAT; pricing.tc adds VAT in one place.
+public define shop_name = "Brighouse Pantry"
+public define catalogue_version = 3
+
+public record Product {
+  sku: Text
+  name: Text
+  price_pence: Int
+  reorder_level: Int
+  aisle: Text
+}
+
+function product(sku: Text, name: Text, price_pence: Int, reorder_level: Int, aisle: Text) -> Product {
+  Product { sku: sku, name: name, price_pence: price_pence, reorder_level: reorder_level, aisle: aisle }
+}
+
+public function products() -> List<Product> {
+  [
+    product("TEA-100", "Yorkshire tea 80 bags", 349, 6, "A1"),
+    product("OAT-050", "Rolled oats 500g", 129, 8, "A2"),
+    product("HON-340", "Heather honey 340g", 625, 4, "B1"),
+    product("JAM-227", "Damson jam 227g", 275, 5, "B1"),
+    product("RIC-100", "Basmati rice 1kg", 189, 10, "A3"),
+    product("LEN-500", "Red lentils 500g", 145, 8, "A3"),
+    product("CHO-100", "Dark chocolate 100g", 210, 6, "C1"),
+    product("COF-250", "Ground coffee 250g", 495, 4, "A1")
+  ]
+}
+
+public function find_product(sku: Text) -> Result<Product, Text> {
+  for each item in products() {
+    if item.sku == sku { return success(item) }
+  }
+  failure("unknown sku " + sku)
+}
+
+public function price_of(sku: Text) -> Result<Int, Text> {
+  define item = try find_product(sku)
+  success(item.price_pence)
+}
+
+public function describe(item: Product) -> Text {
+  item.sku + " " + item.name + " (aisle " + item.aisle + ")"
+}

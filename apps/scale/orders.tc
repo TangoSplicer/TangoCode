@@ -1,0 +1,65 @@
+# Orders: what was asked for, by whom. An order knows its lines
+# and can price itself from the catalogue, but stock and payment
+# decisions live in stock.tc and pricing.tc.
+use "catalogue.tc" as catalogue
+use "stock.tc" as stock
+
+public define first_order_number = 1001
+public define max_lines_per_order = 20
+
+public record OrderLine {
+  sku: Text
+  quantity: Int
+}
+
+public record Order {
+  number: Int
+  customer_code: Text
+  lines: List<OrderLine>
+  note: Text
+}
+
+function line(sku: Text, quantity: Int) -> OrderLine {
+  OrderLine { sku: sku, quantity: quantity }
+}
+
+public function todays_orders() -> List<Order> {
+  [
+    Order { number: first_order_number, customer_code: "C001", lines: [line("TEA-100", 2), line("HON-340", 2), line("CHO-100", 3)], note: "leave at porch" },
+    Order { number: first_order_number + 1, customer_code: "C002", lines: [line("OAT-050", 4), line("RIC-100", 2), line("LEN-500", 2)], note: "" },
+    Order { number: first_order_number + 2, customer_code: "C003", lines: [line("COF-250", 6), line("JAM-227", 2)], note: "gift wrap" },
+    Order { number: first_order_number + 3, customer_code: "C004", lines: [line("TEA-100", 1), line("COF-250", 2), line("JAM-227", 4), line("CHO-100", 2)], note: "" }
+  ]
+}
+
+public function units_in(order: Order) -> Int {
+  change total = 0
+  for each entry in order.lines { total = total + entry.quantity }
+  total
+}
+
+public function subtotal_pence(order: Order) -> Result<Int, Text> {
+  if length(order.lines) == 0 { return failure("order " + text(order.number) + " has no lines") }
+  if length(order.lines) > max_lines_per_order {
+    return failure("order " + text(order.number) + " has more than " + text(max_lines_per_order) + " lines")
+  }
+  change total = 0
+  for each entry in order.lines {
+    if entry.quantity <= 0 {
+      return failure("quantity for " + entry.sku + " must be above zero")
+    }
+    define price = try catalogue.price_of(entry.sku)
+    total = total + price * entry.quantity
+  }
+  success(total)
+}
+
+# The same lines in the shape stock.tc reserves, so main does not
+# translate between two modules by hand.
+public function as_stock_lines(order: Order) -> List<stock.StockLine> {
+  change wanted: List<stock.StockLine> = []
+  for each entry in order.lines {
+    wanted = append(wanted, stock.StockLine { sku: entry.sku, quantity: entry.quantity })
+  }
+  wanted
+}
