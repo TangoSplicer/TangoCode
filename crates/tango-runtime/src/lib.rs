@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+pub mod memory;
 use tango_syntax::{
     codes, parse, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt,
     TypeName, UnaryOp,
@@ -729,6 +730,8 @@ struct Interpreter<'s, 'e> {
     tasks: Vec<Arc<TaskState>>,
     scope: &'s std::thread::Scope<'s, 'e>,
     scheduler: Arc<Scheduler<'e>>,
+    budget: memory::MemoryBudget,
+    retained: Arc<Mutex<memory::Reservation>>,
 }
 
 /// Execute a checked program.
@@ -852,6 +855,10 @@ fn execute_with_globals_scheduled<'a>(
     let functions = Arc::new(functions);
     let host: SharedHost = Arc::new(Mutex::new(host));
     std::thread::scope(|scope| {
+        let budget = memory::MemoryBudget::new();
+        let retained = Arc::new(Mutex::new(
+            budget.try_reserve(0, "program").expect("zero reservation"),
+        ));
         let mut interpreter = Interpreter {
             globals,
             functions,
@@ -860,6 +867,8 @@ fn execute_with_globals_scheduled<'a>(
             tasks: Vec::new(),
             scope,
             scheduler,
+            budget,
+            retained,
         };
         let mut scopes: Scopes = vec![HashMap::new()];
         let mut result = Ok(());
@@ -891,6 +900,100 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     .get(name)
                     .cloned()
             })
+    }
+
+    fn estimate_value(
+        value: &Value,
+        seen: &mut std::collections::HashSet<usize>,
+        cap: usize,
+    ) -> usize {
+        let mut total = 0usize;
+        let mut stack = vec![value.clone()];
+        while let Some(v) = stack.pop() {
+            total = total.saturating_add(std::mem::size_of::<Value>());
+            if total > cap {
+                return total;
+            }
+            match v {
+                Value::Text(t) => total = total.saturating_add(t.len()),
+                Value::List(items) => {
+                    if seen.insert(Arc::as_ptr(&items) as usize) {
+                        stack.extend(items.iter().cloned());
+                    }
+                }
+                Value::Record(name, fields) => {
+                    total = total.saturating_add(name.len());
+                    for (n, f) in fields {
+                        total = total.saturating_add(n.len());
+                        stack.push(f);
+                    }
+                }
+                Value::Map(entries) => {
+                    for (k, val) in entries {
+                        stack.push(k);
+                        stack.push(val);
+                    }
+                }
+                Value::Success(x) | Value::Failure(x) | Value::Some(x) => stack.push(*x),
+                Value::Closure { captured, .. } => {
+                    for scope in captured {
+                        for (_, f) in scope {
+                            stack.push(f);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        total
+    }
+    fn check_retained(&self, scopes: &Scopes, span: Span) -> Result<(), Diagnostic> {
+        let cap = self.budget.limit();
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0usize;
+        {
+            let globals = self.globals.lock().unwrap_or_else(|e| e.into_inner());
+            for v in globals.values() {
+                total = total.saturating_add(Self::estimate_value(v, &mut seen, cap));
+                if total > cap {
+                    break;
+                }
+            }
+        }
+        if total <= cap {
+            for scope in scopes {
+                for v in scope.values() {
+                    total = total.saturating_add(Self::estimate_value(v, &mut seen, cap));
+                    if total > cap {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
+        retained
+            .resize(total, "program")
+            .map_err(|e| Diagnostic::new(codes::MEMORY_LIMIT, e.to_string(), span))
+    }
+    fn check_if_large(&self, value: &Value, scopes: &Scopes, span: Span) -> Result<(), Diagnostic> {
+        let mut seen = std::collections::HashSet::new();
+        let est = Self::estimate_value(value, &mut seen, self.budget.limit());
+        if est > 1_000_000 {
+            let current = self
+                .retained
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bytes();
+            // Fast path: approximate charge; exact deep check
+            // only near the limit (avoids O(n^2) on appends).
+            if current.saturating_add(est) <= self.budget.limit() {
+                let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = retained.resize(current.saturating_add(est), "program");
+            } else {
+                self.check_retained(scopes, span)?;
+            }
+        }
+        Ok(())
     }
 
     /// Deterministic `wait`: advance the virtual clock,
@@ -966,6 +1069,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 tasks: Vec::new(),
                 scope: self.scope,
                 scheduler: self.scheduler.clone(),
+                budget: self.budget.clone(),
+                retained: self.retained.clone(),
             };
             let mut handler_scopes = timer.captured.clone();
             let fired = handler.execute_block(&timer.body, &mut handler_scopes, &timer.host);
@@ -1023,6 +1128,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 tasks: Vec::new(),
                 scope: self.scope,
                 scheduler: self.scheduler.clone(),
+                budget: self.budget.clone(),
+                retained: self.retained.clone(),
             };
             task.call_function(
                 &pending.name,
@@ -1252,6 +1359,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     Some(ty) => promote(value, ty.clone()),
                     None => value,
                 };
+                let large = value.clone();
                 if top_level {
                     self.globals
                         .lock()
@@ -1263,6 +1371,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         .expect("a scope exists")
                         .insert(name.clone(), value);
                 }
+                self.check_if_large(&large, scopes, statement.span())?;
                 Ok(Flow::Normal)
             }
             Stmt::Assign {
@@ -1312,12 +1421,13 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                             return Err(memory_limit(*name_span, "list"));
                                         }
                                         if let Some(vec) = Arc::get_mut(list) {
-                                            vec.push(item);
+                                            vec.push(item.clone());
                                             done = true;
                                         }
                                     }
                                 }
                                 if done {
+                                    self.check_if_large(&item, scopes, *name_span)?;
                                     return Ok(Flow::Normal);
                                 }
                                 // Shared with an alias: fall through to
@@ -1353,9 +1463,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         .cloned();
                     if let Some(existing) = existing {
                         let value = if matches!(existing, Value::Decimal(_)) {
-                            promote(value, TypeName::Decimal)
+                            promote(value.clone(), TypeName::Decimal)
                         } else {
-                            value
+                            value.clone()
                         };
                         self.globals
                             .lock()
@@ -1363,6 +1473,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             .insert(name.clone(), value);
                     }
                 }
+                self.check_if_large(&value, scopes, *name_span)?;
                 Ok(Flow::Normal)
             }
             Stmt::FieldAssign {
@@ -1751,6 +1862,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         continue;
                     }
                     let scheduler = self.scheduler.clone();
+                    let budget = self.budget.clone();
+                    let retained = self.retained.clone();
                     scope.spawn(move || loop {
                         let mut waited = 0u64;
                         while waited < millis {
@@ -1772,6 +1885,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             tasks: Vec::new(),
                             scope,
                             scheduler: scheduler.clone(),
+                            budget: budget.clone(),
+                            retained: retained.clone(),
                         };
                         let mut handler_scopes = captured.clone();
                         if interpreter
@@ -1864,6 +1979,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                 });
                         } else {
                             let scheduler = self.scheduler.clone();
+                            let budget = self.budget.clone();
+                            let retained = self.retained.clone();
                             scope.spawn(move || {
                                 let mut interpreter = Interpreter {
                                     globals,
@@ -1873,6 +1990,8 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                     tasks: Vec::new(),
                                     scope,
                                     scheduler,
+                                    budget,
+                                    retained,
                                 };
                                 let result = interpreter.call_function(&name, args, span, &host);
                                 let _ = sender.send(result);
@@ -4324,6 +4443,16 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_heap_budget_is_tc108() {
+        // Each text/list is individually legal; together they
+        // pass the 256MiB live budget (ADR 0032).
+        let (result, _) = run(
+            "change s = \"0123456789\"\nchange i = 0\nwhile i < 18 { s = s + s\ni = i + 1 }\nchange xs: List<Text> = []\nchange j = 0\nwhile j < 120 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
+        );
+        assert_eq!(result.expect_err("aggregate cap").code, codes::MEMORY_LIMIT);
+    }
+
+    #[test]
     fn file_sandbox_bounds_and_symlinks() {
         struct FileHost {
             root: std::path::PathBuf,
@@ -4548,7 +4677,7 @@ mod tests {
         for (source, code) in [
             ("show(\"a\" + 1)", "TC204"),
             ("function f() -> Int { \"x\" }\nshow(f())", "TC210"),
-            ("change xs = []\nshow(first(xs))", "TC215"),
+            ("change xs: List<Text> = []\nshow(first(xs))", "TC215"),
         ] {
             let (result, _) = run(source);
             assert!(format!("{:?}", result.expect_err(source)).contains(code));
@@ -4835,7 +4964,7 @@ mod tests {
                 "this match forgets the `none` case",
             ),
             (
-                "change xs = []\nshow(first(xs))",
+                "change xs: List<Text> = []\nshow(first(xs))",
                 "TC215",
                 "a Result cannot be shown directly",
             ),
@@ -6600,6 +6729,190 @@ mod tests {
             ">".repeat(31)
         );
         assert_eq!(checker_run(&types, &dir), checker_expected(&types));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Runtime in TangoCode (Phase 2 slice, tools/runtime.tc):
+    // the checker phase copied from tools/checker.tc, then a
+    // tree-walking interpreter over the encoded AST. Parity
+    // is output lines exact against run_source, with a
+    // diagnostic rendered as the same final
+    // "error TCxxx at L:C <message>" line runtime.tc shows,
+    // so output before a runtime error is compared too.
+    // The table covers the supported subset named in the
+    // runtime.tc header plus parse, semantic and runtime
+    // errors and the loop, depth and text caps (whose
+    // internal limits are lower than Rust, with identical
+    // code, span and message). Unsupported features and
+    // the fuel cap are asserted clean separately below,
+    // not as parity: Rust runs those programs.
+    fn runtime_expected(source: &str) -> String {
+        let mut host = RecordingHost::default();
+        let result = run_source(source, &mut host);
+        let mut lines = host.lines;
+        if let Err(diagnostic) = result {
+            let (line, col) = diagnostic.span.line_col(source);
+            lines.push(format!(
+                "error {} at {line}:{col} {}",
+                diagnostic.code, diagnostic.message
+            ));
+        }
+        lines.join("\n")
+    }
+
+    fn runtime_run(source: &str, dir: &std::path::Path) -> String {
+        struct RuntimeHost {
+            lines: Vec<String>,
+            answers: std::collections::VecDeque<String>,
+            root: std::path::PathBuf,
+        }
+        impl Host for RuntimeHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn ask(&mut self, _prompt: &str) -> Option<String> {
+                self.answers.pop_front()
+            }
+            fn allow_files(&self) -> bool {
+                true
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        std::fs::write(dir.join("input.tc"), source).expect("write runtime parity input");
+        let mut host = RuntimeHost {
+            lines: Vec::new(),
+            answers: vec!["input.tc".to_string()].into(),
+            root: dir.to_path_buf(),
+        };
+        let runtime = include_str!("../../../tools/runtime.tc");
+        match run_source(runtime, &mut host) {
+            Ok(()) => host.lines.join("\n"),
+            Err(diagnostic) => format!(
+                "runtime itself failed: {diagnostic:?}\n{}",
+                host.lines.join("\n")
+            ),
+        }
+    }
+
+    #[test]
+    fn tangocode_runtime_matches_rust_on_table() {
+        let dir = std::env::temp_dir().join(format!("tango-runtime-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("runtime parity temp dir");
+        let cases: &[&str] = &[
+            // Values, arithmetic and text.
+            "define name = \"Jason\"\nchange score = 2 + 3 * 4\nshow(name)\nshow(score)\nscore = score + 1\nshow(\"Hi {name}, {score}\")\n",
+            "show(2 + 3 * 4 - 10 / 4)\nshow(17 % 5)\nshow(-17 % 5)\nshow(17 % -5)\nshow(-(3 + 4))\nshow(1000000 * 1000000)\n",
+            "show(0.1 + 0.2)\nshow(1.50 + 2.25)\nshow(2.5 * 4)\nshow(7 / 2)\nshow(1 / 3)\nshow(2 / 3)\nshow(10 / 3)\nshow(1.5e3)\nshow(percent(50))\nshow(percent(12.5))\n",
+            "show(\"a\" + \"b\" + \"c\")\nshow(\"{{literal}} and {1 + 2}\")\nshow(\"line\\nnext\\ttab \\\"quoted\\\" \\\\\")\ndefine who = \"world\"\nshow(\"hello {who} {length(who)}\")\n",
+            "function noisy(flag: Bool) -> Bool { show(\"called\")\n flag }\nshow(false and noisy(true))\nshow(true or noisy(false))\nshow(true and noisy(true))\nshow(not false)\n",
+            "show(1 < 1.5)\nshow(2 == 2.0)\nshow(2 != 2.5)\nshow(\"apple\" < \"banana\")\nshow(\"b\" >= \"b\")\nshow(true == false)\nshow(true != false)\n",
+            "show(9223372036854775807)\nshow(9223372036854775807 - 9223372036854775807)\nshow(123456789.123456789 * 9)\nshow(1 / 7)\nshow(355 / 113)\n",
+            "show(length(\"héllo\"))\nshow(upper(\"héllo\"))\nshow(split(\"héllo\", \"\"))\nshow(join(split(\"a,b,c\", \",\"), \"-\"))\n",
+            // Bindings, branches and loops.
+            "define x = 1\nif true { define x = 2\n show(x) }\nshow(x)\nchange y = 1\nif true { y = 2 }\nshow(y)\n",
+            "change score = 85\nif score >= 90 { show(\"A\") } else if score >= 80 { show(\"B\") } else { show(\"C\") }\nif score < 50 { show(\"low\") } else { show(\"ok\") }\n",
+            "change total = 0\nchange i = 0\nwhile i < 20 { i = i + 1\n if i % 3 == 0 { continue }\n if i > 15 { break }\n total = total + i }\nshow(total)\nshow(i)\n",
+            "change total = 0\nfor each item in [1, 2, 3, 4] { total = total + item }\nshow(total)\nfor each x in [3] { define x = 4\n show(x) }\n",
+            "change total = 0\nchange i = 0\nwhile i < 500 { total = total + i\n i = i + 1 }\nshow(total)\nchange xs: List<Int> = []\nchange j = 0\nwhile j < 20 { xs = append(xs, j * j)\n j = j + 1 }\nshow(xs)\nshow(length(xs))\n",
+            "change out = \"\"\nfor each word in [\"a\", \"bb\", \"ccc\"] { out = out + word + \".\" }\nshow(out)\nchange grid = 0\nfor each row in [1, 2, 3] { for each col in [10, 20] { if col == 20 { break }\n grid = grid + row + col } }\nshow(grid)\n",
+            // Functions, recursion and closures.
+            "show(double(21))\nshow(quadruple(1))\nfunction double(score: Int) -> Int { score * 2 }\nfunction quadruple(score: Int) -> Int { double(double(score)) }\n",
+            "function fib(n: Int) -> Int { if n < 2 { return n }\n fib(n - 1) + fib(n - 2) }\nshow(fib(12))\n",
+            "function is_even(n: Int) -> Bool { if n == 0 { return true }\n is_odd(n - 1) }\nfunction is_odd(n: Int) -> Bool { if n == 0 { return false }\n is_even(n - 1) }\nshow(is_even(20))\nshow(is_odd(20))\n",
+            "function sign(n: Int) -> Text { if n < 0 { return \"neg\" }\n if n == 0 { return \"zero\" }\n \"pos\" }\nfunction greet() -> Unit { show(\"hi\")\n return }\nshow(sign(-1))\nshow(sign(0))\nshow(sign(9))\ngreet()\n",
+            "define base = 10\ndefine add = function(x: Int) -> Int { x + base }\nshow(add(1))\nshow(add(2))\n",
+            "change count = 0\ndefine bump = function(x: Int) -> Int { count = count + x\n count }\nshow(bump(1))\nshow(bump(2))\nshow(count)\n",
+            "function make_counter() -> Function<(Int) -> Int> { change count = 100\n function(x: Int) -> Int { count = count + x\n count } }\ndefine counter = make_counter()\nshow(counter(1))\nshow(counter(1))\n",
+            "function adder(base: Int) -> Function<(Int) -> Int> { function(x: Int) -> Int { x + base } }\ndefine add5 = adder(5)\ndefine add9 = adder(9)\nshow(add5(1))\nshow(add9(1))\n",
+            "show(filter([1, 2, 3, 4], function(x: Int) -> Bool { x % 2 == 0 }))\nshow(map([1, 2, 3], function(x: Int) -> Text { text(x * x) }))\n",
+            "function apply(f: Function<(Int) -> Int>) -> Int { f(4) + 1 }\nshow(apply(function(n: Int) -> Int { n * 3 }))\n",
+            "function apply2(f: Function<(Int) -> Int>, v: Int) -> Int { f(v) }\nshow(apply2(function(n: Int) -> Int { n + 1 }, 41))\n",
+            "change fns: List<Function<(Int) -> Int>> = []\nfor each x in [1, 2, 3] { fns = append(fns, function(y: Int) -> Int { x + y }) }\ndefine first_fn = fns[0]\ndefine last_fn = fns[2]\nshow(first_fn(10))\nshow(last_fn(10))\n",
+            "define fact = function(n: Int) -> Int { if n <= 1 { return 1 }\n n * fact(n - 1) }\nshow(fact(6))\n",
+            "function make() -> List<Int> { [10, 20, 30] }\nrecord Person { name: Text, age: Int }\nfunction make_person() -> Person { Person { name: \"Jen\", age: 30 } }\nshow(make()[1])\nshow(make_person().name)\n",
+            "function f() -> Int { if true { \"hi\" } else { \"yo\" } }\nshow(f())\n",
+            // Lists, maps and records.
+            "define xs = [3, 1, 2]\nshow(xs)\nshow(xs[0])\nshow(length(xs))\nshow(append(xs, 4))\nshow(contains(xs, 1))\nshow(contains(xs, 9))\nshow(reverse(xs))\nshow(sort(xs))\nshow(xs)\n",
+            "change xs = [1, 2, 3]\ndefine ys = xs\nxs[0] = 9\nshow(xs)\nshow(ys)\nxs = append(xs, 4)\nshow(xs)\nshow(ys)\n",
+            "show(sort([\"pear\", \"apple\", \"fig\"]))\nshow(sort([2.5, 1.25, 3.75]))\nshow(reverse(sort([3, 1, 2])))\n",
+            "define ages = {\"Jason\": 36, \"Jen\": 30}\nshow(ages)\nshow(length(ages))\nshow(keys(ages))\nshow(has(ages, \"Jen\"))\nshow(has(ages, \"Maggie\"))\nshow(put(ages, \"Maggie\", 3))\nshow(ages)\nmatch ages[\"Jason\"] { success(v) => show(v) failure(e) => show(e) }\nmatch ages[\"Nobody\"] { success(v) => show(v) failure(e) => show(e) }\n",
+            "define scores = {2: \"two\", 1: \"one\", 2: \"TWO\"}\nshow(scores)\nshow(scores == {1: \"one\", 2: \"TWO\"})\ndefine flags = {true: \"yes\", false: \"no\"}\nmatch flags[true] { success(v) => show(v) failure(e) => show(e) }\n",
+            "record Person { name: Text, age: Int }\nchange p = Person { name: \"Jason\", age: 36 }\ndefine q = p\np.age = 37\nshow(p)\nshow(q)\nshow(p.name)\nshow(p == Person { age: 37, name: \"Jason\" })\nshow(match p { Person { name: n, age: a } => n + text(a) })\n",
+            "record Point { x: Int, y: Int }\ndefine points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]\nshow(points)\nshow(points[1].y)\ndefine nested = [[1, 2], [3, 4]]\nshow(nested[1][0])\ndefine table = [{\"a\": 1}, {\"a\": 2}]\nmatch table[1][\"a\"] { success(v) => show(v) failure(e) => show(e) }\n",
+            "show([1, 2] == [1, 2])\nshow([1, 2] != [2, 1])\nshow({\"a\": 1, \"b\": 2} == {\"b\": 2, \"a\": 1})\ndefine a: Option<Int> = some(1)\ndefine b: Option<Int> = none\nshow(a == b)\nshow(a != b)\ndefine r: Result<Int, Text> = success(1)\ndefine s: Result<Int, Text> = failure(\"no\")\nshow(r == s)\n",
+            "define xs: List<Decimal> = [1, 2.5]\nshow(xs)\nshow(contains(xs, 1))\nshow(contains(xs, 2))\ndefine price: Decimal = 2\nshow(price + 1)\nfunction half(x: Decimal) -> Decimal { x / 2 }\nshow(half(5))\nfunction whole() -> Decimal { return 3 }\nshow(whole())\nchange amount = 1.5\namount = 2\nshow(amount)\n",
+            "show([])\ndefine empty_map: Map<Text, Int> = {}\nshow(empty_map)\nshow(\"\")\nshow(length(\"\"))\ndefine empty_list: List<Text> = []\nshow(length(empty_list))\n",
+            // Result, Option, match and try.
+            "function parse(flag: Bool) -> Result<Int, Text> { if flag { return success(42) }\n failure(\"no\") }\nmatch parse(true) { success(v) => show(v) failure(e) => show(e) }\nmatch parse(false) { success(v) => show(v) failure(e) => show(e) }\n",
+            "function inner() -> Result<Int, Text> { success(20) }\nfunction outer() -> Result<Int, Text> { define v = try inner()\n success(v + 1) }\nmatch outer() { success(v) => show(v) failure(e) => show(e) }\n",
+            "function inner() -> Result<Int, Text> { failure(\"broken\") }\nfunction outer() -> Result<Int, Text> { show(\"before\")\n define v = try inner()\n show(\"after\")\n success(v + 1) }\nmatch outer() { success(v) => show(v) failure(e) => show(e) }\n",
+            "function find(flag: Bool) -> Option<Int> { if flag { return some(42) } else { return none } }\nshow(match find(true) { some(v) => v none => 0 })\nshow(match find(false) { some(v) => v none => 0 })\ndefine nested: Option<Option<Int>> = some(none)\nshow(match nested { some(inner) => match inner { some(v) => v none => 99 } none => 0 })\n",
+            "define xs = [10, 20, 30]\nmatch first(xs) { success(v) => show(v) failure(e) => show(e) }\nmatch last(xs) { success(v) => show(v) failure(e) => show(e) }\ndefine empty: List<Int> = []\nmatch first(empty) { success(v) => show(v) failure(e) => show(e) }\ndefine head: Option<Int> = maybe_first(xs)\nmatch head { some(v) => show(v) none => show(0) }\ndefine tail: Option<Int> = maybe_last(empty)\nmatch tail { some(v) => show(v) none => show(0) }\n",
+            "define xs = [1, 2, 3]\nmatch remove(xs, 1) { success(v) => show(v) failure(e) => show(e) }\nmatch remove(xs, 9) { success(v) => show(v) failure(e) => show(e) }\nmatch replace(xs, 0, 9) { success(v) => show(v) failure(e) => show(e) }\nmatch replace(xs, -1, 9) { success(v) => show(v) failure(e) => show(e) }\nshow(xs)\n",
+            "define maybe: Option<Int> = some(7)\nmatch maybe { some(v) => { show(v + 1) } none => { show(0) } }\nmatch maybe { _ => show(\"any\") }\ndefine result: Result<Int, Text> = failure(\"bad\")\nshow(match result { success(v) => text(v) failure(e) => e })\n",
+            // Text and conversion builtins.
+            "show(split(\"a,b,,c\", \",\"))\nshow(join([\"a\", \"b\"], \", \"))\nshow(trim(\"  hi  \"))\nshow(upper(\"hi\"))\nshow(lower(\"HI\"))\nshow(starts_with(\"hello\", \"he\"))\nshow(ends_with(\"hello\", \"lo\"))\nshow(contains(\"hello\", \"ell\"))\nshow(replace(\"hello\", \"l\", \"L\"))\nshow(replace(\"hello\", \"\", \"x\"))\nshow(length(\"hello\"))\n",
+            "match parse_int(\" 42 \") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_int(\"4.5\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\"1.50\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\"nope\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\".5\") { success(v) => show(v) failure(e) => show(e) }\n",
+            "show(text(42))\nshow(text(1.50))\nshow(text(true))\nshow(text([1, 2]))\nshow(Int(2.0))\nshow(Decimal(2))\nshow(Decimal(2) + 0.5)\n",
+            "function trim(x: Int) -> Int { x + 1 }\nshow(trim(1))\ndefine length = 3\nshow(length)\n",
+            "show(\"list {[1, 2]} bool {true} dec {1.50}\")\nrecord P { x: Int }\ndefine p = P { x: 1 }\nshow(\"record {p}\")\n",
+            // Errors: parse and semantic (no output), then
+            // runtime (output before the error is kept).
+            "show(1 < 2 < 3)\n",
+            "show(\"unclosed)\n",
+            "show(1)\nshow(unknown)\n",
+            "define x: Int = \"hi\"\nshow(x)\n",
+            "define x = 1\nx = 2\n",
+            "define x: Result<Int, Text> = success(1)\nmatch x { success(v) => show(v) }\n",
+            "show(1)\ndefine x = 1 / 0\nshow(x)\n",
+            "show(1 % 0)\n",
+            "show(9223372036854775807 + 1)\n",
+            "show(3037000500 * 3037000500)\n",
+            "change x = 0 - 9223372036854775807 - 1\nshow(-x)\n",
+            "define xs = [1, 2]\nshow(xs[0])\nshow(xs[2])\n",
+            "define xs = [1, 2]\nshow(xs[-1])\n",
+            "change xs = [1, 2]\nxs[5] = 9\nshow(xs)\n",
+            "show(Int(1.5))\n",
+            "record P { name: Text }\ndefine p = P { name: \"Jason\", extra: unknown }\nshow(p)\n",
+            // Caps and depth.
+            "while true { }\n",
+            "function f(n: Int) -> Int { f(n + 1) }\nshow(f(0))\n",
+            "define f = function(n: Int) -> Int { f(n + 1) }\nshow(f(0))\n",
+            "change s = \"x\"\nwhile length(s) < 20000000 { s = s + s }\nshow(length(s))\n",
+            "function down(n: Int) -> Int { if n == 0 { return 0 }\n down(n - 1) }\nshow(down(30))\n",
+        ];
+        assert!(
+            cases.len() >= 60,
+            "runtime parity table should stay broad: {}",
+            cases.len()
+        );
+        for source in cases {
+            assert_eq!(
+                runtime_run(source, &dir),
+                runtime_expected(source),
+                "runtime parity: {source:?}"
+            );
+        }
+        // Unsupported features are a clean TC109 naming the
+        // feature, never a crash or a silent wrong answer.
+        // These are not parity cases: Rust runs them.
+        for source in [
+            "show(Float64(1))\n",
+            "show(pi)\n",
+            "match ask(\"Name: \") { success(v) => show(v) failure(e) => show(e) }\n",
+            "use stdlib text\nshow(1)\n",
+            "function work() -> Int { 42 }\ndefine task = prepare work()\nshow(1)\n",
+            "show(sin(degrees(30)))\n",
+        ] {
+            let output = runtime_run(source, &dir);
+            assert!(
+                output.contains("error TC109 at ")
+                    && output.contains("not supported by tools/runtime.tc"),
+                "unsupported should be a clean TC109: {source:?} -> {output}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
