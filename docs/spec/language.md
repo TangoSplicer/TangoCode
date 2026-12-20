@@ -1,43 +1,233 @@
-# TangoCode language specification (start)
+# TangoCode language specification
 
-Status: **started 0.103.0, not complete.** This is the stability-phase
-spec the roadmap requires; sections marked TODO are not yet frozen
-and must not be relied on. Where this disagrees with live code and
-tests, code wins and this file is fixed in the same slice.
+Status: **complete for the 1.0 Must list at 0.110.0** (grammar,
+types, every word, every diagnostic code with an example), except
+comment spelling, which is Jason's undecided call: `#` and `//`
+both lex today and neither is frozen as the taught form. Where
+this disagrees with live code and tests, code wins and this file
+is fixed in the same slice. Semantics are frozen by this spec
+plus the ADRs in `docs/decisions/`; changing a rule here needs an
+ADR, not a quiet edit.
+
+## Grammar
+
+```
+program     := statement*
+statement   := use | public? (function | record | define)
+             | define | change | allow | if | while | for-each
+             | return | break | continue
+             | name "=" expr | name "[" expr "]" "=" expr
+             | name "." name "=" expr | expr
+use         := "use" (text | "stdlib" name) ("as" name)?
+define      := "define" name (":" type)? "=" expr
+change      := "change" name (":" type)? "=" expr
+allow       := "allow" "files"
+function    := "function" name "(" params? ")" "->" type block
+record      := "record" name "{" (name ":" type ","?)* "}"
+if          := "if" expr block ("else" block)?
+while       := "while" expr block
+for-each    := "for" "each" name "in" expr block
+return      := "return" expr?
+block       := "{" statement* "}"
+params      := name ":" type ("," name ":" type)*
+type        := "Int" | "Decimal" | "Float64" | "Text" | "Bool"
+             | "Unit" | "Angle" | "Duration" | name
+             | "List<" type ">" | "Map<" type "," type ">"
+             | "Result<" type "," type ">" | "Option<" type ">"
+             | "Task<" type ">"
+             | "Function<(" (type ("," type)*)? ")" "->" type ">"
+expr        := or
+or          := and ("or" and)*
+and         := not ("and" not)*
+not         := "not" not | comparison
+comparison  := additive (("=="|"!="|"<"|"<="|">"|">=") additive)?
+               (* comparisons never chain: TC016 *)
+additive    := term (("+"|"-") term)*
+term        := unary (("*"|"/"|"%") unary)*
+unary       := "-" unary | postfix
+postfix     := primary ( "[" expr "]" | "." name )*
+primary     := integer | decimal | text | "true" | "false" | name
+             | name "(" args? ")" | "(" expr ")"
+             | "[" (expr ("," expr)*)? "]"
+             | "{" (expr ":" expr ("," expr ":" expr)*)? "}"
+             | name "{" (name ":" expr ("," name ":" expr)*)? "}"
+             | "success" "(" expr ")" | "failure" "(" expr ")"
+             | "some" "(" expr ")" | "none" | "try" expr
+             | "prepare" expr | "start" expr | "stop" expr
+             | "await" expr
+             | "match" expr "{" branch+ "}"
+             | "function" "(" params? ")" "->" type block
+             | "when" expr block
+branch      := pattern "=>" (expr | block)
+pattern     := "success" "(" name ")" | "failure" "(" name ")"
+             | "some" "(" name ")" | "none"
+             | name "{" (name ":" name ("," name ":" name)*)? "}"
+             | "_"
+args        := expr ("," expr)*
+```
+
+Statements end at a newline or `;` (semicolons optional). Names
+are ASCII letters, digits and `_`, not starting with a digit.
+Integer literals may use `_` separators; decimal literals are
+exact (see Types) and may use exponent form. Text is double-quoted
+with escapes `\n \t \" \\` only (anything else TC011) and
+interpolation `"Hello {name}"` (`{{`/`}}` are literal braces).
+Comments run to end of line; `#` and `//` both lex — **spelling
+undecided, Jason's call, not frozen here.**
+
+An `if`/`else` as a function's final statement gives the branch
+values as the result; `if` is not a general expression elsewhere.
 
 ## Words
 
-`define` (never changes), `change` (may change), `show(value)`,
-`ask("...")`, `function name(x: Int) -> Int { ... }` (final
-expression is the result; `return` exits early), `if`/`else`,
-`while`, `for each`, `break`, `continue`, `match` with `=>`,
-`success`/`failure`, `some`/`none`, `try`, `when`, tasks
-`prepare`/`start`/`stop`/`await`, `use "file.tc"`, `use stdlib text`,
-`public` (function/record/define), `record`, `allow files`, `and`/`or`/`not`, `true`/`false`.
-Comments: `#` and `//` both lex — spelling decision still Jason's,
-not frozen. TODO: full grammar productions.
+`define` (never changes; reassigning is TC202), `change` (may
+change with `name = ...`), `show(value)` (exactly one value,
+gives Unit), `ask("...")` (Result<Text, Text>), `function`,
+`return`, `if`/`else`, `while`, `for each x in list`, `break`,
+`continue`, `match`/`=>`, `success`/`failure`, `some`/`none`,
+`try`, `when every(duration) { ... }` / `when after(duration)`,
+tasks `prepare`/`start`/`stop`/`await`, `use`, `public`,
+`record`, `allow files`, `and`/`or`/`not` (short-circuit),
+`true`/`false`. Reserved words cannot be names. `each`, `in`,
+`as`, `every`, `after`, `allow`, `files`, `stdlib` are plain
+names recognised only in those positions.
 
-## Types
+## Types and values
 
-Int (checked, overflow is TC101, never wraps), Decimal (exact,
-division always Decimal), Float64 (explicit only, no silent mixing),
-Text (interpolation `"Hello {name}"`), Bool, List, Map (Text/Int
-keys), records, Result<T, E>, Option<T>, Angle (degrees/radians),
-Duration, Unit. No silent lossy conversion. Equality by contents
-incl. Result/Option/Angle/Duration (0.101.0); functions/tasks/Unit
-cannot be compared (TC204). Function type `Function<(Int) -> Int>` (0.105.0, ADR 0024): locals infer, function contracts explicit, private inference deferred past 1.0.
+- `Int`: checked 64-bit; overflow is TC101, never wraps.
+- `Decimal`: exact scaled integer (28 significant digits,
+  half-to-even rounding where a result cannot be exact);
+  division `/` always gives Decimal; `7 / 2` is `3.5`, never 3.
+  Int promotes to Decimal exactly in mixed arithmetic and in
+  direct comparison (`1 == 1.0` is true).
+- `Float64`: explicit only (`Float64(x)`, `pi`, `e`); never mixes
+  silently with Int/Decimal in arithmetic; NaN/infinity are
+  diagnostics or failure Results, never values. Display is
+  friendly (12 significant digits); the stored value is exact
+  binary floating point.
+- `Text`, `Bool`, `Unit` (result of `show`/`wait`; not a stored
+  value), `Angle` (only via `degrees(x)`/`radians(x)`; `sin(30)`
+  is a type error teaching `degrees(30)`), `Duration` (only via
+  `seconds(x)`/`milliseconds(x)`).
+- `List<T>`, `Map<K, V>` (K is Text or Int), records (named
+  fields), `Result<T, E>`, `Option<T>`, `Task<T>`,
+  `Function<(...) -> ...>`.
+- Locals infer their type from the first value; annotations are
+  checked. Function/closure parameters and results are always
+  written (ADR 0024; private-function inference deferred past
+  1.0). Empty list/map need an expected type from annotation or
+  context. No silent lossy conversion; `Int(x)`/`Decimal(x)`/
+  `Float64(x)` convert numbers only, checked (TC106).
+- Lists/maps/records are values: `append`, `put`, index/field
+  assignment give a new value; aliases never change.
+- Indexing is checked (TC107); map lookup gives a Result.
 
-## Modules (0.104.0, ADR 0023)
+## Equality (verified complete 0.110.0)
 
-`use "helpers.tc"` imports public function/record/define names
-flat; private names are unreachable. `use "helpers.tc" as helpers`
-namespaces them (`helpers.double(...)`, `helpers.limit`,
-`helpers.Person` type/value/pattern); `use stdlib text as words`
-likewise. Same file under two namespaces = two copies; same
-namespace merges once. No re-export; parent imports resolve
-beside the importing file. Module top level: use/function/
-record/define only (TC223); constants immutable, evaluated in
-file order; flat clash TC222.
+`==`/`!=` compare by contents, recursively, for Int, Decimal,
+Float64, Text, Bool, Angle, Duration, List, Map, records,
+Result and Option. Map entry order and record field order are
+writing order, not meaning: `{"a": 1, "b": 2} == {"b": 2, "a": 1}`
+and `P { b: 2, a: 1 } == P { a: 1, b: 2 }` are both true
+(fixed 0.110.0; previously false). Direct Int/Decimal comparison
+mixes; nested mixing does not silently widen (`[1] == [1.0]` is
+TC204 — write both sides the same type). Functions, tasks and
+Unit have no honest equality, even nested in a list/map/record/
+Result/Option: TC204, never a misleading always-false. Ordering
+`<` etc. works for Int, Decimal, Float64 and Text only.
+
+## Result, Option, match, try
+
+`success(v)`/`failure(e)` need a full `Result<T, E>` expected
+type (TC212); `some(v)`/`none` need `Option<T>` (TC228). A
+Result/Option cannot be dropped or shown (TC215/TC229): `match`
+it exhaustively (missing case TC214, wrong family TC213) or pass
+it on. `try expr` inside a Result-returning function returns the
+failure unchanged; error types must match exactly (TC216).
+Simple absence is Option (`maybe_first`/`maybe_last`); failure
+with a reason is Result (`first`/`last`/`remove`) — ADR 0025.
+
+## Functions and closures
+
+Forward references and mutual recursion work. The final
+expression is the result; `return` exits early; a missing or
+wrong-typed result is TC210. Closures capture by value at
+creation. A stored closure's type is written
+`Function<(Int) -> Int>`; Unit parameters are rejected, Unit
+results allowed. Call depth limit 256 (TC103).
+
+## Modules (ADR 0023)
+
+`use "helpers.tc"` at the top of the file imports its `public`
+function/record/define names flat; private names are unreachable.
+`use "helpers.tc" as helpers` namespaces them
+(`helpers.double(...)`, `helpers.limit`, `helpers.Person` as
+type, value and pattern); `use stdlib text as words` likewise.
+`public define` is an immutable exported constant; module
+top level is use/function/record/define only (TC223), constants
+evaluate in file order. Same file under two namespaces is two
+copies; same namespace merges once. No re-export. Parent-folder
+imports resolve beside the importing file. Cycles TC220,
+missing TC219, flat clash TC222, use-not-at-top TC224,
+100 modules / depth 32 TC225. No packages or registry before 1.0.
+
+## Tasks and events
+
+`prepare work()` makes an unstarted `Task<T>` (arguments
+evaluated now); `start t` schedules it; `await t` gives
+`Result<T, Text>` and never implicitly starts; `stop t` cancels
+cooperatively. Stopped/failed/never-started/already-awaited are
+failure values, not crashes; a result is single-use (TC227 for
+misuse such as double start). `wait(seconds(3))` pauses.
+`when every(d) { ... }` / `when after(d) { ... }` subscribe and
+give a handle `stop` ends; a handler fault ends the subscription.
+Program exit stops tasks. No deterministic scheduler is promised
+(async tests use real short waits; see docs/coverage.md).
+
+## Files and permission
+
+File built-ins work only after `allow files` in the program and
+the user's agreement when asked; denied or undeclared is a
+failure value, never a crash. Paths are plain relative names or
+subfolders inside the program folder; absolute, drive, UNC,
+backslash, `..` and any symlink component are refused (ADR
+0026). Read/append refuse past the text cap before loading or
+growing. `file_exists` is true for regular files only. This is
+a guardrail for the user's own programs, not a claim of
+sandboxing untrusted code (docs/security/threat-model.md).
+
+## Built-in words
+
+Output/input: `show`, `ask`, `text(value)`.
+Numbers: `Int`/`Decimal`/`Float64` conversions, `percent`,
+`power`, `square_root`, `log10`, `ln`, `exp` (Result<Float64,
+Text>), `sin`/`cos`/`tan` (Angle -> Float64), `asin`/`acos`/
+`atan` (Result<Angle, Text>), `round`, `floor`, `absolute`,
+`degrees`, `radians`, `in_degrees`, `in_radians`, `pi`, `e`.
+Lists/maps/text: `length`, `append`, `contains`, `keys`, `has`,
+`put`, `sort` (Int/Decimal/Text lists), `replace` (list ->
+Result, text -> Text), `first`/`last` (Result), `maybe_first`/
+`maybe_last` (Option), `reverse`, `remove` (Result), `filter`,
+`map`, `split`, `join`, `trim`, `upper`, `lower`, `starts_with`,
+`ends_with`, `parse_int`, `parse_decimal`.
+Time/tasks: `seconds`, `milliseconds`, `wait`.
+Files: `read_file`, `write_file`, `append_file`, `file_exists`
+(Result<Text, Text> except `file_exists` Bool).
+A user definition shadows a built-in of the same name.
+
+## Standard library (written in TangoCode)
+
+`use stdlib text`: `shout`, `whisper`, `repeat_text`,
+`count_words`, `characters`, `title_case`, `is_blank`, `lines`,
+`words`. `use stdlib collections`: `sum_list`, `average_list`,
+`largest`, `smallest`, `count_if`, `doubled`, `positives`,
+`reversed_numbers`, `maybe_largest`, `maybe_smallest`,
+`sum_decimals`, `reversed_text`. `use stdlib maths`: `square`,
+`cube`, `is_even`, `is_odd`, `clamp`, `factorial`, `sign`.
+`use stdlib screen`: `page`, `heading`, `paragraph`, `button`
+(HTML-escaped). `use stdlib game`: `canvas`, `clear`,
+`rectangle`, `circle`, `text`, `beep`, `frame`. Every stdlib
+module is example-tested in CI.
 
 ## Bounds (tested, ADR 0026)
 
@@ -45,29 +235,76 @@ Loop 1,000,000 iterations and fuel 50,000,000 statements per
 run/tap (TC102), call depth 256 (TC103), parser nesting 128
 (TC006), list/map 1,000,000 items and text 10,000,000 bytes per
 value (TC108 — a growth guard, not a total heap budget; nested
-values can sum past one cap), modules 100/depth 32 (TC225).
-Files only after `allow files` + agreement: plain relative
-names/subfolders in the program folder; absolute, drive, UNC,
-backslash, `..` and any symlink component refused (0.107.0);
-read/append refuse past the text cap before loading/growing;
-refusal is a failure value, never a crash. Malformed input gives
-a diagnostic, never a panic (fuzz-proven 0.102.0). Android JNI
-externs never unwind into the JVM. Not claimed: sandboxing
-untrusted code (residual risks: docs/security/threat-model.md).
+values can sum past one cap), modules 100/depth 32 (TC225),
+bounded `ask` input. Malformed input gives a diagnostic, never
+a panic (fuzz-proven 0.102.0). Android JNI externs never unwind
+into the JVM. Residual risks are named in the threat model
+(TOCTOU, per-value not total heap, per-task fuel).
 
 ## Diagnostics
 
-First error only. Every code: TC001, TC002, TC003, TC004, TC005, TC006, TC007, TC008, TC009, TC010, TC011, TC012, TC013, TC014, TC015, TC016, TC017, TC018, TC019, TC101, TC102, TC103, TC104, TC105, TC106, TC107, TC108, TC109, TC201, TC202, TC203, TC204, TC205, TC206, TC207, TC208, TC209, TC210, TC211, TC212, TC213, TC214, TC215, TC216, TC217, TC218, TC219, TC220, TC221, TC222, TC223, TC224, TC225, TC226, TC227, TC228, TC229.
-Full plain explanations and retired marks: docs/errors.md
-(`tango explain <code>` prints the same text).
+First error only, with file/line/column and a caret. Every code
+below is explainable with `tango explain <code>`; the plain
+explanation text lives in docs/errors.md and `codes::CATALOGUE`
+(single source, test-kept in step). Retired codes are never
+raised again but stay explainable forever.
 
-## TODO before this spec can freeze
-
-Grammar productions;
-stdlib surface per module; async/task semantics detail; comment
-spelling; guide v0.3 refresh to match.
-
-
-0.106.0: `maybe_first`/`maybe_last` return `Option<T>` for simple absence; `first`/`last`/`remove` keep `Result` where the reason matters. `reverse(list)` is generic. Collections: `maybe_largest`, `maybe_smallest`, `sum_decimals`, `reversed_text` (ADR 0025).
-
-0.107.0: security bounds stated/tested incl. symlink sandbox (ADR 0026).
+| Code | Example that raises it |
+|---|---|
+| TC001 | `show(2 & 3)` |
+| TC002 | `show(99999999999999999999999)` |
+| TC003 | `define x =` |
+| TC004 | extra writing after program end (retained) |
+| TC005 | `show(1` |
+| TC006 | expression nested past 128 |
+| TC007 | `define = 1` |
+| TC008 | `define x 1` |
+| TC009 | `show(1) 2` |
+| TC010 | `show("open)` |
+| TC011 | `show("\q")` |
+| TC012 | `show 1` |
+| TC013 | a reserved word used as a statement |
+| TC014 | `if true show(1)` |
+| TC015 | `if true { show(1)` |
+| TC016 | `show(1 < 2 < 3)` |
+| TC017 | `define x: = 1` |
+| TC018 | `function f(x Int) -> Int { x }` |
+| TC019 | `show(1.2.3)` |
+| TC101 | `show(9223372036854775807 + 1)` |
+| TC102 | `while true { }` past the step limit |
+| TC103 | recursion past depth 256 |
+| TC104 | `show(1 / 0)` |
+| TC105 | square root / log domain via built-ins |
+| TC106 | `show(Int(9999999999999999999.0))` |
+| TC107 | `define xs = [1]\nshow(xs[5])` |
+| TC108 | a list/map/text grown past its cap |
+| TC109 | internal host failure (a TangoCode bug) |
+| TC201 | `show(nope)` |
+| TC202 | `define x = 1` then `x = 2` |
+| TC203 | `define x = 1` then `define x = 2` |
+| TC204 | `show([1] == [1.0])` |
+| TC205 | `show(1, 2)` |
+| TC206 | `define x = 1\nshow(x())` |
+| TC207 | `break` outside a loop |
+| TC208 | `if 1 { show(1) }` |
+| TC209 | `return 1` outside a function |
+| TC210 | `function f() -> Int { "x" }` |
+| TC211 | `show(sin(30))` |
+| TC212 | `define r = success(1)` |
+| TC213 | `match 5 { some(x) => x none => 0 }` |
+| TC214 | `match r { success(x) => x }` |
+| TC215 | showing or dropping a Result |
+| TC216 | `try` outside a Result function |
+| TC217 | retired: experimental pack |
+| TC218 | retired: modules experimental |
+| TC219 | `use "missing.tc"` |
+| TC220 | two modules using each other |
+| TC221 | retired: text experimental |
+| TC222 | two flat modules exporting one name |
+| TC223 | `change` at module top level |
+| TC224 | `use` after other statements |
+| TC225 | over 100 modules / depth 32 |
+| TC226 | retired: async experimental |
+| TC227 | starting a task twice |
+| TC228 | `define a = none` |
+| TC229 | showing or dropping an Option |
