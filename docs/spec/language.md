@@ -1,9 +1,9 @@
 # TangoCode language specification
 
-Status: **complete for the 1.0 Must list at 0.110.0** (grammar,
-types, every word, every diagnostic code with an example), except
-comment spelling, which is Jason's undecided call: `#` and `//`
-both lex today and neither is frozen as the taught form. Where
+Status: **complete for the 1.0 Must list at 0.111.0** (grammar,
+types, every word, every diagnostic code with an example).
+Comment spelling is locked by ADR 0027 (Jason, 20 Dec 2026):
+both `#` and `//`, with `#` taught first. Where
 this disagrees with live code and tests, code wins and this file
 is fixed in the same slice. Semantics are frozen by this spec
 plus the ADRs in `docs/decisions/`; changing a rule here needs an
@@ -72,8 +72,10 @@ Integer literals may use `_` separators; decimal literals are
 exact (see Types) and may use exponent form. Text is double-quoted
 with escapes `\n \t \" \\` only (anything else TC011) and
 interpolation `"Hello {name}"` (`{{`/`}}` are literal braces).
-Comments run to end of line; `#` and `//` both lex — **spelling
-undecided, Jason's call, not frozen here.**
+Comments run to end of line. Both spellings are locked
+(ADR 0027): `#` is taught first and used in examples and new
+code; `//` is also valid for familiarity. Neither nests, and
+inside text both are ordinary characters.
 
 An `if`/`else` as a function's final statement gives the branch
 values as the result; `if` is not a general expression elsewhere.
