@@ -1,0 +1,177 @@
+# CLI wording in TangoCode (Phase 2 CLI shrink, ADR 0013):
+# usage, guided-menu, help-word and explain wording, plus the
+# did-you-mean suggestion, live here. `tango` runs this exact
+# tool embedded (the format/test pattern); the Rust host keeps
+# only process, filesystem and terminal edges, and passes the
+# error-code explanation text from the tango-syntax catalogue
+# (its single source) so explanations cannot drift.
+#
+# Protocol: the host answers ask() in order — first the mode
+# (usage, menu, explain, help, unknown or menu-choice), then
+# that mode's values. Every show() is one line the host prints.
+function show_usage() -> Unit {
+  show("TangoCode — a beginner-approachable programming language (early development)")
+  show("")
+  show("Usage:")
+  show("  tango                    Guided menu (just type tango)")
+  show("  tango new <name>         Start a new program that already runs")
+  show("  tango run [file.tc]      Run a program (finds main.tc itself)")
+  show("  tango check [file.tc]    Check without running")
+  show("  tango try                Scratchpad: type lines, see results")
+  show("  tango watch [file.tc]    Re-run whenever the file changes")
+  show("  tango fix [file.tc]      Apply the safe fix an error suggests")
+  show("  tango explain <code>     Explain an error code, e.g. tango explain TC202")
+  show("  tango help <word>        Help for a word, e.g. tango help show")
+  show("  tango benchmark        Time the language on this device")
+  show("  tango build for linux  Build for linux, windows or android")
+  show("  tango help             Show this help")
+  show("  tango version          Show the version")
+  show("")
+  show("Trying an experimental pack: tango run file.tc trying text")
+  show("")
+  show("Example program:")
+  show("  define name = \"Jason\"")
+  show("  change score = 2 + 3 * 4")
+  show("  show(name)")
+  show("  show(score)")
+}
+
+function show_menu() -> Unit {
+  show("TangoCode — what would you like to do?")
+  show("  1  Run my program (main.tc)")
+  show("  2  Start a new program")
+  show("  3  Try lines in the scratchpad")
+  show("  4  Explain an error code")
+  show("Type a number, or just press Enter to see all commands:")
+}
+
+function smaller(a: Int, b: Int) -> Int {
+  if a < b {
+    return a
+  }
+  b
+}
+
+# Edit distance, the same measure the Rust host used: a
+# suggestion must be within 2 edits, and the first known
+# command wins a tie.
+function distance(a: Text, b: Text) -> Int {
+  define left = split(a, "")
+  define right = split(b, "")
+  if a == "" {
+    return length(right)
+  }
+  if b == "" {
+    return length(left)
+  }
+  change prev: List<Int> = []
+  change j = 0
+  while j <= length(right) {
+    prev = append(prev, j)
+    j = j + 1
+  }
+  change i = 1
+  while i <= length(left) {
+    change cur: List<Int> = [i]
+    change k = 1
+    while k <= length(right) {
+      change cost = 0
+      if left[i - 1] != right[k - 1] {
+        cost = 1
+      }
+      cur = append(cur, smaller(smaller(prev[k] + 1, cur[k - 1] + 1), prev[k - 1] + cost))
+      k = k + 1
+    }
+    prev = cur
+    i = i + 1
+  }
+  prev[length(right)]
+}
+
+function suggestion(command: Text) -> Text {
+  define known = ["run", "check", "new", "try", "watch", "fix", "explain", "help"]
+  change best = ""
+  change best_distance = 3
+  for each word in known {
+    define d = distance(command, word)
+    if d < best_distance {
+      best = word
+      best_distance = d
+    }
+  }
+  best
+}
+
+match ask("Mode: ") {
+  success(mode) => {
+    if mode == "usage" {
+      show_usage()
+    } else if mode == "menu" {
+      show_menu()
+    } else if mode == "explain" {
+      match ask("Code: ") {
+        success(code) => {
+          match ask("Explanation: ") {
+            success(explanation) => {
+              if explanation == "" {
+                show("I don't have an explanation for `" + code + "` yet. The error message itself should say what to do.")
+              } else {
+                show(upper(code) + ": " + explanation)
+              }
+            }
+            failure(problem) => show(problem)
+          }
+        }
+        failure(problem) => show(problem)
+      }
+    } else if mode == "help" {
+      match ask("Word: ") {
+        success(word) => {
+          if word == "show" {
+            show("show(value) — displays a value. Example: show(\"Hello\")")
+          } else if word == "define" {
+            show("define name = value — a value that never changes.")
+          } else if word == "change" {
+            show("change name = value — a value that can change later with name = ...")
+          } else if word == "function" {
+            show("function name(x: Int) -> Int {{ x * 2 }} — final expression is the result.")
+          } else if word == "prepare" or word == "start" or word == "stop" or word == "await" {
+            show("Tasks: define t = prepare work() / start t / match await t {{ ... }} / stop t cancels.")
+          } else if word == "ask" {
+            show("ask(\"Question?\") — asks the user, gives Result<Text, Text>.")
+          } else {
+            show("No help page for `" + word + "` yet. Try: show, define, change, function, prepare, ask.")
+          }
+        }
+        failure(problem) => show(problem)
+      }
+    } else if mode == "unknown" {
+      match ask("Command: ") {
+        success(command) => {
+          define found = suggestion(command)
+          if found == "" {
+            show("I don't know `" + command + "`. Type `tango` for the menu.")
+          } else {
+            show("I don't know `" + command + "`. Did you mean `tango " + found + "`?")
+          }
+        }
+        failure(problem) => show(problem)
+      }
+    } else if mode == "menu-choice" {
+      match ask("Command: ") {
+        success(command) => {
+          define found = suggestion(command)
+          if found == "" {
+            show_usage()
+          } else {
+            show("Did you mean `tango " + found + "`?")
+          }
+        }
+        failure(problem) => show(problem)
+      }
+    } else {
+      show_usage()
+    }
+  }
+  failure(problem) => show(problem)
+}

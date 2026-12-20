@@ -1919,6 +1919,7 @@ function split_top(value: Text, separator: Text) -> List<Text> {
   }
   change depth = 0
   change current = ""
+  change previous = ""
   for each letter in split(value, "") {
     if letter == separator and depth == 0 {
       parts = append(parts, trim(current))
@@ -1927,9 +1928,10 @@ function split_top(value: Text, separator: Text) -> List<Text> {
       if letter == "<" or letter == "(" or letter == "[" {
         depth = depth + 1
       }
-      if letter == ">" or letter == ")" or letter == "]" {
+      if (letter == ">" and previous != "-") or letter == ")" or letter == "]" {
         depth = depth - 1
       }
+      previous = letter
       current = current + letter
     }
   }
