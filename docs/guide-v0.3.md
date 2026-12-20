@@ -60,9 +60,12 @@ woven in, less reliance last. Done: equality, fuzz/examples,
 error catalogue, modules minimum, inference decision, stdlib
 minimum, security bounds, spec/guide, coverage. Left on the
 Must list: shell tests green in CI every slice + device proof
-rule, compiler front end in TangoCode, then the 1.0 gate.
+rule, then the 1.0 gate.
 Done 0.111.0: comment lock, format/test tools in TangoCode,
-calculator page generated from screen.tc.
+calculator page generated from screen.tc. Done 0.112.0:
+lexer/parser in TangoCode (tools/frontend.tc) at canonical
+tokens+AST+error-code parity with Rust on 133 cases incl.
+parsing itself; Rust stays bootstrap (ADR 0028).
 No 1.0 yet. After 1.0: packages, dynamic objects, user
 generics/overloads, native/JIT, 3D after 2D is genuinely good,
 CLA before any outside contribution, trademark, licence change.
@@ -75,4 +78,4 @@ failure — shortcuts never again; 0.80 `//` comments beside `#`
 0.97 own Android host after breadcrumb panic proof, taps work;
 0.98 consistent signing; 0.99-0.100 Breakout; 0.101-0.107
 stability slices; 0.108 lives heading fix; 0.109 game-over
-reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell shrink.
+reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell shrink; 0.112 front end in TangoCode.
