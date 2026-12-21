@@ -4,6 +4,7 @@
 - User programs are now parsed, checked and executed by TangoCode itself: tools/runtime.tc (lexer/parser/checker/interpreter, 9,960 lines) runs every program through the thin Rust host driver (crates/tango-runtime/src/driver.rs, ADR 0034). No Rust fallback runs a user program; Rust is bootstrap/host only (process, filesystem, sandbox/consent, module supply, timers/threads, shell/JNI).
 - Runtime completeness: modules with privacy/namespaces/diamond/per-file attribution, Float64/Angle/Duration + maths, host ask/files, async prepare/start/stop/await + when, session taps. No TC109 unsupported paths; interpreted caps match Rust-era limits, host limits scaled for the embedded runtime.
 - CLI run/check/try/watch/fix/test/benchmark/menu and shell Session (calculator/Breakout) switched; structured diagnostics with file/caret/hint and exit codes; module-diagnostic render panic fixed.
+- Coverage gate: runtime lib.rs floors met by 3 new branch tests (Decimal/Value/Host, bootstrap interpreter, sandbox/files/async), floors not lowered; Decimal i128::MIN abs-overflow panic fixed.
 - Honest cost: meta-circular speed (everyday check ~4.7s release VM; Breakout frame far above 50ms budget), real-mode async cooperative, session watchdog with reset recovery. Test builds optimised ([profile.test] opt-level 2) because the suite is now meta-circular.
 
 ## 1.3.0 — Phase 3 everyday completeness
