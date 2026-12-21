@@ -47,6 +47,18 @@ A green CI run proves the APK built and was uploaded. It does
 not prove it updates, installs, or opens — those are separate
 claims, proven only on the phone.
 
+Since 1.4.1 CI builds the native library with
+`cargo apk build --lib --release` (a debug .so made taps take
+seconds). cargo-apk's release profile refuses to build without
+a signing key, but its APK is intermediate only and discarded —
+only `libtango_shell.so` is copied into the Gradle APK. CI
+therefore generates a throwaway keystore on the runner for
+cargo-apk (`CARGO_APK_RELEASE_KEYSTORE` /
+`CARGO_APK_RELEASE_KEYSTORE_PASSWORD`). That throwaway key never
+signs the shipped APK: Gradle signing above (secrets, or the
+ephemeral-debug fallback) is unchanged, and the log prints the
+shipped APK's certificate for checking.
+
 ### Jason's one-time steps: create the keystore and add the secrets
 
 You create and guard this key. If you lose it, no future build
