@@ -5031,7 +5031,11 @@ mod tests {
         let mut game = Session::start(source, &mut host).expect("start");
         game.tap("start", &mut host).unwrap();
         assert!(host.lines.last().unwrap().contains("Score 0 Lives 3"));
+        let lines_before = host.lines.len();
         game.tap("down:right", &mut host).unwrap();
+        // Input taps set state only: no redraw, so a button
+        // press never queues a full scene draw (1.5.1).
+        assert_eq!(host.lines.len(), lines_before);
         // Fixed timestep: 8ms accumulates without moving, the
         // next 8ms runs exactly one 16ms step (hero 40 -> 44).
         game.tap("frame:8", &mut host).unwrap();
