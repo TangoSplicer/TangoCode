@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.3.0"
+version = "1.4.0"
 edition = "2021"
 license = "MIT"
 
@@ -16,3 +16,10 @@ license = "MIT"
 # Keep release builds small and quick to produce on Termux.
 # Optimisation level is Cargo's default (3); runtime speed is the
 # first performance priority, so it is not traded away here.
+
+[profile.test]
+# 1.4.0 switch-over: user programs run through the TangoCode
+# runtime, so the suite is meta-circular and debug builds take
+# hours. Optimise test builds; assertions stay on.
+opt-level = 2
+debug = 0

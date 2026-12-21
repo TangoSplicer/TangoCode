@@ -2,19 +2,21 @@
 
 A general-purpose, beginner-approachable but advanced-capable programming
 language for scripting, Linux and Windows desktop software and Android
-applications. Development is Termux-first; Rust is the bootstrap that runs
-programs today, with stdlib, tools and the lexer/parser also written in
-TangoCode itself.
+applications. Development is Termux-first. Since 1.4.0 the front end,
+checker and runtime that run user programs are written in TangoCode
+itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
+executes that runtime and keeps the process, filesystem, sandbox and
+shell boundaries (ADR 0034).
 
-> **Status: 1.0.0 candidate** (not tagged until final CI, device
-> check and Jason's call). The language is specified in
+> **Status: 1.4.0 switch-over** (local; CI and Jason device check owed
+> before tagging). The language is specified in
 > `docs/spec/language.md` and frozen for 1.0: define/change,
 > functions and closures, records, lists/maps, Result/Option/match/try,
 > exact Decimal + explicit Float64, modules, async
 > prepare/start/stop/await, `allow files` with a symlink-safe sandbox,
 > and a plain-words CLI. Proofs: scientific calculator, notes app,
 > Android APK (own Kotlin host, consistent signing), Breakout 2D game.
-> Known limits are named in `docs/decisions/0030-1-0-gate-audit.md`.
+> Known limits are named in `docs/decisions/0034-complete-switch-over.md`.
 
 ## Try it
 

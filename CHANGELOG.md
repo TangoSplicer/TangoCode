@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — Complete switch-over (Phase 4; old Phase 4 onwards shifted later)
+- User programs are now parsed, checked and executed by TangoCode itself: tools/runtime.tc (lexer/parser/checker/interpreter, 9,960 lines) runs every program through the thin Rust host driver (crates/tango-runtime/src/driver.rs, ADR 0034). No Rust fallback runs a user program; Rust is bootstrap/host only (process, filesystem, sandbox/consent, module supply, timers/threads, shell/JNI).
+- Runtime completeness: modules with privacy/namespaces/diamond/per-file attribution, Float64/Angle/Duration + maths, host ask/files, async prepare/start/stop/await + when, session taps. No TC109 unsupported paths; interpreted caps match Rust-era limits, host limits scaled for the embedded runtime.
+- CLI run/check/try/watch/fix/test/benchmark/menu and shell Session (calculator/Breakout) switched; structured diagnostics with file/caret/hint and exit codes; module-diagnostic render panic fixed.
+- Honest cost: meta-circular speed (everyday check ~4.7s release VM; Breakout frame far above 50ms budget), real-mode async cooperative, session watchdog with reset recovery. Test builds optimised ([profile.test] opt-level 2) because the suite is now meta-circular.
+
 ## 1.3.0 — Phase 3 everyday completeness
 - New stdlib in TangoCode: physics (Vec2/projectile/collision/ray), json (flat objects, honest scope), dates (civil calendar), random (seeded deterministic). Example examples/everyday.tc CI-run.
 - Scale proof apps/scale (9 files, 478 lines, diamond namespaces); packages not demanded, private-function inference re-deferred, ADR 0033.
