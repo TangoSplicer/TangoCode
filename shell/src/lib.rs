@@ -62,14 +62,14 @@ pub fn emberfall_html_with_status(status: &str) -> String {
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Emberfall</title>\
-         <style>body{{font-family:sans-serif;margin:1rem;text-align:center}}canvas{{background:purple;width:90vw;max-width:360px;touch-action:none}}.status{{color:gray}}button{{font-size:1.3rem;padding:1rem 1.2rem;margin:.3rem;touch-action:none}}</style>\
+         <style>body{{font-family:sans-serif;margin:0;text-align:center;background:purple;color:white}}h1{{margin:.4rem;font-size:1.4rem}}canvas{{background:purple;width:100vw;max-width:480px;touch-action:none;display:block;margin:auto}}.status{{color:lightgray;margin:.2rem}}button{{font-size:1.2rem;padding:.9rem 0;border-radius:.6rem;touch-action:none;user-select:none;-webkit-user-select:none}}.top{{display:flex;gap:.5rem;justify-content:center;padding:.4rem}}.top button{{width:42vw;max-width:200px}}.pad{{display:flex;justify-content:space-between;align-items:center;padding:.5rem}}.move{{display:flex;gap:.5rem}}.move button{{width:22vw;max-width:110px;height:4.5rem}}.jump{{width:30vw;max-width:150px;height:4.5rem}}h2{{margin:.2rem;font-size:1.1rem}}</style>\
          <h1>Emberfall</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
-         <div><button id=left>Left</button><button onclick=\"startGame()\">Start</button><button id=jump>Jump</button><button id=right>Right</button></div>\
+         <div class=top><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('pause')\">Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div>\
          <p class=status id=status>{status}</p>\
-         <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
-         window.tangoAck=function(){{busy=false;if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
-         var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},16)}}}}\
+         <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;var pendingButtons=[];function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}if(busy&&l.indexOf('frame:')!=0){{pendingButtons.push(l);return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
+         window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
+         var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
          function hold(id,name){{var b=document.getElementById(id);b.addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('down:'+name)}});['pointerup','pointerleave','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(){{sendTap('up:'+name)}})}})}}\
          hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
@@ -697,7 +697,9 @@ mod tests {
         assert!(html.contains("Emberfall") && html.contains("startGame()"));
         assert!(html.contains("hold('left','left')") && html.contains("down:jump"));
         assert!(html.contains("ArrowRight") && html.contains("up:drag"));
-        assert!(html.contains("setInterval") && html.contains("},16)"));
+        assert!(html.contains("setInterval") && html.contains("},33)"));
+        assert!(html.contains("class=pad") && html.contains("class=jump"));
+        assert!(html.contains("pendingButtons.push(l)"), "{html}");
         // 1.4.1: frame/drag never queue behind a slow tap.
         assert!(html.contains("pendingFrameMs=Math.min(100"), "{html}");
         // 1.4.2: frame wins the ack over a pending drag, so a
@@ -739,7 +741,8 @@ mod tests {
             "{score_script}"
         );
         assert!(draw_script("draw:text 10 25 white Score evil Lives 2").is_none());
-        assert!(tap_script(&mut session, "drag:300").contains("fillRect"));
+        // 1.5.1: input taps set state only, no redraw.
+        assert!(tap_script(&mut session, "drag:300").contains("no output"));
         // Hero starts at x=40 (sprite rect x+5=45) and moves
         // 4px per fixed step, so one drag frame draws at 49.
         // (48 was the old Breakout paddle expectation.)
@@ -748,8 +751,8 @@ mod tests {
             drag_frame.contains("fillRect(49,376,14,16)"),
             "{drag_frame}"
         );
-        assert!(tap_script(&mut session, "up:drag").contains("fillRect"));
-        assert!(tap_script(&mut session, "drag:evil").contains("fillRect"));
+        assert!(tap_script(&mut session, "up:drag").contains("no output"));
+        assert!(tap_script(&mut session, "drag:evil").contains("no output"));
     }
     #[test]
     fn breadcrumb_path_prefers_override_then_android_then_home() {
