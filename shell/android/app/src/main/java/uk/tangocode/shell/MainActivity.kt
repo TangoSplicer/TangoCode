@@ -29,7 +29,7 @@ class MainActivity : AppCompatActivity() {
     private val lock = Any()
     private var inFlight = 0
     @Volatile private var destroyed = false
-    private var pendingFrame = false
+    private var pendingFrameMs = 0
     private var pendingDrag: String? = null
 
     external fun nativeStart(): String?
@@ -47,15 +47,15 @@ class MainActivity : AppCompatActivity() {
         webView.loadDataWithBaseURL(
             null,
             "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>" +
-                "<title>Breakout</title><h1>Breakout</h1>" +
+                "<title>Emberfall</title><h1>Emberfall</h1>" +
                 "<p id=status>loading</p>",
             "text/html", "utf-8", null
         )
         worker.execute {
             val html = try {
-                nativeStart() ?: "<h1>Breakout</h1><p>Something went wrong</p>"
+                nativeStart() ?: "<h1>Emberfall</h1><p>Something went wrong</p>"
             } catch (e: Throwable) {
-                "<h1>Breakout</h1><p>Something went wrong</p>"
+                "<h1>Emberfall</h1><p>Something went wrong</p>"
             }
             if (!destroyed) {
                 runOnUiThread {
@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isCoalescible(label: String): Boolean =
-        label == "frame" || label.startsWith("drag:")
+        label == "frame" || label.startsWith("frame:") || label.startsWith("drag:")
 
     // Called on the bridge thread; never blocks it or the UI.
     private fun submitTap(label: String) {
@@ -85,7 +85,7 @@ class MainActivity : AppCompatActivity() {
             if (inFlight > 0 && isCoalescible(label)) {
                 // Latest wins; stale frames/drags are dropped,
                 // not queued behind a slow tap.
-                if (label == "frame") pendingFrame = true else pendingDrag = label
+                if (label.startsWith("frame")) pendingFrameMs = minOf(100, pendingFrameMs + (label.removePrefix("frame:").toIntOrNull() ?: 16)) else pendingDrag = label
                 return
             }
             inFlight++
@@ -118,8 +118,8 @@ class MainActivity : AppCompatActivity() {
             // a continuous drag always had a pending drag, so
             // frames never ran. The unchosen drag stays pending
             // and drains after the frame, so they alternate.
-            next = if (pendingFrame) "frame" else pendingDrag
-            if (pendingFrame) pendingFrame = false else pendingDrag = null
+            next = if (pendingFrameMs > 0) "frame:$pendingFrameMs" else pendingDrag
+            if (pendingFrameMs > 0) pendingFrameMs = 0 else pendingDrag = null
             if (next == null) inFlight--
         }
         if (next != null) {
