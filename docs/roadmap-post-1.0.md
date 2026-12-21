@@ -224,6 +224,58 @@ TangoCode; Rust code paths that ran user programs are bootstrap
 only and named as such; CI green and Jason device-verified
 (Termux + APK, shell touched).
 
+## Self-hosting audit (21 Dec 2026, Jason's question)
+
+GitHub reporting ~98.7% Rust is a byte count over recognised
+languages: `.tc` is not a GitHub-known language and there is no
+`.gitattributes`, so TangoCode source is largely invisible to that
+figure. Local line count at v1.4.2: 18,661 lines `.tc` vs 18,723
+lines Rust + 146 Kotlin — but that also flatters, because
+`tools/frontend.tc` (1,852) and `tools/checker.tc` (4,097) are
+parity copies whose logic is embedded again inside
+`tools/runtime.tc` (9,960). The honest audit is by role:
+
+| Piece | In TangoCode? | What still runs in Rust/other |
+|---|---|---|
+| Lexer + parser | **Yes, running** — inside `tools/runtime.tc`, parses every user program; `tools/frontend.tc` is the parity copy | Rust `tango-syntax` (3,699 lines) parses/checks the embedded `runtime.tc` itself (bootstrap) and owns the diagnostic catalogue |
+| Checker | **Yes, running** — inside `runtime.tc`; `tools/checker.tc` parity copy | Rust `tango-semantics` (3,052) checks `runtime.tc` at bootstrap |
+| Interpreter/runtime | **Yes, running** — `runtime.tc` executes user programs, no Rust fallback | Rust `tango-runtime` (7,478 + driver 1,975 + memory 470) is the bootstrap interpreter that executes `runtime.tc`, plus host protocol, sandbox/consent, timers/threads, session watchdog |
+| Compiler / bytecode / native | **No — does not exist yet** | `tango build for …` (Rust CLI) only shells out to `cargo build` for the host; user programs are interpreted, never compiled |
+| CLI | **Partly** — `tools/cli.tc` (177) owns usage/menu/help/explain wording + did-you-mean; `format.tc` (66) and `test.tc` (18) own format/test wording | Rust `tango-cli` main (604) owns dispatch, argument parsing, file/process/terminal edges, watch, benchmark timing, build, consent prompt |
+| Tests | **No** — no TangoCode test framework or `*_test.tc` files; `.tc` examples/apps/stdlib are executed *by* Rust tests | All 183 core tests are Rust `#[test]` in the crates (+ shell tests); parity corpora live in Rust test tables |
+| Stdlib / apps / examples | **Yes** — stdlib (text/collections/maths/screen/game/physics/json/dates/random), calculator/Breakout/notes/scale, examples | Host builtins they call (maths, files, timers) are Rust bootstrap functions |
+| GUI | **Seed only** — `stdlib/screen.tc` (38) + `game.tc` (18) generate escaped HTML/canvas draw commands from TangoCode | Rust shell (831) validates/renders the page and embeds the JS bridge; Kotlin host (146) owns Android WebView/JNI; desktop wry+tao. No general widget/layout/event GUI toolkit yet |
+
+So: execution switched over (Phase 4), self-hosting is **not**
+complete. The Rust that remains is bootstrap + host + tests, and
+the compiler, TangoCode test suite, full CLI and GUI are open
+work — Phase 6 and Phase 7 below. Rust never reaches literal
+zero (ADR 0013): something must run the first copy, and the
+sandbox/JNI/signing boundary stays host-side. The goal is that
+everything *above* that thin host is TangoCode.
+
+### Where TangoCode expands (expansion points)
+
+1. **Language**: new words/types only via ADR + plain-words test;
+   spec `docs/spec/language.md` is the frozen contract each
+   addition amends.
+2. **Stdlib modules**: new `stdlib/*.tc` modules (embedded,
+   example-tested) — the cheapest expansion; no host change
+   unless a new builtin is needed.
+3. **Builtins/host capabilities**: new host functions only with a
+   security design (capability, consent, sandbox — ADR 0016/0026
+   pattern), never raw FFI/network by default.
+4. **Tools**: new `tools/*.tc` programs run embedded by the thin
+   host (format/test/cli pattern) — formatter, linter, doc
+   generator, package tool.
+5. **Apps/GUI/games**: `apps/` proofs and the Phase 7 GUI words;
+   draw/widget commands validated host-side, logic in TangoCode.
+6. **Compiler back ends**: bytecode first (Phase 6), native only
+   if measured; each back end parity-tested against the
+   interpreter.
+7. **Packages**: only when real code demands (Phase 3 scale proof
+   did not); local-first, security design before any fetching.
+
 ## Phase 5 — 2D games, widened (later; was Phase 4)
 
 Breakout proved the canvas boundary; this phase makes 2D a real
@@ -231,45 +283,115 @@ scope, not one proof. Game logic stays in TangoCode; the shell
 keeps validating every draw/input command (no script injection),
 and each slice that touches the shell gets Jason's APK check.
 
-- [ ] **Loop and timing**: fixed-timestep update with measured
-  frame budget (today a 20fps timer slice; 60fps only when
-  measured on Jason's phone), pause/resume, deterministic replay
-  from recorded inputs + seeded random.
-- [ ] **Input**: keyboard, mouse, touch drag/tap (have), multi-touch
-  and gamepad where the host allows; input as plain values/events
-  in the `when` style, no raw host objects.
-- [ ] **Drawing**: sprites and sprite animation, tilemaps, camera
-  (scroll/zoom), layers, particles, text/fonts, shapes beyond
-  rectangle/circle — all through validated draw commands.
+- [~] **Loop and timing**: fixed 16ms timestep landed in
+  Emberfall slice 1 (elapsed-ms accumulator, stall clamp);
+  measured phone frame budget, deterministic replay from
+  recorded inputs + seeded random still owed.
+- [~] **Input**: held buttons, keyboard, mouse/touch drag
+  landed slice 1; multi-touch and gamepad where the host
+  allows, and `when`-style input events, still owed.
+- [~] **Drawing**: sprite groups/animation and clamped
+  scrolling camera landed slice 1; tilemaps, zoom, layers,
+  particles, text/fonts, more shapes still owed.
 - [ ] **World**: scenes/screens, entities and state management,
   collision detection/response built on the Phase 3 physics maths,
   simple rigid-body motion, save/load of game state through the
   `allow files` sandbox.
 - [ ] **Sound**: beyond `beep` — tone sequences/effects with
-  validated parameters; sampled audio waits for assets (Phase 7).
-- [ ] **Proof games**: at least two more genres end-to-end on
-  Android (e.g. top-down or platformer and a puzzle game) with
-  frame-time numbers recorded; a game that only runs in tests
-  does not count.
+  validated parameters; sampled audio waits for assets (Phase 8).
+- [~] **Proof games**: Emberfall side-scroller slice 1 built;
+  Jason Android proof + frame-time numbers owed, then a second
+  genre (e.g. puzzle). A game that only runs in tests does
+  not count.
 
 Exit gate: a new 2D game can be written in TangoCode alone —
 loop, input, drawing, physics, sound, save — and runs on the
 phone at a measured, stated frame rate.
 
-## Phase 6 — developer experience (later; was Phase 5)
+## Phase 6 — complete self-hosting: compiler, tests, CLI (Jason, 21 Dec 2026)
 
+Closes the audit gaps above. Order inside the phase: test
+framework first (it proves everything after it), then CLI, then
+compiler — each parity-gated (ADR 0013), fixes first.
+
+- [ ] **Tests in TangoCode**: a test framework in TangoCode
+  (`stdlib/test.tc` words + `tango test` discovering and running
+  `*_test.tc` files with plain pass/fail wording), assertion and
+  table-case support, seeded property/fuzz cases expressible in
+  TangoCode. Port the parity corpora (front end/checker/runtime
+  tables) and example/stdlib expectations into `.tc` test files
+  so the language tests itself. Rust tests shrink to what only
+  Rust can prove: bootstrap, host protocol, sandbox/consent,
+  shell/Kotlin/JNI boundary, coverage gate — a test suite cannot
+  be the sole proof of the host it runs on, so that thin Rust
+  layer stays and is named, not hidden.
+- [ ] **CLI in TangoCode**: command logic moves from Rust main
+  into `tools/cli.tc` (dispatch decisions, new/watch/fix/
+  benchmark logic, plain-words audit) behind a narrow host
+  protocol (args in, file/process/terminal requests out, same
+  pattern as the runtime driver). Rust keeps only process start,
+  filesystem, terminal, consent prompt and exit codes. Same CLI
+  tests must pass; no `--` prefixes taught to beginners.
+- [ ] **De-duplicate the spine**: `frontend.tc`/`checker.tc`
+  parity copies and the copies embedded in `runtime.tc` become
+  one source (module composition or generated embedding with a
+  drift test), so a lexer/parser/checker fix lands once.
+- [ ] **Compiler in TangoCode**: a bytecode compiler written in
+  TangoCode (`tools/compiler.tc`: checked AST → bytecode) plus a
+  bytecode format spec; the VM starts as thin host code and the
+  compiler is parity-tested against the interpreter on the full
+  corpus (same output, same diagnostics, caps/fuel preserved).
+  Measured speed gate before switch-over: startup, loop, append,
+  Breakout frame on Jason's phone vs the interpreter numbers.
+  Native compilation/JIT only if bytecode numbers still demand
+  it (own ADR). `tango build` then builds the *user program*
+  (bytecode bundle + host), not just the host via cargo.
+- [ ] **Bootstrap shrink, stated honestly**: after the above,
+  restate exactly what Rust remains (bootstrap interpreter/VM,
+  host edges, sandbox, shell/JNI, thin host tests) with line
+  counts, and add `.gitattributes` so GitHub language stats stop
+  hiding `.tc` (linguist mapping is presentation, not proof).
+
+Exit gate: `tango test` runs a TangoCode test suite that covers
+the language corpus; CLI logic is TangoCode behind the host
+protocol; user programs can be compiled to bytecode by a
+TangoCode compiler at measured speed; remaining Rust is listed
+by role and line count. CI green + Jason device-verified.
+
+## Phase 7 — GUI in TangoCode + developer experience (Jason, 21 Dec 2026)
+
+- [ ] **GUI words in TangoCode** (`stdlib/gui.tc`, growing out of
+  `screen.tc`): windows/pages, layout (rows/columns/stack),
+  widgets (heading, text, button, text input, list, toggle,
+  slider), events in the `when`/tap style as plain values — no
+  raw host objects, no script injection: the program emits
+  validated widget commands, the host renders them (WebView
+  shell first, same narrow boundary as ADR 0018/0020) and sends
+  taps/inputs back. Escaping rules from `screen.tc` carry over;
+  accessibility basics (labels, focus order, text scaling) are
+  part of the words, not an afterthought.
+- [ ] **GUI proof app**: a real multi-screen app written only in
+  TangoCode GUI words (e.g. notes with list/edit/save through
+  `allow files`), on Android + desktop shell, Jason device-
+  verified; calculator/Breakout re-expressed on GUI words only
+  if it does not regress them (Breakout stays canvas/game words).
 - [ ] **LSP** on the TangoCode front end + checker (diagnostics,
   hover types, go-to-definition) once both are parity-proven —
   building it earlier means building it twice.
-- [ ] **Debugger**: breakpoints/step/inspect over the interpreter;
-  design against the fuel/depth machinery already present.
+- [ ] **Debugger**: breakpoints/step/inspect over the interpreter
+  (and bytecode VM if Phase 6 landed it); design against the
+  fuel/depth machinery already present.
 - [ ] **Proper formatter**: indentation-aware, beyond 0.111.0
   blank-line collapsing; round-trip property tests reuse the
   ADR 0029 harness.
 - [ ] **Guide refresh**: guide v0.4 from the frozen spec + whatever
-  Phases 1–3 changed; examples all CI-run as now.
+  Phases 1–6 changed; examples all CI-run as now.
 
-## Phase 7 — assets, performance and v2 candidates (later; was Phase 6)
+Exit gate: a GUI app can be written in TangoCode alone and runs
+on phone + desktop; LSP/debugger/formatter work on the
+TangoCode spine. CI green + Jason device-verified (shell touched).
+
+## Phase 8 — assets, performance and v2 candidates (later; was Phase 6/7)
 
 ### Assets and asset management (later, by design)
 
@@ -313,7 +435,7 @@ or a named trigger. New opens get a row here the day they appear.
 
 | Open item | Lands |
 |---|---|
-| Checker/runtime/CLI still Rust bootstrap | Phases 1–2, parity-gated |
+| Checker/runtime execution switched (Phase 4, v1.4.2); Rust bootstrap/host/tests remain | Phase 6 shrink + restate |
 | Front-end depth 63 vs Rust 127; self-parse speed ~2.05s | Phase 1 |
 | Async tests use real waits; one flaky test, cause unverified | Phase 1 |
 | Total-heap budget; memory collector (GC vs refcount+cycles) | Phase 2 ADR |
@@ -323,14 +445,20 @@ or a named trigger. New opens get a row here the day they appear.
 | Packages/registry | Phase 3, only if scale proof demands |
 | Private-function inference deferred (ADR 0024) | Phase 3 revisit |
 | First-error-only diagnostics | Phase 3 polish |
-| No LSP/debugger; formatter blank-lines only | Phase 6 |
-| Bytecode/native/JIT/hot reload/AI-native compilation | Phase 7, measured demand only |
-| User generics/overloads/dynamic objects (`?.`) | Phase 7, own ADR + real-code demand |
+| No LSP/debugger; formatter blank-lines only | Phase 7 |
+| No compiler/bytecode; user programs interpreted only | Phase 6 |
+| Tests all Rust; no TangoCode test framework | Phase 6 |
+| CLI logic Rust main; cli.tc wording only | Phase 6 |
+| frontend/checker parity copies duplicated in runtime.tc | Phase 6 |
+| No general GUI; screen/game words seed only | Phase 7 |
+| GitHub language stats hide .tc (no .gitattributes) | Phase 6 bootstrap restatement |
+| Native/JIT/hot reload/AI-native compilation | Phase 8, measured demand only (bytecode compiler itself is Phase 6) |
+| User generics/overloads/dynamic objects (`?.`) | Phase 8, own ADR + real-code demand |
 | Keystore/password backup unconfirmed (Jason; never in chat) | Standing — losing it ends update-over installs |
 | CLA parked (Jason, 13 Dec); MIT now, money later | Standing — flag before any outside contribution |
 | Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |
 | CI #365 `BadPaddingException` cause unverified | Standing — signing works; do not claim the `GITHUB_ENV` export as proven fix |
-| Memory Room 0.106–1.0 nodes skeletal/unverified | Standing — verify/supersede before claiming records fully current |
+| Memory Room through v1.4.2 updated 21 Dec (130 nodes/43 edges); Jason phone overlap check unverified | Standing |
 
 ## What "done" means per phase
 
