@@ -64,7 +64,8 @@ pub fn breakout_html_with_status(status: &str) -> String {
          <h2 class=display id=display>Score 0 Lives 3</h2>\
          <div><button onclick=\"sendTap('left')\">Left</button><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('right')\">Right</button></div>\
          <p class=status id=status>{status}</p>\
-         <script>function sendTap(l){{if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
+         <script>var busy=false;var pendingDrag=null;function sendTap(l){{if(l=='frame'&&busy){{return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
+         window.tangoAck=function(){{busy=false;if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;function startGame(){{sendTap('start');if(!timer){{timer=setInterval(function(){{sendTap('frame')}},50)}}}}var cv=document.getElementById('game');function drag(e){{var r=cv.getBoundingClientRect();var cx=(e.touches?e.touches[0].clientX:e.clientX);var x=Math.round((cx-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}cv.addEventListener('touchmove',function(e){{e.preventDefault();drag(e)}},{{passive:false}});cv.addEventListener('mousemove',function(e){{if(e.buttons){{drag(e)}}}});cv.addEventListener('touchstart',drag);cv.addEventListener('mousedown',drag);</script>"
     )
 }
@@ -134,7 +135,7 @@ pub fn draw_script(line: &str) -> Option<String> {
             _ => return None,
         }
     }
-    js.push_str("}document.getElementById('status').textContent=\"tap received\";");
+    js.push_str("}document.getElementById('status').textContent=\"tap received\";if(window.tangoAck){window.tangoAck()}");
     Some(js)
 }
 
@@ -166,7 +167,7 @@ fn escape_js(text: &str) -> String {
 pub fn display_and_status_script(text: &str, status: &str) -> String {
     format!(
         "document.getElementById('display').textContent=\"{}\";\
-         document.getElementById('status').textContent=\"{}\";",
+         document.getElementById('status').textContent=\"{}\";if(window.tangoAck){{window.tangoAck()}}",
         escape_js(text),
         escape_js(status)
     )
@@ -176,7 +177,7 @@ pub fn display_and_status_script(text: &str, status: &str) -> String {
 /// the program showed nothing).
 pub fn status_script(status: &str) -> String {
     format!(
-        "document.getElementById('status').textContent=\"{}\";",
+        "document.getElementById('status').textContent=\"{}\";if(window.tangoAck){{window.tangoAck()}}",
         escape_js(status)
     )
 }
@@ -513,12 +514,19 @@ fn android_start() -> String {
 
 #[cfg(target_os = "android")]
 fn android_tap(label: &str) -> String {
-    breadcrumb(&format!("stage 1 native tap {label}"));
+    // No breadcrumb (file append + sync_all) for frame/drag:
+    // at frame rate that I/O alone can stall the tap path.
+    let quiet = label == "frame" || label.starts_with("drag:");
+    if !quiet {
+        breadcrumb(&format!("stage 1 native tap {label}"));
+    }
     let script = match ANDROID_SESSION.lock() {
         Ok(mut guard) => tap_script(&mut guard, label),
         Err(poisoned) => tap_script(&mut poisoned.into_inner(), label),
     };
-    breadcrumb("stage 2 native tap done");
+    if !quiet {
+        breadcrumb("stage 2 native tap done");
+    }
     script
 }
 
@@ -670,6 +678,10 @@ mod tests {
         assert!(html.contains("<canvas id=game width=360 height=480>"));
         assert!(html.contains("sendTap('left')") && html.contains("startGame()"));
         assert!(html.contains("setInterval") && html.contains(",50)"));
+        // 1.4.1: frame/drag never queue behind a slow tap.
+        assert!(html.contains("l=='frame'&&busy"), "{html}");
+        assert!(html.contains("pendingDrag=l"), "{html}");
+        assert!(html.contains("window.tangoAck"), "{html}");
         assert!(!html.contains('#') && !html.contains('%'));
         assert!(BREAKOUT_SOURCE.contains("function on_tap"));
         let script = draw_script(
