@@ -8,8 +8,10 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.4.0 switch-over** (local; CI and Jason device check owed
-> before tagging). The language is specified in
+> **Status: v1.4.2 switch-over complete** (tagged Latest at
+> 550255b, CI #564 green, Jason Termux + APK device-verified
+> 21 Dec 2026; 1.4.1 responsiveness and 1.4.2 drag/frame fixes
+> included, 1.4.0/1.4.1 untagged). The language is specified in
 > `docs/spec/language.md` and frozen for 1.0: define/change,
 > functions and closures, records, lists/maps, Result/Option/match/try,
 > exact Decimal + explicit Float64, modules, async
