@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
             null,
             "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>" +
                 "<title>Emberfall</title><h1>Emberfall</h1>" +
-                "<p id=status>loading</p>",
+                "<p id=status>Loading Emberfall...</p><p>Tap Start when the game appears.</p>",
             "text/html", "utf-8", null
         )
         worker.execute {
@@ -88,6 +88,10 @@ class MainActivity : AppCompatActivity() {
                 if (label.startsWith("frame")) pendingFrameMs = minOf(100, pendingFrameMs + (label.removePrefix("frame:").toIntOrNull() ?: 16)) else pendingDrag = label
                 return
             }
+            // A real button press drops stale coalesced
+            // frame/drag work so it runs next, not after it.
+            pendingFrameMs = 0
+            pendingDrag = null
             inFlight++
         }
         try {
