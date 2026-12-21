@@ -107,16 +107,19 @@ class MainActivity : AppCompatActivity() {
         if (!destroyed) {
             runOnUiThread { if (!destroyed) webView.evaluateJavascript(script, null) }
         }
-        // Drain at most one coalesced drag, then one frame.
+        // Drain one coalesced tap, frame before drag (1.4.2).
         val next: String?
         synchronized(lock) {
             // A coalesced tap takes over this tap's in-flight
             // slot; only decrement when nothing replaces it.
             // Queued buttons keep inFlight > 0, so frame/drag
             // keep coalescing until the queue truly drains.
-            next = pendingDrag ?: if (pendingFrame) "frame" else null
-            pendingDrag = null
-            pendingFrame = false
+            // 1.4.2: frame first. Drag-first starved the ball:
+            // a continuous drag always had a pending drag, so
+            // frames never ran. The unchosen drag stays pending
+            // and drains after the frame, so they alternate.
+            next = if (pendingFrame) "frame" else pendingDrag
+            if (pendingFrame) pendingFrame = false else pendingDrag = null
             if (next == null) inFlight--
         }
         if (next != null) {
