@@ -1,63 +1,69 @@
 allow files
 
-# Runtime in TangoCode (Phase 2 slice): a tree-walking
-# interpreter for one program file, named through ask
-# like tools/checker.tc. It runs the checker phase above
-# the interpreter first (the lexer, parser and checker
-# are copied from tools/checker.tc, as checker.tc copied
-# the front end, with int/dec nodes now carrying their
-# literal text), so parse and semantic errors show as
-# "error TCxxx at L:C <message>" with no program output,
-# then interprets the encoded AST. Interpreted show
-# output goes straight to show; a runtime error shows
-# the same error line after any output already produced.
-# The Rust runtime stays the bootstrap that actually runs
-# programs; parity tests compare this output against
-# run_source on a table of programs, output and error
-# line exact.
+# Runtime in TangoCode: the self-hosted interpreter that
+# actually runs programs for the complete switch-over.
+# The Rust host is a thin driver: it hands this program a
+# bundle (mode, consent, main path and source) through the
+# first ask, then serves module, input, file and session
+# requests over the same ask/show channel while this
+# program lexes, parses, checks and interprets the user's
+# program, modules included. Framed show lines carry user
+# output, diagnostics (with the file each span belongs
+# to), session readiness and completion back to the host.
 #
-# Supported: Int, Decimal, Text, Bool and Unit values;
-# define/change/assign, if/else, while, for each, break
-# and continue; named functions (forward references,
-# recursion, mutual recursion, early and final-expression
-# return), closures with captured snapshots, filter/map;
-# lists, maps and records with index, property, index
-# and field assignment (copy-on-write, aliases never
-# change); success/failure/some/none, match (including
-# record patterns and wildcard) and try; text
-# interpolation; show, text, length, append, contains,
-# first, last, maybe_first, maybe_last, reverse, remove,
-# sort, replace, keys, has, put, split, join, trim,
-# upper, lower, starts_with, ends_with, parse_int,
-# parse_decimal, percent and Int/Decimal conversions.
-# Decimal arithmetic, Int overflow, division, remainder
-# and display mirror the Rust runtime, including its
-# i128 Decimal bounds and half-to-even rounding.
+# Standalone use still works for probes and tests: answer
+# the first ask with a plain file path instead of a bundle
+# and the program in that file runs with unframed show
+# output and the same final "error TCxxx at L:C message"
+# line as before. Modules resolve beside that file (a
+# stdlib module is read from a stdlib folder beside the
+# program or this runtime when one exists, else TC219),
+# interpreted ask and file words go straight to the host
+# (files only when the program declares `allow files`;
+# the host consent and sandbox root still apply), and
+# there is no session mode standalone.
 #
-# Not supported yet, each a clean TC109 error naming the
-# feature: Float64 (including pi and e), Angle, Duration
-# and the maths builtins, wait/seconds/milliseconds,
-# prepare/start/stop/await/when tasks, use modules and
-# qualified module names, and ask/read_file/write_file/
-# append_file/file_exists inside the interpreted program
-# (the host still keeps files and input; allow files is
-# a no-op here). A user function may still shadow those
-# builtin names, as in Rust.
+# The whole language runs here: Int, Decimal, Float64
+# (with pi and e), Text, Bool, Unit, Angle, Duration and
+# Task values; define/change/assign, if/else, while, for
+# each, break and continue; named functions, closures,
+# filter/map; lists (a persistent chunked tree, so append
+# in a loop is not quadratic), maps and records with
+# copy-on-write assignment; success/failure/some/none,
+# match and try; text interpolation; every builtin,
+# including the maths words, ask and the file words;
+# prepare/start/stop/await tasks and when every/after
+# subscriptions (on the host scheduler in deterministic
+# mode, so async programs are deterministic there too,
+# and cooperatively on one thread in real mode, because
+# interpreted executions share this program's globals);
+# and
+# use modules with namespaces, privacy renaming and
+# per-file diagnostics, merged and checked as one
+# program. Float64, Angle and the maths words use the
+# host's own Float64 arithmetic, so display and rounding
+# match the Rust bootstrap exactly; Decimal and Int keep
+# the exact text arithmetic below.
 #
-# Caps are lower than Rust in this slice, because this
-# program itself runs under the Rust fuel and call-depth
-# limits: 100000 interpreted steps (statements, loop
-# iterations and calls), 20000 iterations of one while
-# loop, 32 nested interpreted calls, 100000 list/map
-# items, 1000000 text characters and 64 levels of value
-# nesting, against Rust 50000000 statements, 1000000
-# loop iterations, 256 calls, 1000000 items and 10000000
-# text bytes. Cap errors reuse the Rust code, span and
-# message, so a runaway program reports identically;
-# a program between the two limits errors here where
-# Rust completes it. Parser and checker depth gaps are
-# inherited from checker.tc (expression 64, block 100,
-# interpolation 32), also clean TC006 errors.
+# Caps match the Rust runtime: 50000000 interpreted
+# steps, 1000000 iterations of one while loop, 256 nested
+# interpreted calls, 1000000 list/map items, 10000000
+# text characters (Rust counts bytes, so very wide
+# Unicode text is stopped a little later here) and 256
+# levels of value nesting (Rust has no explicit nesting
+# cap; this guards the host stack). The driver runs this
+# program under scaled host limits, so a legal program
+# reaches its own caps here, with the Rust code, span,
+# file and message, instead of a host limit. Run
+# standalone under unscaled host limits, a program near
+# those caps can still meet a host limit first.
+#
+# Parser depth follows tools/frontend.tc: the deep paths
+# (parentheses, prefix words, call/list/wrapped chains,
+# else-if chains, types) are iterative and reach the
+# Rust boundary of 128, blocks nest 100 deep and
+# interpolation 32 deep before a clean TC006, as in the
+# front end. Match/record/map nesting is frame-bound.
 
 change kinds: List<Text> = []
 change values: List<Text> = []
@@ -72,6 +78,25 @@ change error_line = 1
 change error_col = 1
 change block_depth = 0
 change interp_depth = 0
+# File attribution: every AST node carries the id of the
+# file it was parsed from (kind@line:col:file#total(...)),
+# file_paths[id] is that file's path, cur_file is the file
+# of the node or source currently being processed, and
+# fail_at records it as error_file with the first error.
+change file_paths: List<Text> = []
+change cur_file = 0
+change error_file = 0
+change node_file = 0
+# Host protocol state. proto_bundle is false standalone:
+# the first ask answer was a plain path, output is
+# unframed and ask/file words go straight to the host.
+change proto_bundle = false
+change proto_mode = "run"
+change proto_deterministic = false
+change proto_allow_files = false
+change proto_main_path = ""
+change proto_main_dir = ""
+change proto_declares_allow = false
 
 change ast_chars: List<Text> = []
 change ast_pos = 0
@@ -99,6 +124,7 @@ function fail_at(code: Text, message: Text, line: Int, col: Int) -> Text {
     error_message = message
     error_line = line
     error_col = col
+    error_file = cur_file
   }
   ""
 }
@@ -130,6 +156,240 @@ function tok_col(offset: Int) -> Int {
   eof_col
 }
 
+# Host protocol. In bundle mode every request to the host
+# is an ask whose prompt starts "TANGO-HOST-1" and every
+# answer and framed show line carries explicit character
+# lengths, so user text may contain anything, newlines
+# included. Standalone, these helpers degrade to direct
+# host calls and unframed output. Lengths count
+# characters, as length() does.
+
+change proto_chars: List<Text> = []
+change proto_pos = 0
+change proto_source = ""
+
+function proto_read_line() -> Text {
+  change parts: List<Text> = []
+  change done = false
+  while not done {
+    if proto_pos >= length(proto_chars) {
+      done = true
+    } else if proto_chars[proto_pos] == "\n" {
+      proto_pos = proto_pos + 1
+      done = true
+    } else {
+      parts = append(parts, proto_chars[proto_pos])
+      proto_pos = proto_pos + 1
+    }
+  }
+  join(parts, "")
+}
+
+function proto_read_exact(count: Int) -> Text {
+  change parts: List<Text> = []
+  change i = 0
+  while i < count and proto_pos < length(proto_chars) {
+    parts = append(parts, proto_chars[proto_pos])
+    proto_pos = proto_pos + 1
+    i = i + 1
+  }
+  join(parts, "")
+}
+
+function proto_read_length() -> Int {
+  define line = proto_read_line()
+  change value = -1
+  match parse_int(line) {
+    success(number) => { value = number }
+    failure(problem) => { value = -1 }
+  }
+  value
+}
+
+# One protocol request: returns [status, payload], where
+# status is the answer's first line (ok, missing, ended,
+# failure, bool, tap, stop) and payload is the
+# length-prefixed text after it, or the bool word.
+function proto_request(prompt: Text) -> List<Text> {
+  change answer = ""
+  change answered = false
+  match ask(prompt) {
+    success(value) => {
+      answer = value
+      answered = true
+    }
+    failure(problem) => { answered = false }
+  }
+  if not answered {
+    return ["ended", ""]
+  }
+  proto_chars = split(answer, "")
+  proto_pos = 0
+  define status = proto_read_line()
+  if status == "ok" or status == "failure" or status == "tap" {
+    define size = proto_read_length()
+    if size < 0 {
+      return ["ended", ""]
+    }
+    return [status, proto_read_exact(size)]
+  }
+  if status == "bool" {
+    return [status, proto_read_line()]
+  }
+  [status, ""]
+}
+
+function proto_framed(kind: Text, payload: Text) -> Text {
+  kind + "\n" + text(length(payload)) + "\n" + payload
+}
+
+function out_show(shown: Text) -> Unit {
+  if proto_bundle {
+    show(proto_framed("TANGO-OUT-1", shown))
+  } else {
+    show(shown)
+  }
+}
+
+function error_file_path() -> Text {
+  if error_file >= 0 and error_file < length(file_paths) {
+    return file_paths[error_file]
+  }
+  proto_main_path
+}
+
+function error_show() -> Unit {
+  if proto_bundle {
+    define file = error_file_path()
+    show("TANGO-ERROR-1\n" + error_code + "\n" + text(error_line) + "\n" + text(error_col) + "\n" + text(length(file)) + "\n" + file + text(length(error_message)) + "\n" + error_message)
+  } else {
+    show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+  }
+}
+
+function done_show(ok: Bool) -> Unit {
+  if proto_bundle {
+    if ok {
+      show("TANGO-DONE-1\nok")
+    } else {
+      show("TANGO-DONE-1\nerror")
+    }
+  }
+}
+
+function ready_show() -> Unit {
+  if proto_bundle {
+    show("TANGO-READY-1")
+  }
+}
+
+# Parse a bundle answer into the proto_* globals and
+# proto_source. Returns false when the shape is wrong.
+function proto_parse_bundle(answer: Text) -> Bool {
+  proto_chars = split(answer, "")
+  proto_pos = 0
+  if proto_read_line() != "TANGO1" {
+    return false
+  }
+  if proto_read_line() != "mode" {
+    return false
+  }
+  define mode = proto_read_line()
+  if mode != "check" and mode != "run" and mode != "session" {
+    return false
+  }
+  if proto_read_line() != "deterministic" {
+    return false
+  }
+  define deterministic = proto_read_line()
+  if deterministic != "0" and deterministic != "1" {
+    return false
+  }
+  if proto_read_line() != "allow-files" {
+    return false
+  }
+  define allow = proto_read_line()
+  if allow != "0" and allow != "1" {
+    return false
+  }
+  if proto_read_line() != "main-path" {
+    return false
+  }
+  define path_size = proto_read_length()
+  if path_size < 0 {
+    return false
+  }
+  define path = proto_read_exact(path_size)
+  if length(path) != path_size {
+    return false
+  }
+  if proto_read_line() != "source" {
+    return false
+  }
+  define source_size = proto_read_length()
+  if source_size < 0 {
+    return false
+  }
+  define source = proto_read_exact(source_size)
+  if length(source) != source_size {
+    return false
+  }
+  proto_mode = mode
+  proto_deterministic = deterministic == "1"
+  proto_allow_files = allow == "1"
+  proto_main_path = path
+  proto_source = source
+  true
+}
+
+function dirname_of(path: Text) -> Text {
+  define letters = split(path, "")
+  change last = -1
+  change i = 0
+  while i < length(letters) {
+    if letters[i] == "/" {
+      last = i
+    }
+    i = i + 1
+  }
+  if last <= 0 {
+    return ""
+  }
+  slice_text(path, 0, last)
+}
+
+function join_fs(dir: Text, path: Text) -> Text {
+  if dir == "" {
+    return path
+  }
+  dir + "/" + path
+}
+
+# The CLI prompts for file consent only when the main
+# program declares `allow files` on its own line; mirror
+# that scan standalone so an undeclared program is told
+# no even though this runtime itself may read files.
+function declares_allow_files(source: Text) -> Bool {
+  change found = false
+  for each line in split(source, "\n") {
+    if trim(line) == "allow files" {
+      found = true
+    }
+  }
+  found
+}
+
+function files_allowed() -> Bool {
+  if proto_bundle {
+    return proto_allow_files
+  }
+  proto_declares_allow
+}
+
+function files_denied_message() -> Text {
+  "files are not allowed — add `allow files` at the top of the program and agree when asked"
+}
+
 function atom(value: Text) -> Text {
   "A" + text(length(value)) + ":" + value
 }
@@ -140,14 +400,14 @@ function node(kind: Text, line: Int, col: Int, children: List<Text>) -> Text {
   change total = 0
   change done = false
   while not done {
-    total = length(kind) + length(text(line)) + length(text(col)) + digits + length(body) + 5
+    total = length(kind) + length(text(line)) + length(text(col)) + length(text(node_file)) + digits + length(body) + 6
     if length(text(total)) == digits {
       done = true
     } else {
       digits = digits + 1
     }
   }
-  kind + "@" + text(line) + ":" + text(col) + "#" + text(total) + "(" + body + ")"
+  kind + "@" + text(line) + ":" + text(col) + ":" + text(node_file) + "#" + text(total) + "(" + body + ")"
 }
 
 function list_of(children: List<Text>) -> Text {
@@ -881,7 +1141,9 @@ function parse_define(is_public: Bool) -> Text {
   if not expect_equals(name) { return "" }
   define value = parse_expr(0, 0)
   if error_code != "" { return "" }
-  node("define", name_line, name_col, [atom(name), atom(annotation), value])
+  change shown_public = "-"
+  if is_public { shown_public = "public" }
+  node("define", name_line, name_col, [atom(name), atom(annotation), value, atom(shown_public)])
 }
 
 function parse_record(is_public: Bool) -> Text {
@@ -925,7 +1187,9 @@ function parse_record(is_public: Bool) -> Text {
     }
   }
   if error_code != "" { return "" }
-  node("recorddecl", keyword_line, keyword_col, [name_node(name, name_line, name_col), list_of(fields)])
+  change shown_public = "-"
+  if is_public { shown_public = "public" }
+  node("recorddecl", keyword_line, keyword_col, [name_node(name, name_line, name_col), list_of(fields), atom(shown_public)])
 }
 
 function parse_function_decl(is_public: Bool) -> Text {
@@ -942,7 +1206,9 @@ function parse_function_decl(is_public: Bool) -> Text {
   if error_code != "" { return "" }
   define body = parse_block("function")
   if error_code != "" { return "" }
-  node("function", keyword_line, keyword_col, [name_node(name, name_line, name_col), params, atom(result), body])
+  change shown_public = "-"
+  if is_public { shown_public = "public" }
+  node("function", keyword_line, keyword_col, [name_node(name, name_line, name_col), params, atom(result), body, atom(shown_public)])
 }
 
 function parse_use() -> Text {
@@ -977,30 +1243,56 @@ function parse_use() -> Text {
 }
 
 function parse_if() -> Text {
-  define keyword_line = tok_line(0)
-  define keyword_col = tok_col(0)
-  pos = pos + 1
-  define condition = parse_expr(0, 0)
-  if error_code != "" { return "" }
-  define then_block = parse_block("if")
-  if error_code != "" { return "" }
-  define saved = pos
-  skip_newlines()
+  # Iterative else-if chain (as in tools/frontend.tc):
+  # collect each if/then pair, then wrap them around the
+  # final else from the inside out. The else block of an
+  # inner if is a one-statement list holding the next if,
+  # exactly the tree the recursive parser built.
+  change conds: List<Text> = []
+  change thens: List<Text> = []
+  change lines: List<Int> = []
+  change cols: List<Int> = []
   change else_block = atom("-")
-  if peek_kind(0) == "Else" {
+  change done = false
+  while not done and error_code == "" {
+    define keyword_line = tok_line(0)
+    define keyword_col = tok_col(0)
     pos = pos + 1
-    if peek_kind(0) == "If" {
-      define nested = parse_if()
-      if error_code != "" { return "" }
-      else_block = list_of([nested])
-    } else {
-      else_block = parse_block("else")
-      if error_code != "" { return "" }
+    define condition = parse_expr(0, 0)
+    if error_code == "" {
+      define then_block = parse_block("if")
+      if error_code == "" {
+        conds = append(conds, condition)
+        thens = append(thens, then_block)
+        lines = append(lines, keyword_line)
+        cols = append(cols, keyword_col)
+        define saved = pos
+        skip_newlines()
+        if peek_kind(0) == "Else" {
+          pos = pos + 1
+          if peek_kind(0) != "If" {
+            else_block = parse_block("else")
+            done = true
+          }
+        } else {
+          pos = saved
+          done = true
+        }
+      }
     }
-  } else {
-    pos = saved
   }
-  node("if", keyword_line, keyword_col, [condition, then_block, else_block])
+  if error_code != "" { return "" }
+  change result = ""
+  change i = length(conds) - 1
+  while i >= 0 {
+    if i + 1 == length(conds) {
+      result = node("if", lines[i], cols[i], [conds[i], thens[i], else_block])
+    } else {
+      result = node("if", lines[i], cols[i], [conds[i], thens[i], list_of([result])])
+    }
+    i = i - 1
+  }
+  result
 }
 
 function parse_statement() -> Text {
@@ -1178,194 +1470,23 @@ function parse_program() -> Text {
   list_of(statements)
 }
 
-function parse_expr(min_prec: Int, depth: Int) -> Text {
-  if error_code != "" { return "" }
-  # Same depth cap and named gap as tools/frontend.tc.
-  if depth > 64 {
-    return fail("TC006", "expression is nested more than 128 levels deep")
-  }
-  change left = ""
-  define kind = peek_kind(0)
-  define start_line = tok_line(0)
-  define start_col = tok_col(0)
-  if kind == "Not" and min_prec <= 3 {
-    pos = pos + 1
-    define inner = parse_expr(3, depth + 1)
-    if error_code != "" { return "" }
-    left = node("unary", start_line, start_col, [atom("not"), inner])
-  } else if kind == "Minus" {
-    pos = pos + 1
-    define inner = parse_expr(6, depth + 1)
-    if error_code != "" { return "" }
-    left = node("unary", start_line, start_col, [atom("-"), inner])
-  } else if kind == "Try" {
-    pos = pos + 1
-    define inner = parse_expr(6, depth + 1)
-    if error_code != "" { return "" }
-    left = node("try", start_line, start_col, [inner])
-  } else if kind == "Reserved" {
-    define word = peek_value(0)
-    if word == "prepare" or word == "start" or word == "stop" or word == "await" {
-      pos = pos + 1
-      define inner = parse_expr(6, depth + 1)
-      if error_code != "" { return "" }
-      left = node(word, start_line, start_col, [inner])
-    }
-    if word == "when" {
-      pos = pos + 1
-      define source = parse_expr(6, depth + 1)
-      if error_code != "" { return "" }
-      define body = parse_block("when")
-      if error_code != "" { return "" }
-      left = node("when", start_line, start_col, [source, body])
-    }
-    if word == "none" {
-      pos = pos + 1
-      left = node("none", start_line, start_col, [])
-    }
-    if word == "success" or word == "failure" or word == "some" {
-      left = parse_wrapped(word, depth)
-    }
-    if left == "" { fail("TC013", "`" + word + "` is a reserved word and is not available yet") }
-  } else if kind == "Function" {
-    pos = pos + 1
-    define params = parse_params(false, "")
-    if error_code != "" { return "" }
-    define result = expect_arrow_type(false, "")
-    if error_code != "" { return "" }
-    define body = parse_block("function")
-    if error_code != "" { return "" }
-    left = node("closure", start_line, start_col, [params, atom(result), body])
-  } else if kind == "Match" {
-    left = parse_match(depth)
-  } else if kind == "OpenBrace" {
-    pos = pos + 1
-    change entries: List<Text> = []
-    change done = false
-    while not done and error_code == "" {
-      skip_terminators()
-      if peek_kind(0) == "CloseBrace" {
-        pos = pos + 1
-        done = true
-      } else {
-        define key = parse_expr(0, depth + 1)
-        if error_code == "" {
-          if peek_kind(0) != "Colon" {
-            fail("TC017", "write a map entry like `\"Jason\": 36`")
-          } else {
-            pos = pos + 1
-            skip_newlines()
-            define entry_value = parse_expr(0, depth + 1)
-            if error_code == "" {
-              entries = append(entries, node("entry", start_line, start_col, [key, entry_value]))
-              if peek_kind(0) == "Comma" {
-                pos = pos + 1
-              }
-            }
-          }
-        }
-      }
-    }
-    if error_code != "" { return "" }
-    left = node("map", start_line, start_col, [list_of(entries)])
-  } else if kind == "OpenBracket" {
-    pos = pos + 1
-    change items: List<Text> = []
-    change done = false
-    while not done and error_code == "" {
-      skip_newlines()
-      if peek_kind(0) == "CloseBracket" {
-        pos = pos + 1
-        done = true
-      } else {
-        define item = parse_expr(0, depth + 1)
-        if error_code == "" {
-          items = append(items, item)
-          skip_newlines()
-          if peek_kind(0) == "Comma" {
-            pos = pos + 1
-          } else if peek_kind(0) == "CloseBracket" {
-            pos = pos + 1
-            done = true
-          } else {
-            fail("TC005", "expected `,` or `]` in the list")
-          }
-        }
-      }
-    }
-    if error_code != "" { return "" }
-    left = node("list", start_line, start_col, [list_of(items)])
-  } else if kind == "Integer" {
-    define raw = peek_value(0)
-    pos = pos + 1
-    define checked = integer_canonical(raw, start_line, start_col)
-    if error_code != "" { return "" }
-    left = node("int", start_line, start_col, [atom(raw)])
-  } else if kind == "Decimal" {
-    define raw = peek_value(0)
-    pos = pos + 1
-    define checked = decimal_canonical(raw, start_line, start_col)
-    if error_code != "" { return "" }
-    left = node("dec", start_line, start_col, [atom(raw)])
-  } else if kind == "Text" {
-    define value = peek_value(0)
-    pos = pos + 1
-    left = parse_text_value(value, start_line, start_col)
-  } else if kind == "Bool" {
-    define value = peek_value(0)
-    pos = pos + 1
-    left = node("bool", start_line, start_col, [atom(value)])
-  } else if kind == "Show" {
-    pos = pos + 1
-    if peek_kind(0) != "OpenParen" {
-      return fail_at("TC012", "`show` needs a value in brackets, like `show(score)`", start_line, start_col)
-    }
-    left = parse_call_args("show", depth, start_line, start_col)
-  } else if kind == "OpenParen" {
-    pos = pos + 1
-    skip_newlines()
-    define inner = parse_expr(0, depth + 1)
-    if error_code != "" { return "" }
-    skip_newlines()
-    if peek_kind(0) != "CloseParen" {
-      if peek_kind(0) == "" {
-        left = fail("TC005", "expected `)` but the program ended")
-      } else {
-        left = fail("TC005", "expected `)` here")
-      }
-    }
-    pos = pos + 1
-    left = inner
-  } else if kind == "Name" {
-    define name = peek_value(0)
-    if is_upper(split(name, "")[0]) and peek_kind(1) == "OpenBrace" {
-      pos = pos + 2
-      left = parse_record_value(name, depth, start_line, start_col)
-    } else if peek_kind(1) == "Dot" and peek_kind(2) == "Name" and is_upper(split(peek_value(2), "")[0]) and peek_kind(3) == "OpenBrace" {
-      define qualified = name + "." + peek_value(2)
-      pos = pos + 4
-      left = parse_record_value(qualified, depth, start_line, start_col)
-    } else if peek_kind(1) == "Dot" and peek_kind(2) == "Name" and peek_kind(3) == "OpenParen" {
-      define qualified = name + "." + peek_value(2)
-      pos = pos + 3
-      left = parse_call_args(qualified, depth, start_line, start_col)
-    } else {
-      pos = pos + 1
-      if peek_kind(0) == "OpenParen" {
-        left = parse_call_args(name, depth, start_line, start_col)
-      } else {
-        left = name_node(name, start_line, start_col)
-      }
-    }
-  }
-  if left == "" {
-    if peek_kind(0) == "" {
-      fail("TC003", "expected an expression but the program ended")
-    } else {
-      fail("TC003", "expected an expression here")
-    }
-  }
-  if error_code != "" { return "" }
+# Binary/postfix continuation of an expression frame, and
+# the iterative deep paths of parse_expr below, synced
+# from tools/frontend.tc (which builds canonical text;
+# here the same walks build span-and-file nodes). The
+# continuation consumes index/property postfixes and
+# operators at or above min_prec; factoring it out lets
+# the deep paths (parentheses, prefix words, call, list
+# and wrapped chains) unwind one level at a time and
+# still pick up operators that belong to that level, like
+# the `+ b` in `((a) + b)` or `f(g(x) + y)`. depth is the
+# frame depth, so a right operand and an index parse at
+# depth + 1, as the recursive parser did, and the TC006
+# boundary matches Rust: 127 parentheses or prefix words
+# inside show(...) parse, the 128th is TC006 at the same
+# span Rust reports.
+function continue_expr(left_in: Text, min_prec: Int, depth: Int) -> Text {
+  change left = left_in
   change saw_comparison = false
   change done = false
   while not done and error_code == "" {
@@ -1418,54 +1539,417 @@ function parse_expr(min_prec: Int, depth: Int) -> Text {
   left
 }
 
-function parse_call_args(name: Text, depth: Int, line: Int, col: Int) -> Text {
-  pos = pos + 1
-  skip_newlines()
-  change args: List<Text> = []
-  if peek_kind(0) == "CloseParen" {
-    pos = pos + 1
-    return node("call", line, col, [atom(name), list_of(args)])
+# Is the next token the start of a call (name, qualified
+# name or show, followed by an opening bracket)? Used to
+# collect a nested call chain iteratively.
+function call_starts_here() -> Bool {
+  if peek_kind(0) == "Show" and peek_kind(1) == "OpenParen" {
+    return true
   }
-  change done = false
-  while not done and error_code == "" {
-    define arg = parse_expr(0, depth + 1)
-    if error_code == "" {
-      args = append(args, arg)
-      skip_newlines()
-      if peek_kind(0) == "Comma" {
+  if peek_kind(0) == "Name" and peek_kind(1) == "OpenParen" {
+    return true
+  }
+  peek_kind(0) == "Name" and peek_kind(1) == "Dot" and peek_kind(2) == "Name" and peek_kind(3) == "OpenParen"
+}
+
+function parse_expr(min_prec: Int, depth: Int) -> Text {
+  if error_code != "" { return "" }
+  # The Rust boundary: expression nesting 128 deep. The
+  # iterative paths below check the exact token Rust
+  # checks (parenthesis, `not`, `-`, call name) so the
+  # TC006 span matches; this entry cap bounds the paths
+  # that still recurse (map, match, record, closure).
+  if depth > 128 {
+    return fail("TC006", "expression is nested more than 128 levels deep")
+  }
+  change left = ""
+  define kind = peek_kind(0)
+  define start_line = tok_line(0)
+  define start_col = tok_col(0)
+  if (kind == "Not" and min_prec <= 3) or kind == "Minus" or kind == "Try" or (kind == "Reserved" and (peek_value(0) == "prepare" or peek_value(0) == "start" or peek_value(0) == "stop" or peek_value(0) == "await")) {
+    # Iterative prefix run: `not` words first (they bind
+    # loosest, over a comparison), then `-`/`try`/async
+    # words (tightest). A `not` after a tight prefix is
+    # not part of the run and errors in the operand, as
+    # in Rust. Depth checks match Rust: `not` and `-`
+    # fail at their own token at depth 128; `try` and the
+    # async words have no Rust check, only the entry cap
+    # on the operand.
+    change not_lines: List<Int> = []
+    change not_cols: List<Int> = []
+    change ops: List<Text> = []
+    change op_lines: List<Int> = []
+    change op_cols: List<Int> = []
+    change allow_not = min_prec <= 3
+    change collecting = true
+    while collecting and error_code == "" {
+      define next_kind = peek_kind(0)
+      if next_kind == "Not" and allow_not {
+        if depth + length(not_lines) + length(ops) >= 128 {
+          fail_at("TC006", "expression is nested more than 128 levels deep", token_lines[pos], token_cols[pos])
+        }
+        not_lines = append(not_lines, token_lines[pos])
+        not_cols = append(not_cols, token_cols[pos])
+        pos = pos + 1
+      } else if next_kind == "Minus" {
+        if depth + length(not_lines) + length(ops) >= 128 {
+          fail_at("TC006", "expression is nested more than 128 levels deep", token_lines[pos], token_cols[pos])
+        }
+        ops = append(ops, "-")
+        op_lines = append(op_lines, token_lines[pos])
+        op_cols = append(op_cols, token_cols[pos])
+        allow_not = false
+        pos = pos + 1
+      } else if next_kind == "Try" {
+        ops = append(ops, "try")
+        op_lines = append(op_lines, token_lines[pos])
+        op_cols = append(op_cols, token_cols[pos])
+        allow_not = false
+        pos = pos + 1
+      } else if next_kind == "Reserved" and (peek_value(0) == "prepare" or peek_value(0) == "start" or peek_value(0) == "stop" or peek_value(0) == "await") {
+        ops = append(ops, peek_value(0))
+        op_lines = append(op_lines, token_lines[pos])
+        op_cols = append(op_cols, token_cols[pos])
+        allow_not = false
+        pos = pos + 1
+      } else {
+        collecting = false
+      }
+    }
+    if error_code != "" { return "" }
+    define operand = parse_expr(6, depth + length(not_lines) + length(ops))
+    if error_code != "" { return "" }
+    left = operand
+    change op_index = length(ops) - 1
+    while op_index >= 0 {
+      if ops[op_index] == "-" {
+        left = node("unary", op_lines[op_index], op_cols[op_index], [atom("-"), left])
+      } else {
+        left = node(ops[op_index], op_lines[op_index], op_cols[op_index], [left])
+      }
+      op_index = op_index - 1
+    }
+    if length(not_lines) > 0 {
+      # `not` wraps a whole comparison: pick up operators
+      # at comparison precedence and above, then wrap.
+      left = continue_expr(left, 3, depth + length(not_lines))
+      if error_code != "" { return "" }
+      change not_index = length(not_lines) - 1
+      while not_index >= 0 {
+        left = node("unary", not_lines[not_index], not_cols[not_index], [atom("not"), left])
+        not_index = not_index - 1
+      }
+    }
+  } else if kind == "Name" or kind == "Show" {
+    change name = peek_value(0)
+    if kind == "Show" {
+      name = "show"
+    }
+    if kind == "Name" and is_upper(split(name, "")[0]) and peek_kind(1) == "OpenBrace" {
+      pos = pos + 2
+      left = parse_record_value(name, depth, start_line, start_col)
+    } else if kind == "Name" and peek_kind(1) == "Dot" and peek_kind(2) == "Name" and is_upper(split(peek_value(2), "")[0]) and peek_kind(3) == "OpenBrace" {
+      define qualified = name + "." + peek_value(2)
+      pos = pos + 4
+      left = parse_record_value(qualified, depth, start_line, start_col)
+    } else if call_starts_here() {
+      # Iterative call chain f(g(h(...))): collect the
+      # names, parse the innermost first argument, then
+      # unwind level by level (continuation, extra
+      # arguments, close) instead of recursing per call.
+      change names: List<Text> = []
+      change name_lines: List<Int> = []
+      change name_cols: List<Int> = []
+      change collecting = true
+      while collecting and error_code == "" {
+        change call_name = peek_value(0)
+        define call_line = token_lines[pos]
+        define call_col = token_cols[pos]
+        if peek_kind(0) == "Show" {
+          call_name = "show"
+          pos = pos + 1
+        } else if peek_kind(1) == "Dot" {
+          call_name = call_name + "." + peek_value(2)
+          pos = pos + 3
+        } else {
+          pos = pos + 1
+        }
+        if depth + length(names) >= 128 {
+          fail_at("TC006", "expression is nested more than 128 levels deep", call_line, call_col)
+        }
+        names = append(names, call_name)
+        name_lines = append(name_lines, call_line)
+        name_cols = append(name_cols, call_col)
         pos = pos + 1
         skip_newlines()
-      } else if peek_kind(0) == "CloseParen" {
+        if not call_starts_here() {
+          collecting = false
+        }
+      }
+      if error_code != "" { return "" }
+      change level = length(names)
+      if peek_kind(0) == "CloseParen" {
         pos = pos + 1
-        done = true
+        change no_args: List<Text> = []
+        left = node("call", name_lines[level - 1], name_cols[level - 1], [atom(names[level - 1]), list_of(no_args)])
+        level = level - 1
+      } else {
+        left = parse_expr(0, depth + level)
+        if error_code != "" { return "" }
+      }
+      while level >= 1 and error_code == "" {
+        if level < length(names) {
+          left = continue_expr(left, 1, depth + level)
+          if error_code != "" { return "" }
+        }
+        change args: List<Text> = [left]
+        change args_done = false
+        while not args_done and error_code == "" {
+          skip_newlines()
+          if peek_kind(0) == "Comma" {
+            pos = pos + 1
+            skip_newlines()
+            define arg = parse_expr(0, depth + level)
+            if error_code == "" {
+              args = append(args, arg)
+            }
+          } else if peek_kind(0) == "CloseParen" {
+            pos = pos + 1
+            args_done = true
+          } else if peek_kind(0) == "" {
+            fail("TC005", "expected `)` but the program ended")
+          } else {
+            fail("TC012", "expected `,` or `)` here")
+          }
+        }
+        if error_code != "" { return "" }
+        left = node("call", name_lines[level - 1], name_cols[level - 1], [atom(names[level - 1]), list_of(args)])
+        level = level - 1
+      }
+    } else if kind == "Show" {
+      return fail_at("TC012", "`show` needs a value in brackets, like `show(score)`", start_line, start_col)
+    } else {
+      pos = pos + 1
+      left = name_node(name, start_line, start_col)
+    }
+  } else if kind == "Integer" {
+    define raw = peek_value(0)
+    pos = pos + 1
+    define checked = integer_canonical(raw, start_line, start_col)
+    if error_code != "" { return "" }
+    left = node("int", start_line, start_col, [atom(raw)])
+  } else if kind == "Decimal" {
+    define raw = peek_value(0)
+    pos = pos + 1
+    define checked = decimal_canonical(raw, start_line, start_col)
+    if error_code != "" { return "" }
+    left = node("dec", start_line, start_col, [atom(raw)])
+  } else if kind == "Text" {
+    define value = peek_value(0)
+    pos = pos + 1
+    left = parse_text_value(value, start_line, start_col)
+  } else if kind == "Bool" {
+    define value = peek_value(0)
+    pos = pos + 1
+    left = node("bool", start_line, start_col, [atom(value)])
+  } else if kind == "OpenParen" {
+    # Iterative parentheses: count the run (checking each
+    # bracket at its Rust depth), parse the operand tight,
+    # then unwind level by level with that level's binary
+    # continuation before its closing bracket.
+    change count = 0
+    while peek_kind(0) == "OpenParen" and error_code == "" {
+      if depth + count >= 128 {
+        fail_at("TC006", "expression is nested more than 128 levels deep", token_lines[pos], token_cols[pos])
+      }
+      count = count + 1
+      pos = pos + 1
+      skip_newlines()
+    }
+    if error_code != "" { return "" }
+    if peek_kind(0) == "Not" {
+      left = parse_expr(3, depth + count)
+    } else {
+      left = parse_expr(6, depth + count)
+    }
+    if error_code != "" { return "" }
+    change level = count
+    while level >= 1 and error_code == "" {
+      left = continue_expr(left, 1, depth + level)
+      if error_code != "" { return "" }
+      skip_newlines()
+      if peek_kind(0) == "CloseParen" {
+        pos = pos + 1
       } else if peek_kind(0) == "" {
         fail("TC005", "expected `)` but the program ended")
       } else {
-        fail("TC012", "expected `,` or `)` here")
+        fail("TC005", "expected `)` here")
       }
+      level = level - 1
+    }
+    if error_code != "" { return "" }
+  } else if kind == "OpenBracket" {
+    # Iterative list chain [[[...]]], unwound like calls.
+    change bracket_lines: List<Int> = []
+    change bracket_cols: List<Int> = []
+    while peek_kind(0) == "OpenBracket" {
+      bracket_lines = append(bracket_lines, tok_line(0))
+      bracket_cols = append(bracket_cols, tok_col(0))
+      pos = pos + 1
+      skip_newlines()
+    }
+    define count = length(bracket_lines)
+    change level = count
+    if peek_kind(0) == "CloseBracket" {
+      pos = pos + 1
+      change no_items: List<Text> = []
+      left = node("list", bracket_lines[level - 1], bracket_cols[level - 1], [list_of(no_items)])
+      level = level - 1
+    } else {
+      left = parse_expr(0, depth + count)
+      if error_code != "" { return "" }
+    }
+    while level >= 1 and error_code == "" {
+      if level < count {
+        left = continue_expr(left, 1, depth + level)
+        if error_code != "" { return "" }
+      }
+      change items: List<Text> = [left]
+      change items_done = false
+      while not items_done and error_code == "" {
+        skip_newlines()
+        if peek_kind(0) == "Comma" {
+          pos = pos + 1
+          skip_newlines()
+          if peek_kind(0) == "CloseBracket" {
+            pos = pos + 1
+            items_done = true
+          } else {
+            define item = parse_expr(0, depth + level)
+            if error_code == "" {
+              items = append(items, item)
+            }
+          }
+        } else if peek_kind(0) == "CloseBracket" {
+          pos = pos + 1
+          items_done = true
+        } else {
+          fail("TC005", "expected `,` or `]` in the list")
+        }
+      }
+      if error_code != "" { return "" }
+      left = node("list", bracket_lines[level - 1], bracket_cols[level - 1], [list_of(items)])
+      level = level - 1
+    }
+  } else if kind == "OpenBrace" {
+    pos = pos + 1
+    change entries: List<Text> = []
+    change done = false
+    while not done and error_code == "" {
+      skip_terminators()
+      if peek_kind(0) == "CloseBrace" {
+        pos = pos + 1
+        done = true
+      } else {
+        define key = parse_expr(0, depth + 1)
+        if error_code == "" {
+          if peek_kind(0) != "Colon" {
+            fail("TC017", "write a map entry like `\"Jason\": 36`")
+          } else {
+            pos = pos + 1
+            skip_newlines()
+            define entry_value = parse_expr(0, depth + 1)
+            if error_code == "" {
+              entries = append(entries, node("entry", start_line, start_col, [key, entry_value]))
+              if peek_kind(0) == "Comma" {
+                pos = pos + 1
+              }
+            }
+          }
+        }
+      }
+    }
+    if error_code != "" { return "" }
+    left = node("map", start_line, start_col, [list_of(entries)])
+  } else if kind == "Function" {
+    pos = pos + 1
+    define params = parse_params(false, "")
+    if error_code != "" { return "" }
+    define result = expect_arrow_type(false, "")
+    if error_code != "" { return "" }
+    define body = parse_block("function")
+    if error_code != "" { return "" }
+    left = node("closure", start_line, start_col, [params, atom(result), body])
+  } else if kind == "Match" {
+    left = parse_match(depth)
+  } else if kind == "Reserved" {
+    define word = peek_value(0)
+    if word == "when" {
+      pos = pos + 1
+      define source = parse_expr(6, depth + 1)
+      if error_code != "" { return "" }
+      define body = parse_block("when")
+      if error_code != "" { return "" }
+      left = node("when", start_line, start_col, [source, body])
+    } else if word == "none" {
+      pos = pos + 1
+      left = node("none", start_line, start_col, [])
+    } else if word == "success" or word == "failure" or word == "some" {
+      # Iterative wrapped chain success(success(...)).
+      change words: List<Text> = []
+      change word_lines: List<Int> = []
+      change word_cols: List<Int> = []
+      change collecting = true
+      while collecting and error_code == "" {
+        define wrap_word = peek_value(0)
+        define wrap_line = tok_line(0)
+        define wrap_col = tok_col(0)
+        pos = pos + 1
+        if peek_kind(0) != "OpenParen" {
+          fail_at("TC012", "write `" + wrap_word + "(value)` with brackets", wrap_line, wrap_col)
+        } else {
+          words = append(words, wrap_word)
+          word_lines = append(word_lines, wrap_line)
+          word_cols = append(word_cols, wrap_col)
+          pos = pos + 1
+          skip_newlines()
+          if peek_kind(0) != "Reserved" or (peek_value(0) != "success" and peek_value(0) != "failure" and peek_value(0) != "some") or peek_kind(1) != "OpenParen" {
+            collecting = false
+          }
+        }
+      }
+      if error_code != "" { return "" }
+      left = parse_expr(0, depth + length(words))
+      if error_code != "" { return "" }
+      change level = length(words)
+      while level >= 1 and error_code == "" {
+        if level < length(words) {
+          left = continue_expr(left, 1, depth + level)
+          if error_code != "" { return "" }
+        }
+        skip_newlines()
+        if peek_kind(0) != "CloseParen" {
+          fail("TC005", "expected `)` to close `" + words[level - 1] + "(...)`")
+        } else {
+          pos = pos + 1
+          left = node(words[level - 1], word_lines[level - 1], word_cols[level - 1], [left])
+        }
+        level = level - 1
+      }
+      if error_code != "" { return "" }
+    } else {
+      fail("TC013", "`" + word + "` is a reserved word and is not available yet")
+    }
+  }
+  if left == "" {
+    if peek_kind(0) == "" {
+      fail("TC003", "expected an expression but the program ended")
+    } else {
+      fail("TC003", "expected an expression here")
     }
   }
   if error_code != "" { return "" }
-  node("call", line, col, [atom(name), list_of(args)])
-}
-
-function parse_wrapped(word: Text, depth: Int) -> Text {
-  define word_line = tok_line(0)
-  define word_col = tok_col(0)
-  pos = pos + 1
-  if peek_kind(0) != "OpenParen" {
-    return fail_at("TC012", "write `" + word + "(value)` with brackets", word_line, word_col)
-  }
-  pos = pos + 1
-  skip_newlines()
-  define value = parse_expr(0, depth + 1)
-  if error_code != "" { return "" }
-  skip_newlines()
-  if peek_kind(0) != "CloseParen" {
-    return fail("TC005", "expected `)` to close `" + word + "(...)`")
-  }
-  pos = pos + 1
-  node(word, word_line, word_col, [value])
+  continue_expr(left, min_prec, depth)
 }
 
 function parse_pattern() -> Text {
@@ -1758,16 +2242,6 @@ function operator_symbol(kind: Text) -> Text {
   "%"
 }
 
-# Binary/postfix continuation of an expression frame:
-# consume index/property postfixes and operators at or
-# above min_prec, building the canonical text. This is the
-# loop every parse_expr frame used to run; factoring it out
-# lets the iterative deep paths below (parentheses, call,
-# list and wrapped chains) unwind one level at a time and
-# still pick up operators that belong to that level, like
-# the `+ b` in `((a) + b)` or `f(g(x) + y)`. depth is the
-# frame depth, so a right operand parses at depth + 1 and
-# an index at depth + 1, as the recursive parser did.
 function decode_literal(segment: Text) -> Text {
   # Doubled braces in a token value are literal braces.
   change out = ""
@@ -1829,7 +2303,8 @@ function header_at(at: Int) -> Unit {
   ast_pos = ast_pos + 1
   cur_kind = kind
   cur_line = read_number_until(":")
-  cur_col = read_number_until("#")
+  cur_col = read_number_until(":")
+  cur_file = read_number_until("#")
   define total = read_number_until("(")
 }
 
@@ -3288,32 +3763,56 @@ function type_of(at: Int, enclosing: Text) -> Text {
     return type_of_match(at, "", enclosing)
   }
   if kind == "binary" {
-    define left = type_of(children[1], enclosing)
+    # Left spine folded iteratively, so a long operator
+    # chain does not recurse once per operator. Error
+    # order matches the recursive walk.
+    change spine: List<Int> = [at]
+    change inner_at = children[1]
+    while kind_at(inner_at) == "binary" {
+      spine = append(spine, inner_at)
+      inner_at = children_of(inner_at)[1]
+    }
+    change left = type_of(inner_at, enclosing)
+    change i = length(spine) - 1
+    while i >= 0 and error_code == "" {
+      define node_children = children_of(spine[i])
+      define right = type_of(node_children[2], enclosing)
+      if error_code == "" {
+        header_at(spine[i])
+        left = binary_type(atom_at(node_children[0]), left, right, cur_line, cur_col)
+      }
+      i = i - 1
+    }
     if error_code != "" {
       return ""
     }
-    define right = type_of(children[2], enclosing)
-    if error_code != "" {
-      return ""
-    }
-    return binary_type(atom_at(children[0]), left, right, line, col)
+    return left
   }
   if kind == "unary" {
-    define op = atom_at(children[0])
-    define inner = type_of(children[1], enclosing)
+    change spine: List<Int> = [at]
+    change inner_at = children[1]
+    while kind_at(inner_at) == "unary" {
+      spine = append(spine, inner_at)
+      inner_at = children_of(inner_at)[1]
+    }
+    change inner = type_of(inner_at, enclosing)
+    change i = length(spine) - 1
+    while i >= 0 and error_code == "" {
+      header_at(spine[i])
+      define op = atom_at(children_of(spine[i])[0])
+      if op == "-" {
+        if inner != "Int" and inner != "Decimal" and inner != "Float64" {
+          inner = fail_at("TC204", "cannot put `-` in front of " + type_display(inner) + " — only numbers can be negative", cur_line, cur_col)
+        }
+      } else if inner != "Bool" {
+        inner = fail_at("TC204", "`not` needs true or false, but this is " + type_display(inner), cur_line, cur_col)
+      }
+      i = i - 1
+    }
     if error_code != "" {
       return ""
     }
-    if op == "-" {
-      if inner == "Int" or inner == "Decimal" or inner == "Float64" {
-        return inner
-      }
-      return fail_at("TC204", "cannot put `-` in front of " + type_display(inner) + " — only numbers can be negative", line, col)
-    }
-    if inner == "Bool" {
-      return "Bool"
-    }
-    return fail_at("TC204", "`not` needs true or false, but this is " + type_display(inner), line, col)
+    return inner
   }
   if kind == "name" {
     define name = atom_at(children[0])
@@ -4105,40 +4604,728 @@ function type_of_call(at: Int, enclosing: Text) -> Text {
 }
 
 
-# Interpreter: a tree-walking runtime over the encoded AST
-# above, mirroring crates/tango-runtime execute() for the
-# supported subset named in the header. Values live on a
-# heap of parallel lists and are named by Int ids; lists,
-# maps and records are copy-on-write (append, put, index
-# and field assignment build a new value), so aliases never
-# change, as in Rust. Environments are a name/value/depth
-# stack with a logical length; globals are separate and
-# live, named functions see only parameters plus globals,
-# and a closure captures a snapshot of the environment
-# stack, exactly the Rust scope-clone behaviour (assigning
-# a captured local inside a closure does not persist).
+# Module loader: a port of the Rust load_program. Each
+# file is lexed and parsed on its own (nodes carry that
+# file's id, so diagnostics attribute correctly), its
+# `use` lines are followed depth-first, and the merged
+# statements are checked and run as one program. A used
+# module's private top-level names are renamed
+# moduleN$name and its publics keep their names, or
+# become namespace.name under `as` / stdlib namespaces,
+# with internal references renamed to match and locals
+# shadowing module names left alone. Transitive publics
+# are renamed by the importer, so a module never
+# re-exports what it merely uses. The same file under
+# the same namespace merges once (a diamond); under two
+# namespaces it is two copies.
+
+change load_stack: List<Text> = []
+change load_loaded: List<Text> = []
+change load_counter = 0
+
+function resolve_path(dir: Text, path: Text) -> Text {
+  change joined = path
+  if dir != "" and not starts_with(path, "/") {
+    joined = dir + "/" + path
+  }
+  change parts: List<Text> = []
+  for each part in split(joined, "/") {
+    if part == ".." {
+      change kept: List<Text> = []
+      change i = 0
+      while i + 1 < length(parts) {
+        kept = append(kept, parts[i])
+        i = i + 1
+      }
+      parts = kept
+    } else if part != "" and part != "." {
+      parts = append(parts, part)
+    }
+  }
+  join(parts, "/")
+}
+
+function file_id_for(path: Text) -> Int {
+  change i = 0
+  while i < length(file_paths) {
+    if file_paths[i] == path {
+      return i
+    }
+    i = i + 1
+  }
+  file_paths = append(file_paths, path)
+  length(file_paths) - 1
+}
+
+function node_total(at: Int) -> Int {
+  if is_atom_at(at) {
+    ast_pos = at + 1
+    define size = read_number_until(":")
+    return ast_pos - at + size
+  }
+  ast_pos = at
+  while ast_chars[ast_pos] != "#" {
+    ast_pos = ast_pos + 1
+  }
+  ast_pos = ast_pos + 1
+  read_number_until("(")
+}
+
+function slice_node_text(at: Int) -> Text {
+  define total = node_total(at)
+  change parts: List<Text> = []
+  change i = 0
+  while i < total {
+    parts = append(parts, ast_chars[at + i])
+    i = i + 1
+  }
+  join(parts, "")
+}
+
+# [kind, name, public, line, col, file] for one encoded
+# top-level statement.
+function stmt_info(statement: Text) -> List<Text> {
+  ast_chars = split(statement, "")
+  header_at(0)
+  define kind = cur_kind
+  define line = cur_line
+  define col = cur_col
+  define file = cur_file
+  define children = collect_positions()
+  change name = ""
+  change shown_public = "-"
+  if kind == "define" or kind == "change" {
+    name = atom_at(children[0])
+    if length(children) > 3 {
+      shown_public = atom_at(children[3])
+    }
+  } else if kind == "function" {
+    name = atom_at(children_of(children[0])[0])
+    if length(children) > 4 {
+      shown_public = atom_at(children[4])
+    }
+  } else if kind == "recorddecl" {
+    name = atom_at(children_of(children[0])[0])
+    if length(children) > 2 {
+      shown_public = atom_at(children[2])
+    }
+  }
+  [kind, name, shown_public, text(line), text(col), text(file)]
+}
+
+function rn_mapped(name: Text, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text, shadowed: List<Text>) -> Text {
+  if contains(shadowed, name) {
+    return name
+  }
+  if contains(private, name) {
+    return prefix + name
+  }
+  if namespace != "" and contains(publics, name) {
+    return namespace + "." + name
+  }
+  name
+}
+
+# Rename record type names inside a canonical type text.
+# Primitive and generic words are never renamed, matching
+# the Rust rename_type, which only touches named types.
+function rn_type(ty: Text, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text) -> Text {
+  if ty == "-" or ty == "" {
+    return ty
+  }
+  define letters = split(ty, "")
+  change out = ""
+  change token = ""
+  change i = 0
+  while i <= length(letters) {
+    change letter = ""
+    if i < length(letters) {
+      letter = letters[i]
+    }
+    if letter != "" and contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789$.", letter) {
+      token = token + letter
+    } else {
+      if token != "" {
+        if token == "Int" or token == "Decimal" or token == "Float64" or token == "Text" or token == "Bool" or token == "Unit" or token == "Angle" or token == "Duration" or token == "List" or token == "Map" or token == "Result" or token == "Option" or token == "Task" or token == "Function" {
+          out = out + token
+        } else {
+          change no_shadow: List<Text> = []
+          out = out + rn_mapped(token, private, prefix, publics, namespace, no_shadow)
+        }
+        token = ""
+      }
+      out = out + letter
+    }
+    i = i + 1
+  }
+  out
+}
+
+function rn_params(list_at: Int, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text) -> Text {
+  change params: List<Text> = []
+  for each param_at in list_children(list_at) {
+    header_at(param_at)
+    define line = cur_line
+    define col = cur_col
+    define file = cur_file
+    define children = collect_positions()
+    define renamed_type = rn_type(atom_at(children[1]), private, prefix, publics, namespace)
+    node_file = file
+    params = append(params, node("param", line, col, [atom(atom_at(children[0])), atom(renamed_type)]))
+  }
+  list_of(params)
+}
+
+function rn_list(list_at: Int, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text, shadowed: List<Text>) -> Text {
+  change items: List<Text> = []
+  for each item_at in list_children(list_at) {
+    items = append(items, rn_at(item_at, private, prefix, publics, namespace, shadowed, false))
+  }
+  list_of(items)
+}
+
+# A block: a local define/change shadows a module name
+# of the same spelling for the rest of the block.
+function rn_block(list_at: Int, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text, shadowed: List<Text>) -> Text {
+  change current = shadowed
+  change items: List<Text> = []
+  for each statement_at in list_children(list_at) {
+    define kind = kind_at(statement_at)
+    items = append(items, rn_at(statement_at, private, prefix, publics, namespace, current, false))
+    if kind == "define" or kind == "change" {
+      current = append(current, atom_at(children_of(statement_at)[0]))
+    }
+  }
+  list_of(items)
+}
+
+function rn_pattern_bindings(pattern_at: Int) -> List<Text> {
+  change bindings: List<Text> = []
+  define kind = kind_at(pattern_at)
+  if kind == "psuccess" or kind == "pfailure" or kind == "psome" {
+    bindings = append(bindings, atom_at(children_of(pattern_at)[0]))
+  } else if kind == "precord" {
+    for each field_at in list_children(children_of(pattern_at)[1]) {
+      bindings = append(bindings, atom_at(children_of(field_at)[1]))
+    }
+  }
+  bindings
+}
+
+function rn_at(at: Int, private: List<Text>, prefix: Text, publics: List<Text>, namespace: Text, shadowed: List<Text>, top: Bool) -> Text {
+  if is_atom_at(at) {
+    return atom(atom_at(at))
+  }
+  if is_list_at(at) {
+    return rn_list(at, private, prefix, publics, namespace, shadowed)
+  }
+  header_at(at)
+  define kind = cur_kind
+  define line = cur_line
+  define col = cur_col
+  define file = cur_file
+  define children = collect_positions()
+  if kind == "define" or kind == "change" {
+    change name = atom_at(children[0])
+    if top and kind == "define" {
+      change no_shadow: List<Text> = []
+      name = rn_mapped(name, private, prefix, publics, namespace, no_shadow)
+    }
+    define annotation = rn_type(atom_at(children[1]), private, prefix, publics, namespace)
+    define value = rn_at(children[2], private, prefix, publics, namespace, shadowed, false)
+    change shown_public = "-"
+    if length(children) > 3 {
+      shown_public = atom_at(children[3])
+    }
+    node_file = file
+    return node(kind, line, col, [atom(name), atom(annotation), value, atom(shown_public)])
+  }
+  if kind == "function" {
+    change name = atom_at(children_of(children[0])[0])
+    header_at(children[0])
+    define name_line = cur_line
+    define name_col = cur_col
+    if top {
+      change no_shadow: List<Text> = []
+      name = rn_mapped(name, private, prefix, publics, namespace, no_shadow)
+    }
+    define params = rn_params(children[1], private, prefix, publics, namespace)
+    define result = rn_type(atom_at(children[2]), private, prefix, publics, namespace)
+    change inner_shadowed = shadowed
+    for each param_at in list_children(children[1]) {
+      inner_shadowed = append(inner_shadowed, param_name(param_at))
+    }
+    define body = rn_block(children[3], private, prefix, publics, namespace, inner_shadowed)
+    change shown_public = "-"
+    if length(children) > 4 {
+      shown_public = atom_at(children[4])
+    }
+    node_file = file
+    return node("function", line, col, [name_node(name, name_line, name_col), params, atom(result), body, atom(shown_public)])
+  }
+  if kind == "recorddecl" {
+    change name = atom_at(children_of(children[0])[0])
+    header_at(children[0])
+    define name_line = cur_line
+    define name_col = cur_col
+    if top {
+      change no_shadow: List<Text> = []
+      name = rn_mapped(name, private, prefix, publics, namespace, no_shadow)
+    }
+    define fields = rn_params(children[1], private, prefix, publics, namespace)
+    change shown_public = "-"
+    if length(children) > 2 {
+      shown_public = atom_at(children[2])
+    }
+    node_file = file
+    return node("recorddecl", line, col, [name_node(name, name_line, name_col), fields, atom(shown_public)])
+  }
+  if kind == "closure" {
+    define params = rn_params(children[0], private, prefix, publics, namespace)
+    define result = rn_type(atom_at(children[1]), private, prefix, publics, namespace)
+    change inner_shadowed = shadowed
+    for each param_at in list_children(children[0]) {
+      inner_shadowed = append(inner_shadowed, param_name(param_at))
+    }
+    define body = rn_block(children[2], private, prefix, publics, namespace, inner_shadowed)
+    node_file = file
+    return node("closure", line, col, [params, atom(result), body])
+  }
+  if kind == "assign" {
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, shadowed)
+    define value = rn_at(children[1], private, prefix, publics, namespace, shadowed, false)
+    node_file = file
+    return node("assign", line, col, [atom(name), value])
+  }
+  if kind == "fieldassign" {
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, shadowed)
+    define value = rn_at(children[2], private, prefix, publics, namespace, shadowed, false)
+    node_file = file
+    return node("fieldassign", line, col, [atom(name), atom(atom_at(children[1])), value])
+  }
+  if kind == "indexassign" {
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, shadowed)
+    define index = rn_at(children[1], private, prefix, publics, namespace, shadowed, false)
+    define value = rn_at(children[2], private, prefix, publics, namespace, shadowed, false)
+    node_file = file
+    return node("indexassign", line, col, [atom(name), index, value])
+  }
+  if kind == "foreach" {
+    define name = atom_at(children_of(children[0])[0])
+    header_at(children[0])
+    define name_line = cur_line
+    define name_col = cur_col
+    define iterable = rn_at(children[1], private, prefix, publics, namespace, shadowed, false)
+    define body = rn_block(children[2], private, prefix, publics, namespace, append(shadowed, name))
+    node_file = file
+    return node("foreach", line, col, [name_node(name, name_line, name_col), iterable, body])
+  }
+  if kind == "if" {
+    define condition = rn_at(children[0], private, prefix, publics, namespace, shadowed, false)
+    define then_block = rn_block(children[1], private, prefix, publics, namespace, shadowed)
+    change else_block = atom("-")
+    if is_list_at(children[2]) {
+      else_block = rn_block(children[2], private, prefix, publics, namespace, shadowed)
+    }
+    node_file = file
+    return node("if", line, col, [condition, then_block, else_block])
+  }
+  if kind == "while" {
+    define condition = rn_at(children[0], private, prefix, publics, namespace, shadowed, false)
+    define body = rn_block(children[1], private, prefix, publics, namespace, shadowed)
+    node_file = file
+    return node("while", line, col, [condition, body])
+  }
+  if kind == "when" {
+    define source = rn_at(children[0], private, prefix, publics, namespace, shadowed, false)
+    define body = rn_block(children[1], private, prefix, publics, namespace, shadowed)
+    node_file = file
+    return node("when", line, col, [source, body])
+  }
+  if kind == "match" {
+    define value = rn_at(children[0], private, prefix, publics, namespace, shadowed, false)
+    change branches: List<Text> = []
+    for each branch_at in list_children(children[1]) {
+      header_at(branch_at)
+      define branch_line = cur_line
+      define branch_col = cur_col
+      define branch_file = cur_file
+      define branch_children = collect_positions()
+      define pattern = rn_at(branch_children[0], private, prefix, publics, namespace, shadowed, false)
+      change inner_shadowed = shadowed
+      for each binding in rn_pattern_bindings(branch_children[0]) {
+        inner_shadowed = append(inner_shadowed, binding)
+      }
+      change body = ""
+      if is_list_at(branch_children[1]) {
+        body = rn_block(branch_children[1], private, prefix, publics, namespace, inner_shadowed)
+      } else {
+        body = rn_at(branch_children[1], private, prefix, publics, namespace, inner_shadowed, false)
+      }
+      node_file = branch_file
+      branches = append(branches, node("branch", branch_line, branch_col, [pattern, body]))
+    }
+    node_file = file
+    return node("match", line, col, [value, list_of(branches)])
+  }
+  if kind == "name" {
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, shadowed)
+    node_file = file
+    return node("name", line, col, [atom(name)])
+  }
+  if kind == "call" {
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, shadowed)
+    define args = rn_list(children[1], private, prefix, publics, namespace, shadowed)
+    node_file = file
+    return node("call", line, col, [atom(name), args])
+  }
+  if kind == "recordval" or kind == "precord" {
+    change no_shadow: List<Text> = []
+    define name = rn_mapped(atom_at(children[0]), private, prefix, publics, namespace, no_shadow)
+    define fields = rn_list(children[1], private, prefix, publics, namespace, shadowed)
+    node_file = file
+    return node(kind, line, col, [atom(name), fields])
+  }
+  if kind == "prop" {
+    define field = atom_at(children[1])
+    if kind_at(children[0]) == "name" {
+      define target_name = atom_at(children_of(children[0])[0])
+      if not contains(shadowed, target_name) {
+        define qualified = target_name + "." + field
+        if contains(private, qualified) {
+          node_file = file
+          return node("name", line, col, [atom(prefix + qualified)])
+        }
+        if namespace != "" and contains(publics, qualified) {
+          node_file = file
+          return node("name", line, col, [atom(namespace + "." + qualified)])
+        }
+      }
+    }
+    define target = rn_at(children[0], private, prefix, publics, namespace, shadowed, false)
+    node_file = file
+    return node("prop", line, col, [target, atom(field)])
+  }
+  if kind == "param" {
+    define renamed_type = rn_type(atom_at(children[1]), private, prefix, publics, namespace)
+    node_file = file
+    return node("param", line, col, [atom(atom_at(children[0])), atom(renamed_type)])
+  }
+  # Everything else (binary, unary, index, interp, list,
+  # map, entry, rfield, pfield, lit, val, try, prepare,
+  # start, stop, await, success, failure, some, literals,
+  # expr, return, use, allow, break, continue and the
+  # match patterns) renames by walking its children;
+  # atoms inside them are not names.
+  change renamed: List<Text> = []
+  for each child_at in children {
+    renamed = append(renamed, rn_at(child_at, private, prefix, publics, namespace, shadowed, false))
+  }
+  node_file = file
+  node(kind, line, col, renamed)
+}
+
+# Fetch one module source: [found, source]. In bundle
+# mode the host resolves the path (stdlib:name for the
+# standard library, the resolved path otherwise).
+# Standalone, read beside the main program; a stdlib
+# module comes from a stdlib folder beside the program
+# or this runtime when one exists.
+function fetch_module(path: Text, resolved: Text, stdlib_name: Text) -> List<Text> {
+  if proto_bundle {
+    change wanted = resolved
+    if stdlib_name != "" {
+      wanted = "stdlib:" + stdlib_name
+    }
+    define answer = proto_request("TANGO-HOST-1\nmodule\n" + text(length(wanted)) + "\n" + wanted)
+    if answer[0] == "ok" {
+      return ["true", answer[1]]
+    }
+    return ["false", ""]
+  }
+  change candidates: List<Text> = []
+  if stdlib_name != "" {
+    if proto_main_dir != "" {
+      candidates = append(candidates, proto_main_dir + "/stdlib/" + stdlib_name + ".tc")
+    }
+    candidates = append(candidates, "stdlib/" + stdlib_name + ".tc")
+  } else {
+    candidates = append(candidates, join_fs(proto_main_dir, resolved))
+  }
+  change found_source = ""
+  change found = false
+  for each candidate in candidates {
+    if not found {
+      match read_file(candidate) {
+        success(source) => {
+          found_source = source
+          found = true
+        }
+        failure(problem) => { found = false }
+      }
+    }
+  }
+  if found {
+    return ["true", found_source]
+  }
+  ["false", ""]
+}
+
+# Load one file: returns [public names joined by newline,
+# merged statement, ...], or [] with error_code set.
+function load_source(source: Text, dir: Text, is_module: Bool, file_id: Int) -> List<Text> {
+  cur_file = file_id
+  node_file = file_id
+  if not lex_source(source) {
+    return []
+  }
+  define ast = parse_program()
+  if error_code != "" {
+    return []
+  }
+  ast_chars = split(ast, "")
+  define statements = list_children(0)
+  change merged: List<Text> = []
+  change own_public: List<Text> = []
+  change seen_other = false
+  change index = 0
+  while index < length(statements) and error_code == "" {
+    define statement_at = statements[index]
+    header_at(statement_at)
+    define kind = cur_kind
+    define line = cur_line
+    define col = cur_col
+    define children = collect_positions()
+    if kind == "use" {
+      if seen_other {
+        cur_file = file_id
+        define ignored = fail_at("TC224", "put `use` lines at the top of the file, before anything else", line, col)
+      } else {
+        define path = atom_at(children[0])
+        define alias = atom_at(children[1])
+        define resolved = resolve_path(dir, path)
+        if contains(load_stack, resolved) {
+          cur_file = file_id
+          define ignored = fail_at("TC220", "modules use each other in a circle: " + join(load_stack, " -> ") + " -> " + resolved, line, col)
+        } else {
+          change stdlib_name = ""
+          if starts_with(path, "stdlib:") {
+            stdlib_name = text_from(path, 7)
+          }
+          change namespace = alias
+          if namespace == "-" {
+            namespace = stdlib_name
+          }
+          define load_key = text(length(resolved)) + ":" + resolved + namespace
+          if not contains(load_loaded, load_key) {
+            if length(load_loaded) >= 100 or length(load_stack) >= 32 {
+              cur_file = file_id
+              define ignored = fail_at("TC225", "too many modules — a program may use at most 100 module files", line, col)
+            } else {
+              define fetched = fetch_module(path, resolved, stdlib_name)
+              if fetched[0] != "true" {
+                cur_file = file_id
+                define ignored = fail_at("TC219", "I cannot find the module `" + path + "` — check the file name and that it sits beside the file that uses it", line, col)
+              } else {
+                load_loaded = append(load_loaded, load_key)
+                define module_file = file_id_for(resolved)
+                load_stack = append(load_stack, resolved)
+                define loaded = load_source(fetched[1], dirname_of(resolved), true, module_file)
+                change kept_stack: List<Text> = []
+                change stack_index = 0
+                while stack_index + 1 < length(load_stack) {
+                  kept_stack = append(kept_stack, load_stack[stack_index])
+                  stack_index = stack_index + 1
+                }
+                load_stack = kept_stack
+                if error_code == "" {
+                  load_counter = load_counter + 1
+                  define prefix = "module" + text(load_counter) + "$"
+                  change module_public: List<Text> = []
+                  if loaded[0] != "" {
+                    module_public = split(loaded[0], "\n")
+                  }
+                  change module_statements: List<Text> = []
+                  change loaded_index = 1
+                  while loaded_index < length(loaded) {
+                    module_statements = append(module_statements, loaded[loaded_index])
+                    loaded_index = loaded_index + 1
+                  }
+                  change private: List<Text> = []
+                  for each module_statement in module_statements {
+                    define info = stmt_info(module_statement)
+                    if (info[0] == "function" or info[0] == "recorddecl" or info[0] == "define") and not contains(module_public, info[1]) {
+                      private = append(private, info[1])
+                    }
+                  }
+                  for each module_statement in module_statements {
+                    if length(private) == 0 and (namespace == "" or length(module_public) == 0) {
+                      merged = append(merged, module_statement)
+                    } else {
+                      ast_chars = split(module_statement, "")
+                      change no_shadow: List<Text> = []
+                      merged = append(merged, rn_at(0, private, prefix, module_public, namespace, no_shadow, true))
+                    }
+                  }
+                  ast_chars = split(ast, "")
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      if kind != "allow" {
+        seen_other = true
+      }
+      if is_module and kind != "function" and kind != "recorddecl" and kind != "define" {
+        cur_file = file_id
+        define ignored = fail_at("TC223", "a module file may only contain `use`, `function`, `record` and `define` — move this into your main program", line, col)
+      } else {
+        define statement_text = slice_node_text(statement_at)
+        define info = stmt_info(statement_text)
+        if info[2] == "public" and (kind == "function" or kind == "recorddecl" or kind == "define") {
+          own_public = append(own_public, info[1])
+        }
+        merged = append(merged, statement_text)
+        ast_chars = split(ast, "")
+      }
+    }
+    index = index + 1
+  }
+  if error_code != "" {
+    return []
+  }
+  change result: List<Text> = [join(own_public, "\n")]
+  for each statement_text in merged {
+    result = append(result, statement_text)
+  }
+  result
+}
+
+# Load the main program and its modules into one merged
+# AST text, or "" with error_code set. Public name
+# clashes across the merged program are TC222 at the
+# second definition, in its own file.
+function load_program(source: Text) -> Text {
+  file_paths = [proto_main_path]
+  load_stack = []
+  load_loaded = []
+  load_counter = 0
+  error_code = ""
+  error_message = ""
+  error_line = 1
+  error_col = 1
+  error_file = 0
+  cur_file = 0
+  define loaded = load_source(source, "", false, 0)
+  if error_code != "" {
+    return ""
+  }
+  change statements: List<Text> = []
+  change index = 1
+  while index < length(loaded) {
+    statements = append(statements, loaded[index])
+    index = index + 1
+  }
+  change seen: List<Text> = []
+  for each statement_text in statements {
+    if error_code == "" {
+      define info = stmt_info(statement_text)
+      if info[0] == "function" or info[0] == "recorddecl" or info[0] == "define" {
+        if not contains(info[1], "$") {
+          if contains(seen, info[1]) {
+            change at_line = 1
+            change at_col = 1
+            change at_file = 0
+            match parse_int(info[3]) {
+              success(number) => { at_line = number }
+              failure(problem) => { at_line = 1 }
+            }
+            match parse_int(info[4]) {
+              success(number) => { at_col = number }
+              failure(problem) => { at_col = 1 }
+            }
+            match parse_int(info[5]) {
+              success(number) => { at_file = number }
+              failure(problem) => { at_file = 0 }
+            }
+            cur_file = at_file
+            define ignored = fail_at("TC222", "`" + info[1] + "` is defined more than once across your program and its modules — rename one of them", at_line, at_col)
+          } else {
+            seen = append(seen, info[1])
+          }
+        }
+      }
+    }
+  }
+  if error_code != "" {
+    return ""
+  }
+  list_of(statements)
+}
+
+# Interpreter: a tree-walking runtime over the merged
+# encoded AST above, mirroring crates/tango-runtime
+# execute(). Values live on a heap of parallel lists and
+# are named by Int ids. A list value is the root of a
+# persistent chunked tree (branching 64; internal nodes
+# are "lnode" heap entries), so append and index
+# assignment copy one root-to-leaf path instead of the
+# whole list and building a list in a loop is linear,
+# while aliases still never change, as in Rust. Maps,
+# records, wrappers and closures keep flat children.
+# Environments are a name/value/depth stack with a
+# logical length; globals are separate and live, named
+# functions see only parameters plus globals, and a
+# closure captures a snapshot of the environment stack,
+# exactly the Rust scope-clone behaviour (assigning a
+# captured local inside a closure does not persist).
 # Int payloads are canonical decimal text and Decimal
 # payloads are "coefficient:scale" text, both computed
 # with the big-integer helpers below, so overflow and
 # Decimal rounding match Rust instead of wrapping or
-# trapping in this program's own arithmetic. Errors reuse
-# error_code/error_message/error_line/error_col and are
-# shown by main in the same "error TCxxx at L:C message"
-# form as the checker; interpreted show output goes
-# straight to show, so output before a runtime error is
-# preserved, as in Rust.
+# trapping in this program's own arithmetic. Float64 and
+# Angle payloads are host Float64 values in a parallel
+# heap list, Duration payloads are millisecond text and
+# Task payloads are registry indexes, so float display,
+# maths and scheduling inherit the host exactly. Errors
+# reuse error_code/error_message/error_line/error_col/
+# error_file; interpreted show output is framed in
+# bundle mode and direct standalone, so output before a
+# runtime error is preserved, as in Rust.
+#
+# Tasks and subscriptions: in deterministic mode each
+# interpreted task is a host task running rt_task_run and
+# each when subscription a host subscription firing
+# rt_when_fire, under the host's cooperative virtual
+# clock. In real mode interpreted executions must never
+# run on two host threads at once (they share this
+# program's globals), so started tasks queue and when
+# firings set a due flag, and rt_pump runs the queued
+# work on the current thread at safe points. Either way
+# the interpreted execution state (environment, flow,
+# error, depth) is saved and restored around each
+# interpreted execution and around host calls that may
+# let another one run. A deterministic task stopped
+# mid-run is unwound by the host cancel check, which
+# await reports as "this task was stopped".
 
-define rt_max_fuel = 100000
-define rt_max_depth = 32
-define rt_max_loop = 20000
-define rt_max_list = 100000
-define rt_max_text = 1000000
-define rt_max_value_depth = 64
+define rt_max_fuel = 50000000
+define rt_max_depth = 256
+define rt_max_loop = 1000000
+define rt_max_list = 1000000
+define rt_max_text = 10000000
+define rt_max_value_depth = 256
 
 change rt_heap_kind: List<Text> = []
 change rt_heap_text: List<Text> = []
+change rt_heap_float: List<Float64> = []
 change rt_heap_start: List<Int> = []
 change rt_heap_count: List<Int> = []
+change rt_heap_name_start: List<Int> = []
+change rt_heap_size: List<Int> = []
+change rt_heap_level: List<Int> = []
 change rt_heap_depth: List<Int> = []
 change rt_children: List<Int> = []
 change rt_child_names: List<Text> = []
@@ -4169,7 +5356,9 @@ change rt_cache_atom_seen: List<Bool> = []
 change rt_node_kind = ""
 change rt_node_line = 1
 change rt_node_col = 1
+change rt_node_file = 0
 change rt_node_children: List<Int> = []
+change rt_cache_file: List<Int> = []
 change rt_fn_params: List<List<Text>> = []
 change rt_fn_types: List<List<Text>> = []
 change rt_fn_return: List<Text> = []
@@ -4186,14 +5375,47 @@ change rt_true_id = -1
 change rt_false_id = -1
 change rt_unit_id = -1
 change rt_none_id = -1
+# Task registry: one entry per interpreted task or when
+# subscription; the heap Task payload is its index.
+change rt_task_kind: List<Text> = []
+change rt_task_name: List<Text> = []
+change rt_task_args: List<List<Int>> = []
+change rt_task_started: List<Bool> = []
+change rt_task_stopped: List<Bool> = []
+change rt_task_awaited: List<Bool> = []
+change rt_task_has_handle: List<Bool> = []
+change rt_task_handles: List<Task<Int>> = []
+change rt_when_handles: List<Task<Unit>> = []
+change rt_task_error: List<Text> = []
+change rt_task_line: List<Int> = []
+change rt_task_col: List<Int> = []
+change rt_task_file: List<Int> = []
+change rt_task_body: List<Int> = []
+change rt_task_scope: List<Int> = []
+change rt_task_cap_names: List<List<Text>> = []
+change rt_task_cap_values: List<List<Int>> = []
+change rt_task_cap_depths: List<List<Int>> = []
+change rt_task_firing: List<Bool> = []
+change rt_task_dead: List<Bool> = []
+change rt_task_stop_pending: List<Bool> = []
+change rt_task_done: List<Bool> = []
+change rt_task_result: List<Int> = []
+change rt_when_due: List<Bool> = []
+change rt_work_pending = false
+change rt_pumping = false
+change rt_pumping_when = false
+change rt_retained_bytes = 0
 
 function rt_fail(code: Text, message: Text, line: Int, col: Int) -> Int {
   define ignored = fail_at(code, message, line, col)
   -1
 }
 
-function rt_unsupported(what: Text, line: Int, col: Int) -> Int {
-  rt_fail("TC109", "`" + what + "` is not supported by tools/runtime.tc yet", line, col)
+# TC109 is the genuine internal-error code: it is used
+# only where this runtime itself cannot proceed, never
+# for a language feature.
+function rt_internal(what: Text, line: Int, col: Int) -> Int {
+  rt_fail("TC109", "something went wrong inside TangoCode while running this program — this is a TangoCode bug, not your code", line, col)
 }
 
 function rt_type_error(line: Int, col: Int) -> Int {
@@ -4210,6 +5432,9 @@ function rt_memory_error(what: Text, line: Int, col: Int) -> Int {
 
 function rt_tick(line: Int, col: Int) -> Bool {
   rt_fuel = rt_fuel + 1
+  if rt_work_pending and rt_fuel % 4096 == 0 {
+    rt_pump()
+  }
   if rt_fuel > rt_max_fuel {
     define ignored = fail_at("TC102", "this program ran too long and was stopped", line, col)
     return false
@@ -4728,9 +5953,12 @@ function rt_dec_display(payload: Text) -> Text {
 }
 
 # Heap values. A value id indexes the parallel heap
-# lists; children are value ids in rt_children, with a
-# parallel name (record field, captured binding) and aux
-# number (captured scope depth) per child.
+# lists; children are value ids in rt_children. Names and
+# aux numbers (record fields, captured bindings and their
+# scope depths) are stored only for values that have
+# them, at rt_heap_name_start. rt_heap_size is the
+# logical size (list elements, map entries are half the
+# child count) and rt_heap_level the list tree level.
 
 function rt_new(kind: Text, payload: Text, children: List<Int>, names: List<Text>, aux: List<Int>) -> Int {
   define start_at = length(rt_children)
@@ -4738,25 +5966,37 @@ function rt_new(kind: Text, payload: Text, children: List<Int>, names: List<Text
   change i = 0
   while i < length(children) {
     rt_children = append(rt_children, children[i])
-    if i < length(names) {
-      rt_child_names = append(rt_child_names, names[i])
-    } else {
-      rt_child_names = append(rt_child_names, "")
-    }
-    if i < length(aux) {
-      rt_child_aux = append(rt_child_aux, aux[i])
-    } else {
-      rt_child_aux = append(rt_child_aux, 0)
-    }
     if rt_heap_depth[children[i]] + 1 > depth {
       depth = rt_heap_depth[children[i]] + 1
     }
     i = i + 1
   }
+  change name_start = -1
+  if length(names) > 0 {
+    name_start = length(rt_child_names)
+    change j = 0
+    while j < length(children) {
+      if j < length(names) {
+        rt_child_names = append(rt_child_names, names[j])
+      } else {
+        rt_child_names = append(rt_child_names, "")
+      }
+      if j < length(aux) {
+        rt_child_aux = append(rt_child_aux, aux[j])
+      } else {
+        rt_child_aux = append(rt_child_aux, 0)
+      }
+      j = j + 1
+    }
+  }
   rt_heap_kind = append(rt_heap_kind, kind)
   rt_heap_text = append(rt_heap_text, payload)
+  rt_heap_float = append(rt_heap_float, Float64(0))
   rt_heap_start = append(rt_heap_start, start_at)
   rt_heap_count = append(rt_heap_count, length(children))
+  rt_heap_name_start = append(rt_heap_name_start, name_start)
+  rt_heap_size = append(rt_heap_size, length(children))
+  rt_heap_level = append(rt_heap_level, 0)
   rt_heap_depth = append(rt_heap_depth, depth)
   length(rt_heap_kind) - 1
 }
@@ -4764,8 +6004,12 @@ function rt_new(kind: Text, payload: Text, children: List<Int>, names: List<Text
 function rt_new_simple(kind: Text, payload: Text) -> Int {
   rt_heap_kind = append(rt_heap_kind, kind)
   rt_heap_text = append(rt_heap_text, payload)
+  rt_heap_float = append(rt_heap_float, Float64(0))
   rt_heap_start = append(rt_heap_start, length(rt_children))
   rt_heap_count = append(rt_heap_count, 0)
+  rt_heap_name_start = append(rt_heap_name_start, -1)
+  rt_heap_size = append(rt_heap_size, 0)
+  rt_heap_level = append(rt_heap_level, 0)
   rt_heap_depth = append(rt_heap_depth, 0)
   length(rt_heap_kind) - 1
 }
@@ -4809,6 +6053,26 @@ function rt_text_value(payload: Text) -> Int {
   rt_new_simple("text", payload)
 }
 
+function rt_float_value(value: Float64) -> Int {
+  define id = rt_new_simple("float", "")
+  rt_heap_float[id] = value
+  id
+}
+
+function rt_angle_value(radians: Float64) -> Int {
+  define id = rt_new_simple("angle", "")
+  rt_heap_float[id] = radians
+  id
+}
+
+function rt_duration_value(milliseconds_text: Text) -> Int {
+  rt_new_simple("duration", milliseconds_text)
+}
+
+function rt_task_value(index: Int) -> Int {
+  rt_new_simple("task", text(index))
+}
+
 function rt_wrap(kind: Text, inner: Int) -> Int {
   define names: List<Text> = []
   define aux: List<Int> = []
@@ -4827,12 +6091,20 @@ function rt_count(id: Int) -> Int {
   rt_heap_count[id]
 }
 
+function rt_list_len(id: Int) -> Int {
+  rt_heap_size[id]
+}
+
 function rt_child(id: Int, index: Int) -> Int {
   rt_children[rt_heap_start[id] + index]
 }
 
 function rt_child_name(id: Int, index: Int) -> Text {
-  rt_child_names[rt_heap_start[id] + index]
+  rt_child_names[rt_heap_name_start[id] + index]
+}
+
+function rt_child_aux_at(id: Int, index: Int) -> Int {
+  rt_child_aux[rt_heap_name_start[id] + index]
 }
 
 function rt_children_of(id: Int) -> List<Int> {
@@ -4863,6 +6135,192 @@ function rt_depth_ok(children: List<Int>, line: Int, col: Int) -> Bool {
     }
   }
   true
+}
+
+# Chunked list tree. A level 0 node holds up to 64
+# elements directly; a level n node holds up to 64 level
+# n-1 nodes. The root has kind "list", internal nodes
+# kind "lnode" and value depth 0 so they never inflate
+# the nesting depth of the list itself. Append and index
+# assignment copy the root-to-leaf path (at most 64
+# child slots per level, four levels cover the item
+# cap), so building a list by appending is linear and
+# the old list value is untouched.
+
+function rt_list_capacity(level: Int) -> Int {
+  if level <= 0 {
+    return 64
+  }
+  if level == 1 {
+    return 4096
+  }
+  if level == 2 {
+    return 262144
+  }
+  16777216
+}
+
+function rt_list_node(kind: Text, children: List<Int>, size: Int, level: Int, depth: Int) -> Int {
+  define names: List<Text> = []
+  define aux: List<Int> = []
+  define id = rt_new(kind, "", children, names, aux)
+  rt_heap_size[id] = size
+  rt_heap_level[id] = level
+  rt_heap_depth[id] = depth
+  id
+}
+
+function rt_list_from_items(items: List<Int>) -> Int {
+  change depth = 0
+  for each item in items {
+    if rt_heap_depth[item] + 1 > depth {
+      depth = rt_heap_depth[item] + 1
+    }
+  }
+  if length(items) <= 64 {
+    return rt_list_node("list", items, length(items), 0, depth)
+  }
+  change nodes: List<Int> = []
+  change sizes: List<Int> = []
+  change i = 0
+  while i < length(items) {
+    change chunk: List<Int> = []
+    change j = 0
+    while j < 64 and i + j < length(items) {
+      chunk = append(chunk, items[i + j])
+      j = j + 1
+    }
+    nodes = append(nodes, rt_list_node("lnode", chunk, length(chunk), 0, 0))
+    sizes = append(sizes, length(chunk))
+    i = i + 64
+  }
+  change level = 0
+  while length(nodes) > 64 {
+    change parents: List<Int> = []
+    change parent_sizes: List<Int> = []
+    change k = 0
+    while k < length(nodes) {
+      change group: List<Int> = []
+      change total = 0
+      change j = 0
+      while j < 64 and k + j < length(nodes) {
+        group = append(group, nodes[k + j])
+        total = total + sizes[k + j]
+        j = j + 1
+      }
+      parents = append(parents, rt_list_node("lnode", group, total, level + 1, 0))
+      parent_sizes = append(parent_sizes, total)
+      k = k + 64
+    }
+    nodes = parents
+    sizes = parent_sizes
+    level = level + 1
+  }
+  rt_list_node("list", nodes, length(items), level + 1, depth)
+}
+
+function rt_list_items_into(id: Int, level: Int, items: List<Int>) -> List<Int> {
+  change out = items
+  if level <= 0 {
+    change i = 0
+    while i < rt_count(id) {
+      out = append(out, rt_child(id, i))
+      i = i + 1
+    }
+    return out
+  }
+  change i = 0
+  while i < rt_count(id) {
+    out = rt_list_items_into(rt_child(id, i), level - 1, out)
+    i = i + 1
+  }
+  out
+}
+
+function rt_list_items(id: Int) -> List<Int> {
+  change items: List<Int> = []
+  rt_list_items_into(id, rt_heap_level[id], items)
+}
+
+function rt_list_get(id: Int, index: Int) -> Int {
+  change node = id
+  change level = rt_heap_level[id]
+  change at = index
+  while level > 0 {
+    define child_capacity = rt_list_capacity(level - 1)
+    define rest = at % child_capacity
+    define child_index = Int((at - rest) / child_capacity)
+    node = rt_child(node, child_index)
+    at = rest
+    level = level - 1
+  }
+  rt_child(node, at)
+}
+
+function rt_tree_path(level: Int, item: Int) -> Int {
+  if level <= 0 {
+    return rt_list_node("lnode", [item], 1, 0, 0)
+  }
+  rt_list_node("lnode", [rt_tree_path(level - 1, item)], 1, level, 0)
+}
+
+function rt_tree_append(id: Int, level: Int, item: Int, kind: Text) -> Int {
+  change children = rt_children_of(id)
+  if level <= 0 {
+    children = append(children, item)
+  } else {
+    define last = length(children) - 1
+    if rt_heap_size[children[last]] < rt_list_capacity(level - 1) {
+      children[last] = rt_tree_append(children[last], level - 1, item, "lnode")
+    } else {
+      children = append(children, rt_tree_path(level - 1, item))
+    }
+  }
+  change depth = 0
+  if kind == "list" {
+    depth = rt_heap_depth[id]
+    if rt_heap_depth[item] + 1 > depth {
+      depth = rt_heap_depth[item] + 1
+    }
+  }
+  rt_list_node(kind, children, rt_heap_size[id] + 1, level, depth)
+}
+
+function rt_list_append(id: Int, item: Int) -> Int {
+  define level = rt_heap_level[id]
+  if rt_heap_size[id] < rt_list_capacity(level) {
+    return rt_tree_append(id, level, item, "list")
+  }
+  define old_root = rt_list_node("lnode", rt_children_of(id), rt_heap_size[id], level, 0)
+  change depth = rt_heap_depth[id]
+  if rt_heap_depth[item] + 1 > depth {
+    depth = rt_heap_depth[item] + 1
+  }
+  rt_list_node("list", [old_root, rt_tree_path(level, item)], rt_heap_size[id] + 1, level + 1, depth)
+}
+
+function rt_tree_replace(id: Int, level: Int, index: Int, item: Int, kind: Text) -> Int {
+  change children = rt_children_of(id)
+  if level <= 0 {
+    children[index] = item
+  } else {
+    define child_capacity = rt_list_capacity(level - 1)
+    define rest = index % child_capacity
+    define child_index = Int((index - rest) / child_capacity)
+    children[child_index] = rt_tree_replace(children[child_index], level - 1, rest, item, "lnode")
+  }
+  change depth = 0
+  if kind == "list" {
+    depth = rt_heap_depth[id]
+    if rt_heap_depth[item] + 1 > depth {
+      depth = rt_heap_depth[item] + 1
+    }
+  }
+  rt_list_node(kind, children, rt_heap_size[id], level, depth)
+}
+
+function rt_list_replace(id: Int, index: Int, item: Int) -> Int {
+  rt_tree_replace(id, rt_heap_level[id], index, item, "list")
 }
 
 function rt_dec_payload_of(id: Int) -> Text {
@@ -4937,6 +6395,9 @@ function rt_global_define(name: Text, id: Int) -> Unit {
 }
 
 function rt_promote(id: Int, ty: Text) -> Int {
+  if ty == "Float64" and (rt_kind(id) == "int" or rt_kind(id) == "dec") {
+    return rt_float_value(rt_as_float(id))
+  }
   if ty == "Decimal" and rt_kind(id) == "int" {
     return rt_dec_value(rt_payload(id) + ":0")
   }
@@ -4973,6 +6434,9 @@ function rt_assign(name: Text, id: Int) -> Unit {
       if rt_kind(rt_env_values[i]) == "dec" and rt_kind(id) == "int" {
         stored = rt_dec_value(rt_payload(id) + ":0")
       }
+      if rt_kind(rt_env_values[i]) == "float" and (rt_kind(id) == "int" or rt_kind(id) == "dec") {
+        stored = rt_float_value(rt_as_float(id))
+      }
       rt_env_values[i] = stored
       done = true
     }
@@ -4985,6 +6449,9 @@ function rt_assign(name: Text, id: Int) -> Unit {
         change stored = id
         if rt_kind(rt_global_values[j]) == "dec" and rt_kind(id) == "int" {
           stored = rt_dec_value(rt_payload(id) + ":0")
+        }
+        if rt_kind(rt_global_values[j]) == "float" and (rt_kind(id) == "int" or rt_kind(id) == "dec") {
+          stored = rt_float_value(rt_as_float(id))
         }
         rt_global_values[j] = stored
         done = true
@@ -5048,6 +6515,13 @@ function rt_fn_index(name: Text) -> Int {
 # point; it returns "" and sets rt_display_over past the
 # budget.
 
+function rt_duration_display(milliseconds_text: Text) -> Text {
+  if milliseconds_text != "0" and ends_with(milliseconds_text, "000") {
+    return slice_text(milliseconds_text, 0, length(milliseconds_text) - 3) + " seconds"
+  }
+  milliseconds_text + " milliseconds"
+}
+
 function rt_display(id: Int) -> Text {
   if rt_display_over {
     return ""
@@ -5084,15 +6558,44 @@ function rt_display(id: Int) -> Text {
   if kind == "closure" {
     return "a function"
   }
+  if kind == "float" {
+    define shown_float = text(rt_heap_float[id])
+    rt_display_left = rt_display_left - length(shown_float)
+    return shown_float
+  }
+  if kind == "angle" {
+    define shown_angle = text(in_degrees(radians(rt_heap_float[id]))) + " degrees"
+    rt_display_left = rt_display_left - length(shown_angle)
+    return shown_angle
+  }
+  if kind == "duration" {
+    define shown_duration = rt_duration_display(rt_payload(id))
+    rt_display_left = rt_display_left - length(shown_duration)
+    return shown_duration
+  }
+  if kind == "task" {
+    change task_index = 0
+    match parse_int(rt_payload(id)) {
+      success(number) => { task_index = number }
+      failure(problem) => { task_index = 0 }
+    }
+    define shown_task = "task(" + rt_task_name[task_index] + ")"
+    rt_display_left = rt_display_left - length(shown_task)
+    return shown_task
+  }
   if kind == "success" or kind == "failure" or kind == "some" {
     return kind + "(" + rt_display(rt_child(id, 0)) + ")"
   }
   if kind == "list" {
+    if rt_list_len(id) > rt_display_left {
+      rt_display_over = true
+      return ""
+    }
     change parts: List<Text> = []
-    change i = 0
-    while i < rt_count(id) and not rt_display_over {
-      parts = append(parts, rt_display(rt_child(id, i)))
-      i = i + 1
+    for each item in rt_list_items(id) {
+      if not rt_display_over {
+        parts = append(parts, rt_display(item))
+      }
     }
     return "[" + join(parts, ", ") + "]"
   }
@@ -5145,17 +6648,25 @@ function rt_equal(left: Int, right: Int) -> Bool {
   if kind == "unit" or kind == "none" {
     return true
   }
+  if kind == "float" or kind == "angle" {
+    return rt_heap_float[left] == rt_heap_float[right]
+  }
+  if kind == "duration" or kind == "task" {
+    return rt_payload(left) == rt_payload(right)
+  }
   if kind == "success" or kind == "failure" or kind == "some" {
     return rt_equal(rt_child(left, 0), rt_child(right, 0))
   }
   if kind == "list" {
-    if rt_count(left) != rt_count(right) {
+    if rt_list_len(left) != rt_list_len(right) {
       return false
     }
+    define left_items = rt_list_items(left)
+    define right_items = rt_list_items(right)
     change i = 0
     change same = true
-    while i < rt_count(left) and same {
-      same = rt_equal(rt_child(left, i), rt_child(right, i))
+    while i < length(left_items) and same {
+      same = rt_equal(left_items[i], right_items[i])
       i = i + 1
     }
     return same
@@ -5217,6 +6728,18 @@ function rt_sort_compare(left: Int, right: Int) -> Int {
   }
   if rt_kind(left) == "dec" and rt_kind(right) == "dec" {
     return rt_dec_compare(rt_payload(left), rt_payload(right))
+  }
+  if rt_kind(left) == "float" and rt_kind(right) == "float" {
+    if rt_heap_float[left] == rt_heap_float[right] {
+      return 0
+    }
+    if rt_heap_float[left] < rt_heap_float[right] {
+      return -1
+    }
+    return 1
+  }
+  if rt_kind(left) == "duration" and rt_kind(right) == "duration" {
+    return rt_big_cmp(rt_payload(left), rt_payload(right))
   }
   if rt_kind(left) == "text" and rt_kind(right) == "text" {
     if rt_payload(left) == rt_payload(right) {
@@ -5299,6 +6822,426 @@ function rt_insertion_sort(items: List<Int>, line: Int, col: Int) -> List<Int> {
 # these paths mirror the Rust runtime's own defensive
 # diagnostics for the checker quirks that slip through.
 
+# Execution state save/restore. Interpreted executions
+# (the main program, tasks, when handlers) share the heap
+# and globals but must not share the environment stack,
+# flow, error or depth. Before a host call that may let
+# another interpreted execution run (wait, await, start,
+# ask, file protocol), the current execution saves its
+# state and restores it afterwards. Saves nest on stacks;
+# a task stopped by the host mid-wait never restores, and
+# the next restore truncates its stale frame away. Fuel
+# is deliberately not saved: it is one budget for the
+# program, as in Rust deterministic mode.
+
+change rt_save_env_names: List<List<Text>> = []
+change rt_save_env_values: List<List<Int>> = []
+change rt_save_env_depths: List<List<Int>> = []
+change rt_save_env_len: List<Int> = []
+change rt_save_scope: List<Int> = []
+change rt_save_flow: List<Text> = []
+change rt_save_return: List<Int> = []
+change rt_save_error_code: List<Text> = []
+change rt_save_error_message: List<Text> = []
+change rt_save_error_line: List<Int> = []
+change rt_save_error_col: List<Int> = []
+change rt_save_error_file: List<Int> = []
+change rt_save_depth: List<Int> = []
+change rt_save_display_left: List<Int> = []
+change rt_save_display_over: List<Bool> = []
+change rt_save_cur_file: List<Int> = []
+
+function rt_state_save() -> Int {
+  define index = length(rt_save_env_len)
+  rt_save_env_names = append(rt_save_env_names, rt_env_names)
+  rt_save_env_values = append(rt_save_env_values, rt_env_values)
+  rt_save_env_depths = append(rt_save_env_depths, rt_env_depths)
+  rt_save_env_len = append(rt_save_env_len, rt_env_len)
+  rt_save_scope = append(rt_save_scope, rt_scope_depth)
+  rt_save_flow = append(rt_save_flow, rt_flow)
+  rt_save_return = append(rt_save_return, rt_return_value)
+  rt_save_error_code = append(rt_save_error_code, error_code)
+  rt_save_error_message = append(rt_save_error_message, error_message)
+  rt_save_error_line = append(rt_save_error_line, error_line)
+  rt_save_error_col = append(rt_save_error_col, error_col)
+  rt_save_error_file = append(rt_save_error_file, error_file)
+  rt_save_depth = append(rt_save_depth, rt_depth)
+  rt_save_display_left = append(rt_save_display_left, rt_display_left)
+  rt_save_display_over = append(rt_save_display_over, rt_display_over)
+  rt_save_cur_file = append(rt_save_cur_file, cur_file)
+  index
+}
+
+function rt_state_restore(index: Int) -> Unit {
+  if index < 0 or index >= length(rt_save_env_len) {
+    return
+  }
+  rt_env_names = rt_save_env_names[index]
+  rt_env_values = rt_save_env_values[index]
+  rt_env_depths = rt_save_env_depths[index]
+  rt_env_len = rt_save_env_len[index]
+  rt_scope_depth = rt_save_scope[index]
+  rt_flow = rt_save_flow[index]
+  rt_return_value = rt_save_return[index]
+  error_code = rt_save_error_code[index]
+  error_message = rt_save_error_message[index]
+  error_line = rt_save_error_line[index]
+  error_col = rt_save_error_col[index]
+  error_file = rt_save_error_file[index]
+  rt_depth = rt_save_depth[index]
+  rt_display_left = rt_save_display_left[index]
+  rt_display_over = rt_save_display_over[index]
+  cur_file = rt_save_cur_file[index]
+  change names: List<List<Text>> = []
+  change values: List<List<Int>> = []
+  change depths: List<List<Int>> = []
+  change lens: List<Int> = []
+  change scopes: List<Int> = []
+  change flows: List<Text> = []
+  change returns: List<Int> = []
+  change codes: List<Text> = []
+  change messages: List<Text> = []
+  change lines: List<Int> = []
+  change cols: List<Int> = []
+  change files: List<Int> = []
+  change call_depths: List<Int> = []
+  change display_lefts: List<Int> = []
+  change display_overs: List<Bool> = []
+  change cur_files: List<Int> = []
+  change i = 0
+  while i < index {
+    names = append(names, rt_save_env_names[i])
+    values = append(values, rt_save_env_values[i])
+    depths = append(depths, rt_save_env_depths[i])
+    lens = append(lens, rt_save_env_len[i])
+    scopes = append(scopes, rt_save_scope[i])
+    flows = append(flows, rt_save_flow[i])
+    returns = append(returns, rt_save_return[i])
+    codes = append(codes, rt_save_error_code[i])
+    messages = append(messages, rt_save_error_message[i])
+    lines = append(lines, rt_save_error_line[i])
+    cols = append(cols, rt_save_error_col[i])
+    files = append(files, rt_save_error_file[i])
+    call_depths = append(call_depths, rt_save_depth[i])
+    display_lefts = append(display_lefts, rt_save_display_left[i])
+    display_overs = append(display_overs, rt_save_display_over[i])
+    cur_files = append(cur_files, rt_save_cur_file[i])
+    i = i + 1
+  }
+  rt_save_env_names = names
+  rt_save_env_values = values
+  rt_save_env_depths = depths
+  rt_save_env_len = lens
+  rt_save_scope = scopes
+  rt_save_flow = flows
+  rt_save_return = returns
+  rt_save_error_code = codes
+  rt_save_error_message = messages
+  rt_save_error_line = lines
+  rt_save_error_col = cols
+  rt_save_error_file = files
+  rt_save_depth = call_depths
+  rt_save_display_left = display_lefts
+  rt_save_display_over = display_overs
+  rt_save_cur_file = cur_files
+}
+
+# Fresh execution state for a task runner or when
+# handler, after saving the interrupted execution.
+function rt_state_fresh() -> Unit {
+  rt_env_names = []
+  rt_env_values = []
+  rt_env_depths = []
+  rt_env_len = 0
+  rt_scope_depth = 0
+  rt_flow = "normal"
+  rt_return_value = -1
+  error_code = ""
+  error_message = ""
+  error_line = 1
+  error_col = 1
+  error_file = 0
+  rt_depth = 0
+}
+
+# Float64, Angle and Duration helpers. The payload of a
+# float or angle value is a host Float64, so display
+# (host text of a Float64 is Rust format_float), maths
+# and equality match the Rust runtime bit for bit.
+# Duration payloads are millisecond counts as canonical
+# decimal text, because a host Duration can exceed Int.
+
+change rt_inf_cache: List<Float64> = []
+
+function rt_float_inf(sign: Int) -> Float64 {
+  if length(rt_inf_cache) == 0 {
+    change big = Decimal(10)
+    change i = 0
+    while i < 400 {
+      big = big * Decimal(10)
+      i = i + 1
+    }
+    rt_inf_cache = append(rt_inf_cache, Float64(big))
+  }
+  if sign < 0 {
+    return -rt_inf_cache[0]
+  }
+  rt_inf_cache[0]
+}
+
+change rt_max_cache: List<Float64> = []
+
+function rt_float_max() -> Float64 {
+  if length(rt_max_cache) == 0 {
+    change limit = Float64(1)
+    match power(Float64(10), Float64(308)) {
+      success(factor) => { limit = factor * (Float64(1797693134862315) / Float64(1000000000000000)) }
+      failure(problem) => { limit = Float64(1) }
+    }
+    rt_max_cache = append(rt_max_cache, limit)
+  }
+  rt_max_cache[0]
+}
+
+function rt_as_float(id: Int) -> Float64 {
+  if rt_kind(id) == "float" or rt_kind(id) == "angle" {
+    return rt_heap_float[id]
+  }
+  if rt_kind(id) == "int" {
+    return Float64(rt_host_index(rt_payload(id)))
+  }
+  if rt_kind(id) == "dec" {
+    return rt_dec_to_float(rt_payload(id))
+  }
+  Float64(0)
+}
+
+function rt_is_floatlike(id: Int) -> Bool {
+  rt_kind(id) == "float" or rt_kind(id) == "int" or rt_kind(id) == "dec"
+}
+
+# Decimal payload to host Float64: the coefficient
+# parsed exactly by the host, divided by the host power
+# of ten. Guards keep the power finite; a scale past the
+# Float64 range makes the result zero or infinite, as
+# Rust's coefficient / 10^scale does.
+function rt_dec_to_float(payload: Text) -> Float64 {
+  define coeff = rt_dec_coeff(payload)
+  if coeff == "0" {
+    return Float64(0)
+  }
+  define scale = rt_dec_scale(payload)
+  define sign = rt_sign_of(coeff)
+  define digits = rt_mag_of(coeff)
+  define exponent = length(digits) - 1 - scale
+  if exponent > 308 {
+    return rt_float_inf(sign)
+  }
+  if exponent < -324 {
+    return Float64(0)
+  }
+  change head = digits
+  change tail = 0
+  if length(digits) > 17 {
+    head = slice_text(digits, 0, 17)
+    tail = length(digits) - 17
+  }
+  change value = Float64(rt_host_index(head)) / Float64(100000000000000000)
+  define power_ten = tail - scale + 17
+  match power(Float64(10), Float64(power_ten)) {
+    success(factor) => {
+      if absolute(value) > Float64(1) and factor > rt_float_max() / absolute(value) {
+        return rt_float_inf(sign)
+      }
+      value = value * factor
+    }
+    failure(problem) => {
+      if power_ten > 0 {
+        return rt_float_inf(sign)
+      }
+      return Float64(0)
+    }
+  }
+  if sign < 0 {
+    return -value
+  }
+  value
+}
+
+# Rust Debug formatting of a Float64, used in the Int
+# conversion message: shortest digits, plain notation
+# unless the decimal exponent is below -4 or at least
+# 16, and a trailing .0 on whole numbers. The shortest
+# digits come from the host Decimal conversion.
+function rt_float_debug(value: Float64) -> Text {
+  if value != value {
+    return "NaN"
+  }
+  if text(value) == "inf" {
+    return "inf"
+  }
+  if text(value) == "-inf" {
+    return "-inf"
+  }
+  define shown = text(Decimal(value))
+  if shown == "0" {
+    if text(value) == "-0.0" {
+      return "-0.0"
+    }
+    return "0.0"
+  }
+  change sign = ""
+  change body = shown
+  if starts_with(body, "-") {
+    sign = "-"
+    body = text_from(body, 1)
+  }
+  change whole = body
+  change fraction = ""
+  change i = 0
+  while i < length(body) {
+    if slice_text(body, i, i + 1) == "." {
+      whole = slice_text(body, 0, i)
+      fraction = text_from(body, i + 1)
+    }
+    i = i + 1
+  }
+  change digits = whole + fraction
+  change exponent = length(whole) - 1
+  if whole == "0" {
+    change zeros = 0
+    while zeros < length(fraction) and slice_text(fraction, zeros, zeros + 1) == "0" {
+      zeros = zeros + 1
+    }
+    exponent = -1 - zeros
+    digits = text_from(fraction, zeros)
+  }
+  while length(digits) > 1 and ends_with(digits, "0") {
+    digits = slice_text(digits, 0, length(digits) - 1)
+  }
+  if exponent < -4 or exponent >= 16 {
+    change mantissa = slice_text(digits, 0, 1)
+    if length(digits) > 1 {
+      mantissa = mantissa + "." + text_from(digits, 1)
+    }
+    return sign + mantissa + "e" + text(exponent)
+  }
+  if fraction == "" {
+    return sign + whole + ".0"
+  }
+  sign + body
+}
+
+# Host Float64 to Decimal payload, via the host Decimal
+# conversion's shortest text. Infinite converts to zero,
+# matching Rust's parse of "inf" failing into a default.
+function rt_float_to_dec_payload(value: Float64) -> Text {
+  if text(value) == "inf" or text(value) == "-inf" or value != value {
+    return "0:0"
+  }
+  define shown = text(Decimal(value))
+  change sign = 1
+  change body = shown
+  if starts_with(body, "-") {
+    sign = -1
+    body = text_from(body, 1)
+  }
+  change whole = body
+  change fraction = ""
+  change i = 0
+  while i < length(body) {
+    if slice_text(body, i, i + 1) == "." {
+      whole = slice_text(body, 0, i)
+      fraction = text_from(body, i + 1)
+    }
+    i = i + 1
+  }
+  change coeff = whole + fraction
+  change scale = length(fraction)
+  while length(coeff) > 1 and starts_with(coeff, "0") {
+    coeff = text_from(coeff, 1)
+  }
+  while scale > 0 and ends_with(coeff, "0") {
+    coeff = slice_text(coeff, 0, length(coeff) - 1)
+    scale = scale - 1
+  }
+  if coeff == "0" {
+    return "0:0"
+  }
+  rt_with_sign(coeff, sign) + ":" + text(scale)
+}
+
+# seconds/milliseconds argument to a millisecond count
+# text: amount (times 1000 for seconds) truncated toward
+# zero, zero unless positive and finite, saturating at
+# the u64 maximum as Rust's `as u64` cast does.
+function rt_duration_ms(id: Int, per_second: Bool) -> Text {
+  change amount = rt_as_float(id)
+  if per_second {
+    if amount > rt_float_max() / Float64(1000) {
+      return "18446744073709551615"
+    }
+    amount = amount * Float64(1000)
+  }
+  if not (amount > Float64(0)) {
+    return "0"
+  }
+  if text(amount) == "inf" {
+    return "18446744073709551615"
+  }
+  if true {
+      define payload = rt_float_to_dec_payload(amount)
+      define coeff = rt_dec_coeff(payload)
+      define scale = rt_dec_scale(payload)
+      change whole = coeff
+      if scale > 0 {
+        if length(coeff) <= scale {
+          return "0"
+        }
+        whole = slice_text(coeff, 0, length(coeff) - scale)
+      } else if scale < 0 {
+        whole = coeff + rt_zeros(-scale)
+      }
+      if rt_big_cmp(whole, "18446744073709551615") > 0 {
+        return "18446744073709551615"
+      }
+      return whole
+  }
+  "0"
+}
+
+# Wait for a Duration payload, in host-sized chunks. The
+# execution state is saved around each host wait so a
+# when handler or task that runs meanwhile cannot
+# corrupt this execution; a stopped task surfaces here
+# as the host's TC227, exactly the Rust wait behaviour.
+function rt_wait_ms(milliseconds_text: Text) -> Unit {
+  rt_pump()
+  change remaining = milliseconds_text
+  while remaining != "0" and error_code == "" {
+    change chunk = 0
+    if proto_deterministic {
+      if rt_big_cmp(remaining, "9223372036854775807") > 0 {
+        chunk = 9223372036854775807
+        remaining = rt_big_sub(remaining, "9223372036854775807")
+      } else {
+        chunk = rt_host_index(remaining)
+        remaining = "0"
+      }
+    } else if rt_big_cmp(remaining, "5") > 0 {
+      chunk = 5
+      remaining = rt_big_sub(remaining, "5")
+    } else {
+      chunk = rt_host_index(remaining)
+      remaining = "0"
+    }
+    define saved = rt_state_save()
+    wait(milliseconds(chunk))
+    rt_state_restore(saved)
+    rt_pump()
+  }
+}
+
 function rt_is_numeric(id: Int) -> Bool {
   rt_kind(id) == "int" or rt_kind(id) == "dec"
 }
@@ -5328,6 +7271,20 @@ function rt_binary(op: Text, left: Int, right: Int, line: Int, col: Int) -> Int 
       if rt_heap_text[left] < rt_heap_text[right] {
         order = -1
       } else if rt_heap_text[left] > rt_heap_text[right] {
+        order = 1
+      }
+    } else if rt_heap_kind[left] == "float" and rt_heap_kind[right] == "float" {
+      if rt_heap_float[left] < rt_heap_float[right] {
+        order = -1
+      } else if rt_heap_float[left] > rt_heap_float[right] {
+        order = 1
+      }
+    } else if rt_heap_kind[left] == "duration" and rt_heap_kind[right] == "duration" {
+      order = rt_big_cmp(rt_heap_text[left], rt_heap_text[right])
+    } else if rt_heap_kind[left] == "angle" and rt_heap_kind[right] == "angle" {
+      if rt_heap_float[left] < rt_heap_float[right] {
+        order = -1
+      } else if rt_heap_float[left] > rt_heap_float[right] {
         order = 1
       }
     } else {
@@ -5365,6 +7322,53 @@ function rt_binary(op: Text, left: Int, right: Int, line: Int, col: Int) -> Int 
     }
     define parts = rt_mag_divmod(rt_mag_of(rt_heap_text[left]), rt_mag_of(rt_heap_text[right]))
     return rt_int_value(rt_with_sign(parts[1], rt_sign_of(rt_heap_text[left])))
+  }
+  if rt_heap_kind[left] == "float" and rt_heap_kind[right] == "float" {
+    define a = rt_heap_float[left]
+    define b = rt_heap_float[right]
+    if op == "/" and b == Float64(0) {
+      return rt_fail("TC104", "cannot divide by zero", line, col)
+    }
+    # The host raises TC105 itself on a non-finite binary
+    # result, which would kill this runtime, so overflow
+    # is decided here first and reported as the
+    # interpreted program's TC105. Any operation on a
+    # non-finite operand has a non-finite result.
+    if text(a) == "inf" or text(a) == "-inf" or a != a or text(b) == "inf" or text(b) == "-inf" or b != b {
+      return rt_fail("TC105", "this calculation overflowed Float64", line, col)
+    }
+    define limit = rt_float_max()
+    if op == "+" or op == "-" {
+      change other = b
+      if op == "-" {
+        other = -b
+      }
+      if (a > Float64(0) and other > Float64(0) and a > limit - other) or (a < Float64(0) and other < Float64(0) and a < -limit - other) {
+        return rt_fail("TC105", "this calculation overflowed Float64", line, col)
+      }
+    }
+    if op == "*" and absolute(a) > Float64(1) and absolute(b) > limit / absolute(a) {
+      return rt_fail("TC105", "this calculation overflowed Float64", line, col)
+    }
+    if op == "/" and absolute(b) < Float64(1) and absolute(a) > limit * absolute(b) {
+      return rt_fail("TC105", "this calculation overflowed Float64", line, col)
+    }
+    change result = Float64(0)
+    if op == "+" {
+      result = a + b
+    } else if op == "-" {
+      result = a - b
+    } else if op == "*" {
+      result = a * b
+    } else if op == "/" {
+      result = a / b
+    } else {
+      return rt_type_error(line, col)
+    }
+    if text(result) == "inf" or text(result) == "-inf" or result != result {
+      return rt_fail("TC105", "this calculation overflowed Float64", line, col)
+    }
+    return rt_float_value(result)
   }
   if not rt_is_numeric(left) or not rt_is_numeric(right) {
     return rt_type_error(line, col)
@@ -5418,6 +7422,15 @@ function rt_binary(op: Text, left: Int, right: Int, line: Int, col: Int) -> Int 
 }
 
 function rt_convert(name: Text, id: Int, line: Int, col: Int) -> Int {
+  if name == "Float64" {
+    if rt_kind(id) == "float" {
+      return id
+    }
+    if rt_kind(id) == "int" or rt_kind(id) == "dec" {
+      return rt_float_value(rt_as_float(id))
+    }
+    return rt_type_error(line, col)
+  }
   if name == "Decimal" {
     if rt_kind(id) == "dec" {
       return id
@@ -5425,10 +7438,23 @@ function rt_convert(name: Text, id: Int, line: Int, col: Int) -> Int {
     if rt_kind(id) == "int" {
       return rt_dec_value(rt_payload(id) + ":0")
     }
+    if rt_kind(id) == "float" {
+      return rt_dec_value(rt_float_to_dec_payload(rt_heap_float[id]))
+    }
     return rt_type_error(line, col)
   }
   if rt_kind(id) == "int" {
     return id
+  }
+  if rt_kind(id) == "float" {
+    define value = rt_heap_float[id]
+    if value == floor(value) and value >= -Float64(9223372036854775807) - Float64(1) and value <= Float64(9223372036854775807) {
+      match parse_int(text(Decimal(value))) {
+        success(number) => { return rt_int_value(text(number)) }
+        failure(problem) => { return rt_int_value("9223372036854775807") }
+      }
+    }
+    return rt_fail("TC106", rt_float_debug(value) + " is not a whole number in Int range, so it cannot become Int", line, col)
   }
   if rt_kind(id) == "dec" {
     define payload = rt_payload(id)
@@ -5481,25 +7507,6 @@ function rt_is_builtin(name: Text) -> Bool {
   false
 }
 
-function rt_is_unsupported_builtin(name: Text) -> Bool {
-  if name == "power" or name == "square_root" or name == "log10" or name == "ln" or name == "exp" {
-    return true
-  }
-  if name == "sin" or name == "cos" or name == "tan" or name == "asin" or name == "acos" or name == "atan" {
-    return true
-  }
-  if name == "round" or name == "floor" or name == "absolute" or name == "degrees" or name == "radians" {
-    return true
-  }
-  if name == "in_degrees" or name == "in_radians" or name == "wait" or name == "seconds" or name == "milliseconds" {
-    return true
-  }
-  if name == "ask" or name == "read_file" or name == "write_file" or name == "append_file" or name == "file_exists" {
-    return true
-  }
-  false
-}
-
 function rt_index_in_range(payload: Text, count: Int) -> Bool {
   rt_sign_of(payload) >= 0 and rt_big_cmp(payload, text(count)) < 0
 }
@@ -5523,14 +7530,317 @@ function rt_half(value: Int) -> Int {
   half
 }
 
-function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
-  if rt_is_unsupported_builtin(name) {
-    return rt_unsupported(name + "(...)", line, col)
+# Maths, angle, duration, wait and host IO builtins.
+# Maths delegates to the host builtins of the same name,
+# so results and failure messages match Rust exactly;
+# guards keep a non-finite angle out of the host trig
+# builtins, whose TC105 diagnostic would otherwise kill
+# this runtime instead of failing the interpreted call.
+
+function rt_success_float(value: Float64) -> Int {
+  rt_wrap("success", rt_float_value(value))
+}
+
+function rt_success_angle(radians: Float64) -> Int {
+  rt_wrap("success", rt_angle_value(radians))
+}
+
+function rt_failure_text(message: Text) -> Int {
+  rt_wrap("failure", rt_text_value(message))
+}
+
+function rt_maths_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
+  define first = args[0]
+  if name == "degrees" or name == "radians" {
+    if not rt_is_floatlike(first) {
+      return rt_type_error(line, col)
+    }
+    if name == "degrees" {
+      return rt_angle_value(in_radians(degrees(rt_as_float(first))))
+    }
+    return rt_angle_value(rt_as_float(first))
   }
+  if name == "in_degrees" or name == "in_radians" {
+    if rt_kind(first) != "angle" {
+      return rt_type_error(line, col)
+    }
+    if name == "in_degrees" {
+      return rt_float_value(in_degrees(radians(rt_heap_float[first])))
+    }
+    return rt_float_value(rt_heap_float[first])
+  }
+  if name == "sin" or name == "cos" or name == "tan" {
+    if rt_kind(first) != "angle" {
+      return rt_type_error(line, col)
+    }
+    if text(rt_heap_float[first]) == "inf" or text(rt_heap_float[first]) == "-inf" or rt_heap_float[first] != rt_heap_float[first] {
+      return rt_fail("TC105", "that trig result is not a finite number", line, col)
+    }
+    define angle = radians(rt_heap_float[first])
+    change result = Float64(0)
+    if name == "sin" {
+      result = sin(angle)
+    } else if name == "cos" {
+      result = cos(angle)
+    } else {
+      result = tan(angle)
+    }
+    if text(result) == "inf" or text(result) == "-inf" or result != result {
+      return rt_fail("TC105", "that trig result is not a finite number", line, col)
+    }
+    return rt_float_value(result)
+  }
+  if not rt_is_floatlike(first) {
+    return rt_type_error(line, col)
+  }
+  define value = rt_as_float(first)
+  if name == "power" {
+    if length(args) < 2 or not rt_is_floatlike(args[1]) {
+      return rt_type_error(line, col)
+    }
+    change outcome = -1
+    match power(value, rt_as_float(args[1])) {
+      success(number) => { outcome = rt_success_float(number) }
+      failure(problem) => { outcome = rt_failure_text("that power has no real answer") }
+    }
+    return outcome
+  }
+  if name == "square_root" {
+    if value < Float64(0) {
+      return rt_failure_text("cannot take the square root of a negative number")
+    }
+    change outcome = -1
+    match square_root(value) {
+      success(number) => { outcome = rt_success_float(number) }
+      failure(problem) => { outcome = rt_failure_text("that square root has no real answer") }
+    }
+    return outcome
+  }
+  if name == "log10" {
+    if not (value > Float64(0)) {
+      return rt_failure_text("log10 needs a number above zero")
+    }
+    change outcome = -1
+    match log10(value) {
+      success(number) => { outcome = rt_success_float(number) }
+      failure(problem) => { outcome = rt_failure_text("that log10 has no real answer") }
+    }
+    return outcome
+  }
+  if name == "ln" {
+    if not (value > Float64(0)) {
+      return rt_failure_text("ln needs a number above zero")
+    }
+    change outcome = -1
+    match ln(value) {
+      success(number) => { outcome = rt_success_float(number) }
+      failure(problem) => { outcome = rt_failure_text("that ln has no real answer") }
+    }
+    return outcome
+  }
+  if name == "exp" {
+    change outcome = -1
+    match exp(value) {
+      success(number) => { outcome = rt_success_float(number) }
+      failure(problem) => { outcome = rt_failure_text("that exp is too large") }
+    }
+    return outcome
+  }
+  if name == "asin" or name == "acos" or name == "atan" {
+    change outcome = -1
+    if name == "asin" {
+      match asin(value) {
+        success(angle) => { outcome = rt_success_angle(in_radians(angle)) }
+        failure(problem) => { outcome = rt_failure_text("that inverse trig input is outside its range") }
+      }
+    } else if name == "acos" {
+      match acos(value) {
+        success(angle) => { outcome = rt_success_angle(in_radians(angle)) }
+        failure(problem) => { outcome = rt_failure_text("that inverse trig input is outside its range") }
+      }
+    } else {
+      match atan(value) {
+        success(angle) => { outcome = rt_success_angle(in_radians(angle)) }
+        failure(problem) => { outcome = rt_failure_text("that inverse trig input is outside its range") }
+      }
+    }
+    return outcome
+  }
+  if name == "round" {
+    return rt_float_value(round(value))
+  }
+  if name == "floor" {
+    return rt_float_value(floor(value))
+  }
+  if name == "absolute" {
+    return rt_float_value(absolute(value))
+  }
+  rt_type_error(line, col)
+}
+
+function rt_is_maths_builtin(name: Text) -> Bool {
+  if name == "power" or name == "square_root" or name == "log10" or name == "ln" or name == "exp" {
+    return true
+  }
+  if name == "sin" or name == "cos" or name == "tan" or name == "asin" or name == "acos" or name == "atan" {
+    return true
+  }
+  if name == "round" or name == "floor" or name == "absolute" or name == "degrees" or name == "radians" {
+    return true
+  }
+  name == "in_degrees" or name == "in_radians"
+}
+
+# Host IO. Bundle mode speaks the host protocol;
+# standalone calls the host builtins directly, with the
+# path prefixed by the main program's folder for plain
+# relative paths so the host root is the program folder,
+# as the CLI sets it. Consent is the host's: bundle
+# allow-files, or standalone an `allow files` declaration
+# plus the CLI prompt for this runtime itself. Denied
+# file operations fail with the exact Rust message and
+# never reach the host; file_exists denied is false.
+
+function rt_standalone_path(path: Text) -> Text {
+  if proto_main_dir == "" {
+    return path
+  }
+  if starts_with(path, "/") or contains(path, "..") or contains(path, "\\") or contains(path, ":") {
+    return path
+  }
+  proto_main_dir + "/" + path
+}
+
+function rt_io_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
+  define first = args[0]
+  if rt_kind(first) != "text" {
+    return rt_type_error(line, col)
+  }
+  define path = rt_payload(first)
+  if name == "ask" {
+    if proto_bundle {
+      define saved = rt_state_save()
+      define answer = proto_request("TANGO-HOST-1\nuser-ask\n" + text(length(path)) + "\n" + path)
+      rt_state_restore(saved)
+      if answer[0] == "ok" {
+        if length(answer[1]) > rt_max_text {
+          return rt_failure_text("that answer is too large")
+        }
+        return rt_wrap("success", rt_text_value(answer[1]))
+      }
+      return rt_failure_text("input ended")
+    }
+    define saved = rt_state_save()
+    change outcome = -1
+    match ask(path) {
+      success(answer) => { outcome = rt_wrap("success", rt_text_value(answer)) }
+      failure(problem) => { outcome = rt_failure_text(problem) }
+    }
+    rt_state_restore(saved)
+    return outcome
+  }
+  if not files_allowed() {
+    if name == "file_exists" {
+      return rt_bool_value(false)
+    }
+    return rt_failure_text(files_denied_message())
+  }
+  if name == "file_exists" {
+    if proto_bundle {
+      define saved = rt_state_save()
+      define answer = proto_request("TANGO-HOST-1\nfile-exists\n" + text(length(path)) + "\n" + path)
+      rt_state_restore(saved)
+      return rt_bool_value(answer[0] == "bool" and answer[1] == "true")
+    }
+    return rt_bool_value(file_exists(rt_standalone_path(path)))
+  }
+  if name == "read_file" {
+    if proto_bundle {
+      define saved = rt_state_save()
+      define answer = proto_request("TANGO-HOST-1\nfile-read\n" + text(length(path)) + "\n" + path)
+      rt_state_restore(saved)
+      if answer[0] == "ok" {
+        if length(answer[1]) > rt_max_text {
+          return rt_failure_text("that file is too large to read into memory")
+        }
+        return rt_wrap("success", rt_text_value(answer[1]))
+      }
+      return rt_failure_text(answer[1])
+    }
+    define saved = rt_state_save()
+    change outcome = -1
+    match read_file(rt_standalone_path(path)) {
+      success(contents) => { outcome = rt_wrap("success", rt_text_value(contents)) }
+      failure(problem) => { outcome = rt_failure_text(problem) }
+    }
+    rt_state_restore(saved)
+    return outcome
+  }
+  if length(args) < 2 or rt_kind(args[1]) != "text" {
+    return rt_type_error(line, col)
+  }
+  define contents = rt_payload(args[1])
+  if length(contents) > rt_max_text {
+    return rt_memory_error("text", line, col)
+  }
+  if proto_bundle {
+    change label = "file-write"
+    if name == "append_file" {
+      label = "file-append"
+    }
+    define saved = rt_state_save()
+    define answer = proto_request("TANGO-HOST-1\n" + label + "\n" + text(length(path)) + "\n" + path + text(length(contents)) + "\n" + contents)
+    rt_state_restore(saved)
+    if answer[0] == "ok" {
+      return rt_wrap("success", rt_text_value("saved"))
+    }
+    return rt_failure_text(answer[1])
+  }
+  define saved = rt_state_save()
+  change outcome = -1
+  if name == "append_file" {
+    match append_file(rt_standalone_path(path), contents) {
+      success(done) => { outcome = rt_wrap("success", rt_text_value(done)) }
+      failure(problem) => { outcome = rt_failure_text(problem) }
+    }
+  } else {
+    match write_file(rt_standalone_path(path), contents) {
+      success(done) => { outcome = rt_wrap("success", rt_text_value(done)) }
+      failure(problem) => { outcome = rt_failure_text(problem) }
+    }
+  }
+  rt_state_restore(saved)
+  outcome
+}
+
+function rt_is_io_builtin(name: Text) -> Bool {
+  name == "ask" or name == "read_file" or name == "write_file" or name == "append_file" or name == "file_exists"
+}
+
+function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
   if length(args) == 0 {
     return rt_type_error(line, col)
   }
+  if rt_is_maths_builtin(name) {
+    return rt_maths_builtin(name, args, line, col)
+  }
+  if rt_is_io_builtin(name) {
+    return rt_io_builtin(name, args, line, col)
+  }
   define first = args[0]
+  if name == "wait" {
+    if rt_kind(first) != "duration" {
+      return rt_type_error(line, col)
+    }
+    rt_wait_ms(rt_payload(first))
+    return rt_unit()
+  }
+  if name == "seconds" or name == "milliseconds" {
+    if not rt_is_floatlike(first) {
+      return rt_type_error(line, col)
+    }
+    return rt_duration_value(rt_duration_ms(first, name == "seconds"))
+  }
   if name == "text" {
     define shown = rt_display_limited(first)
     if rt_display_over {
@@ -5540,7 +7850,7 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
   }
   if name == "length" {
     if rt_kind(first) == "list" {
-      return rt_int_value(text(rt_count(first)))
+      return rt_int_value(text(rt_list_len(first)))
     }
     if rt_kind(first) == "map" {
       return rt_int_value(text(rt_half(rt_count(first))))
@@ -5551,6 +7861,9 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
     return rt_type_error(line, col)
   }
   if name == "percent" {
+    if rt_kind(first) == "float" {
+      return rt_float_value(rt_heap_float[first] / Float64(100))
+    }
     if rt_is_numeric(first) {
       return rt_dec_value(rt_dec_divide(rt_dec_payload_of(first), "100:0"))
     }
@@ -5601,52 +7914,48 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
         keys = append(keys, rt_child(first, i))
         i = i + 2
       }
-      define names: List<Text> = []
-      define aux: List<Int> = []
-      return rt_new("list", "", keys, names, aux)
+      return rt_list_from_items(keys)
     }
     if rt_kind(first) != "list" {
       return rt_type_error(line, col)
     }
     if name == "reverse" {
+      define source_items = rt_list_items(first)
       change items: List<Int> = []
-      change i = rt_count(first) - 1
+      change i = length(source_items) - 1
       while i >= 0 {
-        items = append(items, rt_child(first, i))
+        items = append(items, source_items[i])
         i = i - 1
       }
-      define names: List<Text> = []
-      define aux: List<Int> = []
-      return rt_new("list", "", items, names, aux)
+      return rt_list_from_items(items)
     }
     if name == "sort" {
+      define source_items = rt_list_items(first)
       change mixed = false
       change i = 1
-      while i < rt_count(first) {
-        if rt_kind(rt_child(first, i)) != rt_kind(rt_child(first, 0)) {
+      while i < length(source_items) {
+        if rt_kind(source_items[i]) != rt_kind(source_items[0]) {
           mixed = true
         }
         i = i + 1
       }
       change sorted: List<Int> = []
       if mixed {
-        sorted = rt_insertion_sort(rt_children_of(first), line, col)
+        sorted = rt_insertion_sort(source_items, line, col)
       } else {
-        sorted = rt_merge_sort(rt_children_of(first), line, col)
+        sorted = rt_merge_sort(source_items, line, col)
       }
       if error_code != "" {
         return -1
       }
-      define names: List<Text> = []
-      define aux: List<Int> = []
-      return rt_new("list", "", sorted, names, aux)
+      return rt_list_from_items(sorted)
     }
     change picked = -1
-    if rt_count(first) > 0 {
+    if rt_list_len(first) > 0 {
       if name == "first" or name == "maybe_first" {
-        picked = rt_child(first, 0)
+        picked = rt_list_get(first, 0)
       } else {
-        picked = rt_child(first, rt_count(first) - 1)
+        picked = rt_list_get(first, rt_list_len(first) - 1)
       }
     }
     if name == "first" or name == "last" {
@@ -5668,26 +7977,24 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
     if rt_kind(first) != "list" {
       return rt_type_error(line, col)
     }
-    if rt_count(first) >= rt_max_list {
+    if rt_list_len(first) >= rt_max_list {
       return rt_memory_error("list", line, col)
     }
     if not rt_depth_ok([second], line, col) {
       return -1
     }
-    define names: List<Text> = []
-    define aux: List<Int> = []
-    return rt_new("list", "", append(rt_children_of(first), second), names, aux)
+    return rt_list_append(first, second)
   }
   if name == "contains" {
     if rt_kind(first) == "text" and rt_kind(second) == "text" {
       return rt_bool_value(contains(rt_payload(first), rt_payload(second)))
     }
     if rt_kind(first) == "list" {
-      change i = 0
       change found = false
-      while i < rt_count(first) and not found {
-        found = rt_equal(rt_child(first, i), second)
-        i = i + 1
+      for each item in rt_list_items(first) {
+        if not found {
+          found = rt_equal(item, second)
+        }
       }
       return rt_bool_value(found)
     }
@@ -5714,9 +8021,7 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
     for each piece in pieces {
       items = append(items, rt_text_value(piece))
     }
-    define names: List<Text> = []
-    define aux: List<Int> = []
-    return rt_new("list", "", items, names, aux)
+    return rt_list_from_items(items)
   }
   if name == "join" {
     if rt_kind(first) != "list" or rt_kind(second) != "text" {
@@ -5726,8 +8031,9 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
     change total = 0
     change i = 0
     change over = false
-    while i < rt_count(first) and not over {
-      define shown = rt_display_limited(rt_child(first, i))
+    define join_items = rt_list_items(first)
+    while i < length(join_items) and not over {
+      define shown = rt_display_limited(join_items[i])
       if rt_display_over {
         over = true
       } else {
@@ -5760,21 +8066,20 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
     if rt_kind(first) != "list" or rt_kind(second) != "int" {
       return rt_type_error(line, col)
     }
-    if not rt_index_in_range(rt_payload(second), rt_count(first)) {
-      return rt_wrap("failure", rt_text_value("index " + rt_payload(second) + " is outside this list of " + text(rt_count(first)) + " item(s)"))
+    if not rt_index_in_range(rt_payload(second), rt_list_len(first)) {
+      return rt_wrap("failure", rt_text_value("index " + rt_payload(second) + " is outside this list of " + text(rt_list_len(first)) + " item(s)"))
     }
     define at = rt_host_index(rt_payload(second))
+    define source_items = rt_list_items(first)
     change items: List<Int> = []
     change i = 0
-    while i < rt_count(first) {
+    while i < length(source_items) {
       if i != at {
-        items = append(items, rt_child(first, i))
+        items = append(items, source_items[i])
       }
       i = i + 1
     }
-    define names: List<Text> = []
-    define aux: List<Int> = []
-    return rt_wrap("success", rt_new("list", "", items, names, aux))
+    return rt_wrap("success", rt_list_from_items(items))
   }
   if length(args) < 3 {
     return rt_type_error(line, col)
@@ -5823,23 +8128,491 @@ function rt_builtin(name: Text, args: List<Int>, line: Int, col: Int) -> Int {
       return rt_text_value(replace(rt_payload(first), rt_payload(second), rt_payload(third)))
     }
     if rt_kind(first) == "list" and rt_kind(second) == "int" {
-      if not rt_index_in_range(rt_payload(second), rt_count(first)) {
-        return rt_wrap("failure", rt_text_value("index " + rt_payload(second) + " is outside this list of " + text(rt_count(first)) + " item(s)"))
+      if not rt_index_in_range(rt_payload(second), rt_list_len(first)) {
+        return rt_wrap("failure", rt_text_value("index " + rt_payload(second) + " is outside this list of " + text(rt_list_len(first)) + " item(s)"))
       }
       if not rt_depth_ok([third], line, col) {
         return -1
       }
-      change children = rt_children_of(first)
-      children[rt_host_index(rt_payload(second))] = third
-      define names: List<Text> = []
-      define aux: List<Int> = []
-      return rt_wrap("success", rt_new("list", "", children, names, aux))
+      return rt_wrap("success", rt_list_replace(first, rt_host_index(rt_payload(second)), third))
     }
     return rt_type_error(line, col)
   }
   rt_type_error(line, col)
 }
 
+
+# Async tasks and when subscriptions. Each interpreted
+# task is a host task running rt_task_run(index), which
+# returns the result heap id, or -1 with the interpreted
+# error message in the registry. Each when subscription
+# is a host subscription firing rt_when_fire(index).
+# Registry entries are never removed, so a Task value
+# (its index as payload text) stays valid and task
+# identity equality is index equality. The host handle
+# lists hold a dummy prepared handle until start, because
+# TangoCode lists cannot hold an empty slot.
+
+function rt_task_register(kind: Text, name: Text, args: List<Int>, line: Int, col: Int, file: Int) -> Int {
+  define index = length(rt_task_kind)
+  rt_task_kind = append(rt_task_kind, kind)
+  rt_task_name = append(rt_task_name, name)
+  rt_task_args = append(rt_task_args, args)
+  rt_task_started = append(rt_task_started, kind == "when")
+  rt_task_stopped = append(rt_task_stopped, false)
+  rt_task_awaited = append(rt_task_awaited, false)
+  rt_task_has_handle = append(rt_task_has_handle, false)
+  rt_task_handles = append(rt_task_handles, prepare rt_task_dummy())
+  rt_when_handles = append(rt_when_handles, prepare rt_when_dummy())
+  rt_task_error = append(rt_task_error, "")
+  rt_task_line = append(rt_task_line, line)
+  rt_task_col = append(rt_task_col, col)
+  rt_task_file = append(rt_task_file, file)
+  rt_task_body = append(rt_task_body, -1)
+  rt_task_scope = append(rt_task_scope, 0)
+  change empty_names: List<Text> = []
+  change empty_values: List<Int> = []
+  change empty_depths: List<Int> = []
+  rt_task_cap_names = append(rt_task_cap_names, empty_names)
+  rt_task_cap_values = append(rt_task_cap_values, empty_values)
+  rt_task_cap_depths = append(rt_task_cap_depths, empty_depths)
+  rt_task_firing = append(rt_task_firing, false)
+  rt_task_dead = append(rt_task_dead, false)
+  rt_task_stop_pending = append(rt_task_stop_pending, false)
+  rt_task_done = append(rt_task_done, false)
+  rt_task_result = append(rt_task_result, -1)
+  rt_when_due = append(rt_when_due, false)
+  index
+}
+
+function rt_task_dummy() -> Int {
+  -1
+}
+
+function rt_when_dummy() -> Unit {
+  return
+}
+
+function rt_task_index_of(id: Int) -> Int {
+  rt_host_index(rt_payload(id))
+}
+
+# Host task body for an interpreted task. Saves the
+# interrupted execution, runs the named function with the
+# arguments evaluated at prepare, and returns its result
+# heap id or -1 with the error message recorded. A task
+# stopped before it starts reports the stopped message
+# without running; a task stopped mid-run is unwound by
+# the host cancel check and await reports it stopped.
+function rt_task_run(index: Int) -> Int {
+  if rt_task_stopped[index] {
+    rt_task_error[index] = "this task was stopped"
+    return -1
+  }
+  define saved = rt_state_save()
+  rt_state_fresh()
+  cur_file = rt_task_file[index]
+  change result = -1
+  if rt_fn_index(rt_task_name[index]) >= 0 {
+    result = rt_call_named(rt_task_name[index], rt_task_args[index], rt_task_line[index], rt_task_col[index])
+  } else {
+    result = rt_fail("TC201", "I don't know `" + rt_task_name[index] + "` yet", rt_task_line[index], rt_task_col[index])
+  }
+  if error_code != "" {
+    rt_task_error[index] = error_message
+    result = -1
+  }
+  rt_state_restore(saved)
+  result
+}
+
+# Host subscription handler for a when subscription.
+# Runs the handler block against the captured environment
+# snapshot; globals are live, captured locals are not
+# written back. A fault ends the subscription and is
+# swallowed, as in Rust.
+function rt_when_fire(index: Int) -> Unit {
+  if rt_task_dead[index] or rt_task_stopped[index] {
+    return
+  }
+  if not proto_deterministic {
+    rt_when_due[index] = true
+    rt_work_pending = true
+    return
+  }
+  rt_when_run(index)
+}
+
+function rt_when_run(index: Int) -> Unit {
+  if rt_task_dead[index] or rt_task_stopped[index] {
+    return
+  }
+  rt_task_firing[index] = true
+  define saved = rt_state_save()
+  rt_state_fresh()
+  rt_env_names = rt_task_cap_names[index]
+  rt_env_values = rt_task_cap_values[index]
+  rt_env_depths = rt_task_cap_depths[index]
+  rt_env_len = length(rt_task_cap_names[index])
+  rt_scope_depth = rt_task_scope[index]
+  rt_exec_block(rt_task_body[index])
+  if error_code != "" {
+    rt_task_dead[index] = true
+  }
+  rt_state_restore(saved)
+  rt_task_firing[index] = false
+  if rt_task_dead[index] or rt_task_stop_pending[index] {
+    rt_task_stop_pending[index] = false
+    if rt_task_has_handle[index] {
+      stop rt_when_handles[index]
+    }
+  }
+}
+
+# Cooperative scheduling for real mode. Interpreted
+# executions share this program's globals, so they must
+# never run on two host threads at once: in real mode a
+# started task is queued and a when firing only sets a
+# due flag, and rt_pump runs queued work on the current
+# thread at safe points (wait, await, ask, file protocol
+# and periodically from rt_tick). In deterministic mode
+# the host scheduler is already cooperative and tasks
+# and subscriptions run through it directly, so virtual
+# clock ordering stays exact.
+function rt_run_queued_task(index: Int) -> Unit {
+  if rt_task_done[index] {
+    return
+  }
+  define result = rt_task_run(index)
+  rt_task_result[index] = result
+  rt_task_done[index] = true
+}
+
+function rt_pump() -> Unit {
+  if proto_deterministic or not rt_work_pending {
+    return
+  }
+  if not rt_pumping_when {
+    rt_pumping_when = true
+    change i = 0
+    while i < length(rt_task_kind) {
+      if rt_task_kind[i] == "when" and rt_when_due[i] {
+        rt_when_due[i] = false
+        rt_when_run(i)
+      }
+      i = i + 1
+    }
+    rt_pumping_when = false
+  }
+  if rt_pumping {
+    return
+  }
+  rt_pumping = true
+  change progress = true
+  while progress {
+    progress = false
+    change i = 0
+    while i < length(rt_task_kind) {
+      if rt_task_kind[i] == "task" and rt_task_started[i] and not rt_task_done[i] {
+        rt_run_queued_task(i)
+        progress = true
+      }
+      i = i + 1
+    }
+  }
+  rt_pumping = false
+  change pending = false
+  change j = 0
+  while j < length(rt_task_kind) {
+    if rt_when_due[j] {
+      pending = true
+    }
+    if rt_task_kind[j] == "task" and rt_task_started[j] and not rt_task_done[j] {
+      pending = true
+    }
+    j = j + 1
+  }
+  rt_work_pending = pending
+}
+
+function rt_prepare(children: List<Int>, line: Int, col: Int, file: Int) -> Int {
+  define call_at = children[0]
+  if rt_cached_kind(call_at) != "call" {
+    return rt_internal("prepare", line, col)
+  }
+  define call_children = rt_cached_children(call_at)
+  define name = rt_cached_atom(call_children[0])
+  define args = rt_eval_args(rt_cached_children(call_children[1]))
+  if error_code != "" or rt_flow == "return" {
+    return -1
+  }
+  rt_task_value(rt_task_register("task", name, args, line, col, file))
+}
+
+function rt_start_task(id: Int, line: Int, col: Int, file: Int) -> Int {
+  if rt_kind(id) != "task" {
+    return rt_type_error(line, col)
+  }
+  define index = rt_task_index_of(id)
+  if rt_task_started[index] {
+    return rt_fail("TC227", "this task was already started", line, col)
+  }
+  rt_task_started[index] = true
+  if not proto_deterministic {
+    rt_work_pending = true
+    return rt_unit()
+  }
+  define saved = rt_state_save()
+  rt_task_handles[index] = prepare rt_task_run(index)
+  start rt_task_handles[index]
+  rt_state_restore(saved)
+  rt_task_has_handle[index] = true
+  rt_unit()
+}
+
+function rt_stop_task(id: Int, line: Int, col: Int, file: Int) -> Int {
+  if rt_kind(id) != "task" {
+    return rt_type_error(line, col)
+  }
+  define index = rt_task_index_of(id)
+  rt_task_stopped[index] = true
+  if rt_task_kind[index] == "when" {
+    rt_when_due[index] = false
+    if rt_task_firing[index] {
+      rt_task_stop_pending[index] = true
+    } else if rt_task_has_handle[index] {
+      stop rt_when_handles[index]
+    }
+    return rt_unit()
+  }
+  if rt_task_has_handle[index] {
+    stop rt_task_handles[index]
+  }
+  rt_unit()
+}
+
+function rt_await_task(id: Int, line: Int, col: Int, file: Int) -> Int {
+  if rt_kind(id) != "task" {
+    return rt_type_error(line, col)
+  }
+  define index = rt_task_index_of(id)
+  if rt_task_awaited[index] {
+    return rt_failure_text("this task's result was already taken — a task can be awaited once")
+  }
+  rt_task_awaited[index] = true
+  if not rt_task_started[index] {
+    return rt_failure_text("this task was never started — use `start` before `await`")
+  }
+  if rt_task_kind[index] == "when" {
+    return rt_failure_text("this task ended without a result")
+  }
+  if not proto_deterministic {
+    if not rt_task_done[index] {
+      rt_pump()
+    }
+    if not rt_task_done[index] {
+      rt_run_queued_task(index)
+    }
+    if rt_task_result[index] >= 0 {
+      return rt_wrap("success", rt_task_result[index])
+    }
+    if rt_task_error[index] != "" {
+      return rt_failure_text(rt_task_error[index])
+    }
+    return rt_failure_text("this task ended without a result")
+  }
+  define saved = rt_state_save()
+  change outcome = -1
+  match await rt_task_handles[index] {
+    success(result) => {
+      if result >= 0 {
+        outcome = rt_wrap("success", result)
+      } else if rt_task_error[index] != "" {
+        outcome = rt_failure_text(rt_task_error[index])
+      } else {
+        outcome = rt_failure_text("this task ended without a result")
+      }
+    }
+    failure(problem) => {
+      if rt_task_stopped[index] {
+        outcome = rt_failure_text("this task was stopped")
+      } else if rt_task_error[index] != "" {
+        outcome = rt_failure_text(rt_task_error[index])
+      } else {
+        outcome = rt_failure_text(problem)
+      }
+    }
+  }
+  rt_state_restore(saved)
+  outcome
+}
+
+# when every/after(Duration) { ... }: registers the
+# subscription with the host scheduler. The duration
+# payload may exceed a host Duration, so it is capped at
+# the largest host millisecond count.
+function rt_when(children: List<Int>, line: Int, col: Int, file: Int) -> Int {
+  define source_at = children[0]
+  if rt_cached_kind(source_at) != "call" {
+    return rt_internal("when", line, col)
+  }
+  define source_children = rt_cached_children(source_at)
+  define source_name = rt_cached_atom(source_children[0])
+  define arg_ats = rt_cached_children(source_children[1])
+  if length(arg_ats) != 1 {
+    return rt_internal("when", line, col)
+  }
+  define duration = rt_eval(arg_ats[0])
+  if error_code != "" or rt_flow == "return" {
+    return -1
+  }
+  if rt_kind(duration) != "duration" {
+    return rt_type_error(line, col)
+  }
+  change milliseconds_text = rt_payload(duration)
+  if rt_big_cmp(milliseconds_text, "9223372036854775807") > 0 {
+    milliseconds_text = "9223372036854775807"
+  }
+  define amount = rt_host_index(milliseconds_text)
+  change empty_args: List<Int> = []
+  define index = rt_task_register("when", source_name, empty_args, line, col, file)
+  rt_task_body[index] = children[1]
+  change captured_names: List<Text> = []
+  change captured_values: List<Int> = []
+  change captured_depths: List<Int> = []
+  change i = 0
+  while i < rt_env_len {
+    captured_names = append(captured_names, rt_env_names[i])
+    captured_values = append(captured_values, rt_env_values[i])
+    captured_depths = append(captured_depths, rt_env_depths[i])
+    i = i + 1
+  }
+  rt_task_cap_names[index] = captured_names
+  rt_task_cap_values[index] = captured_values
+  rt_task_cap_depths[index] = captured_depths
+  rt_task_scope[index] = rt_scope_depth
+  define saved = rt_state_save()
+  if source_name == "after" {
+    rt_when_handles[index] = when after(milliseconds(amount)) {
+      rt_when_fire(index)
+    }
+  } else {
+    rt_when_handles[index] = when every(milliseconds(amount)) {
+      rt_when_fire(index)
+    }
+  }
+  rt_state_restore(saved)
+  rt_task_has_handle[index] = true
+  rt_task_value(index)
+}
+
+# Stop every task and subscription at program exit, as
+# Rust cancels its tasks when the main program ends.
+function rt_cancel_all() -> Unit {
+  change i = 0
+  while i < length(rt_task_kind) {
+    if rt_task_has_handle[i] and not rt_task_dead[i] {
+      if rt_task_kind[i] == "when" {
+        if rt_task_firing[i] {
+          rt_task_stop_pending[i] = true
+        } else {
+          stop rt_when_handles[i]
+        }
+      } else {
+        stop rt_task_handles[i]
+      }
+    }
+    rt_task_stopped[i] = true
+    i = i + 1
+  }
+}
+
+# Aggregate retained-memory guard, mirroring the Rust
+# 256 MiB budget approximately: only a large value being
+# stored triggers an estimate, append-to-self skips the
+# whole-list estimate as Rust does, and the estimate
+# stops as soon as it passes the budget.
+function rt_estimate(id: Int, cap: Int) -> Int {
+  change total = 0
+  change stack: List<Int> = [id]
+  change stack_len = 1
+  while stack_len > 0 and total <= cap {
+    stack_len = stack_len - 1
+    define current = stack[stack_len]
+    total = total + 32 + length(rt_heap_text[current])
+    change j = 0
+    while j < rt_count(current) {
+      if stack_len < length(stack) {
+        stack[stack_len] = rt_child(current, j)
+      } else {
+        stack = append(stack, rt_child(current, j))
+      }
+      stack_len = stack_len + 1
+      total = total + 8
+      j = j + 1
+    }
+  }
+  total
+}
+
+function rt_check_retained(id: Int, line: Int, col: Int, skip: Bool) -> Bool {
+  if skip {
+    # Append-to-self: the whole list is not re-estimated,
+    # but the appended item is charged each time, as in
+    # Rust, so appending one large value in a loop still
+    # meets the aggregate budget.
+    if rt_kind(id) != "list" or rt_list_len(id) == 0 {
+      return true
+    }
+    define item = rt_list_get(id, rt_list_len(id) - 1)
+    change item_quick = 0
+    if rt_kind(item) == "text" {
+      item_quick = length(rt_payload(item))
+    } else if rt_kind(item) == "list" {
+      item_quick = rt_list_len(item) * 24
+    } else if rt_kind(item) == "map" {
+      item_quick = rt_count(item) * 12
+    }
+    if item_quick <= 1000000 and rt_retained_bytes == 0 {
+      return true
+    }
+    rt_retained_bytes = rt_retained_bytes + rt_estimate(item, 268435456)
+    if rt_retained_bytes > 268435456 {
+      define ignored = rt_fail("TC108", "this program kept too much in memory at once and was stopped to protect memory — the program it just tried to keep would take it past the 268435456 byte total limit", line, col)
+      return false
+    }
+    return true
+  }
+  change quick = 0
+  if rt_kind(id) == "text" {
+    quick = length(rt_payload(id))
+  } else if rt_kind(id) == "list" {
+    quick = rt_list_len(id) * 24
+  } else if rt_kind(id) == "map" {
+    quick = rt_count(id) * 12
+  }
+  if quick <= 1000000 {
+    return true
+  }
+  define budget = 268435456
+  change retained = rt_estimate(id, budget)
+  change i = 0
+  while i < length(rt_global_values) and retained <= budget {
+    retained = retained + rt_estimate(rt_global_values[i], budget - retained)
+    i = i + 1
+  }
+  change j = 0
+  while j < rt_env_len and retained <= budget {
+    retained = retained + rt_estimate(rt_env_values[j], budget - retained)
+    j = j + 1
+  }
+  rt_retained_bytes = retained
+  if retained > budget {
+    define ignored = rt_fail("TC108", "this program kept too much in memory at once and was stopped to protect memory — the program it just tried to keep would take it past the 268435456 byte total limit", line, col)
+    return false
+  }
+  true
+}
 
 # AST cache: node kind, span, children and atoms are
 # decoded once per position and reused on every loop
@@ -5852,6 +8625,7 @@ function rt_cache_init() -> Unit {
   change kinds: List<Text> = []
   change lines: List<Int> = []
   change cols: List<Int> = []
+  change files: List<Int> = []
   change children_lists: List<List<Int>> = []
   change atoms: List<Text> = []
   change literals: List<Int> = []
@@ -5863,6 +8637,7 @@ function rt_cache_init() -> Unit {
     kinds = append(kinds, "")
     lines = append(lines, 0)
     cols = append(cols, 0)
+    files = append(files, 0)
     children_lists = append(children_lists, empty)
     atoms = append(atoms, "")
     literals = append(literals, -1)
@@ -5873,6 +8648,7 @@ function rt_cache_init() -> Unit {
   rt_cache_kind = kinds
   rt_cache_line = lines
   rt_cache_col = cols
+  rt_cache_file = files
   rt_cache_children = children_lists
   rt_cache_atom = atoms
   rt_cache_literal = literals
@@ -5885,6 +8661,7 @@ function rt_node(at: Int) -> Unit {
     rt_node_kind = rt_cache_kind[at]
     rt_node_line = rt_cache_line[at]
     rt_node_col = rt_cache_col[at]
+    rt_node_file = rt_cache_file[at]
     rt_node_children = rt_cache_children[at]
     return
   }
@@ -5892,23 +8669,27 @@ function rt_node(at: Int) -> Unit {
     rt_node_kind = "atom"
     rt_node_line = 0
     rt_node_col = 0
+    rt_node_file = cur_file
     define empty: List<Int> = []
     rt_node_children = empty
   } else if is_list_at(at) {
     rt_node_kind = "list"
     rt_node_line = 0
     rt_node_col = 0
+    rt_node_file = cur_file
     rt_node_children = list_children(at)
   } else {
     header_at(at)
     rt_node_kind = cur_kind
     rt_node_line = cur_line
     rt_node_col = cur_col
+    rt_node_file = cur_file
     rt_node_children = collect_positions()
   }
   rt_cache_kind[at] = rt_node_kind
   rt_cache_line[at] = rt_node_line
   rt_cache_col[at] = rt_node_col
+  rt_cache_file[at] = rt_node_file
   rt_cache_children[at] = rt_node_children
   rt_cache_seen[at] = true
 }
@@ -6068,7 +8849,7 @@ function rt_call_closure(id: Int, args: List<Int>, line: Int, col: Int) -> Int {
     while i < rt_count(id) {
       captured_names = append(captured_names, rt_child_name(id, i))
       captured_values = append(captured_values, rt_child(id, i))
-      captured_depths = append(captured_depths, rt_child_aux[rt_heap_start[id] + i])
+      captured_depths = append(captured_depths, rt_child_aux_at(id, i))
       i = i + 1
     }
     rt_cl_names[id] = captured_names
@@ -6115,7 +8896,7 @@ function rt_filter_map(name: Text, args: List<Int>, line: Int, col: Int) -> Int 
   if rt_kind(args[0]) != "list" or rt_kind(args[1]) != "closure" {
     return rt_type_error(line, col)
   }
-  define items = rt_children_of(args[0])
+  define items = rt_list_items(args[0])
   change kept: List<Int> = []
   change i = 0
   change done = false
@@ -6136,9 +8917,7 @@ function rt_filter_map(name: Text, args: List<Int>, line: Int, col: Int) -> Int 
   if rt_flow == "return" {
     return -1
   }
-  define names: List<Text> = []
-  define aux: List<Int> = []
-  rt_new("list", "", kept, names, aux)
+  rt_list_from_items(kept)
 }
 
 function rt_eval_args(arg_ats: List<Int>) -> List<Int> {
@@ -6161,7 +8940,7 @@ function rt_stopped() -> Bool {
   error_code != "" or rt_flow == "return"
 }
 
-function rt_eval_call(children: List<Int>, line: Int, col: Int) -> Int {
+function rt_eval_call(children: List<Int>, line: Int, col: Int, file: Int) -> Int {
   define name = rt_cached_atom(children[0])
   define arg_ats = rt_cached_children(children[1])
   if name == "show" {
@@ -6172,25 +8951,24 @@ function rt_eval_call(children: List<Int>, line: Int, col: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     define shown = rt_display_limited(value)
     if rt_display_over {
       return rt_memory_error("text", line, col)
     }
-    show(shown)
+    out_show(shown)
     return rt_unit()
   }
   define args = rt_eval_args(arg_ats)
   if (error_code != "" or rt_flow == "return") {
     return -1
   }
+  cur_file = file
   if rt_is_builtin(name) and rt_fn_index(name) < 0 {
     return rt_builtin(name, args, line, col)
   }
-  if (name == "Int" or name == "Decimal") and rt_fn_index(name) < 0 and length(args) == 1 {
+  if (name == "Int" or name == "Decimal" or name == "Float64") and rt_fn_index(name) < 0 and length(args) == 1 {
     return rt_convert(name, args[0], line, col)
-  }
-  if name == "Float64" and rt_fn_index(name) < 0 {
-    return rt_unsupported("Float64(...)", line, col)
   }
   if (name == "filter" or name == "map") and length(args) == 2 {
     return rt_filter_map(name, args, line, col)
@@ -6215,19 +8993,23 @@ function rt_eval(at: Int) -> Int {
   change kind = ""
   change line = 1
   change col = 1
+  change file = cur_file
   change children: List<Int> = []
   if rt_cache_seen[at] {
     kind = rt_cache_kind[at]
     line = rt_cache_line[at]
     col = rt_cache_col[at]
+    file = rt_cache_file[at]
     children = rt_cache_children[at]
   } else {
     rt_node(at)
     kind = rt_node_kind
     line = rt_node_line
     col = rt_node_col
+    file = rt_node_file
     children = rt_node_children
   }
+  cur_file = file
   if kind == "int" or kind == "dec" or kind == "text" or kind == "bool" or kind == "none" {
     if rt_cache_literal[at] >= 0 {
       return rt_cache_literal[at]
@@ -6268,8 +9050,11 @@ function rt_eval(at: Int) -> Int {
     if bound >= 0 {
       return bound
     }
-    if name == "pi" or name == "e" {
-      return rt_unsupported(name, line, col)
+    if name == "pi" {
+      return rt_float_value(pi)
+    }
+    if name == "e" {
+      return rt_float_value(e)
     }
     return rt_fail("TC201", "I don't know `" + name + "` yet", line, col)
   }
@@ -6299,6 +9084,7 @@ function rt_eval(at: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if over {
       return rt_memory_error("text", line, col)
     }
@@ -6312,12 +9098,11 @@ function rt_eval(at: Int) -> Int {
     if length(items) > rt_max_list {
       return rt_memory_error("list", line, col)
     }
+    cur_file = file
     if not rt_depth_ok(items, line, col) {
       return -1
     }
-    define names: List<Text> = []
-    define aux: List<Int> = []
-    return rt_new("list", "", items, names, aux)
+    return rt_list_from_items(items)
   }
   if kind == "map" {
     change entries: List<Int> = []
@@ -6353,6 +9138,7 @@ function rt_eval(at: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if length(entries) > rt_max_list * 2 {
       return rt_memory_error("map", line, col)
     }
@@ -6383,6 +9169,7 @@ function rt_eval(at: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if not rt_depth_ok(values, line, col) {
       return -1
     }
@@ -6398,11 +9185,12 @@ function rt_eval(at: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if rt_kind(target) == "list" and rt_kind(index) == "int" {
-      if not rt_index_in_range(rt_payload(index), rt_count(target)) {
-        return rt_fail("TC107", "index " + rt_payload(index) + " is outside this list of " + text(rt_count(target)) + " item(s) — indexes start at 0", line, col)
+      if not rt_index_in_range(rt_payload(index), rt_list_len(target)) {
+        return rt_fail("TC107", "index " + rt_payload(index) + " is outside this list of " + text(rt_list_len(target)) + " item(s) — indexes start at 0", line, col)
       }
-      return rt_child(target, rt_host_index(rt_payload(index)))
+      return rt_list_get(target, rt_host_index(rt_payload(index)))
     }
     if rt_kind(target) == "map" {
       change i = 0
@@ -6421,10 +9209,18 @@ function rt_eval(at: Int) -> Int {
     return rt_type_error(line, col)
   }
   if kind == "prop" {
+    if rt_cached_kind(children[0]) == "name" {
+      define qualified = rt_cached_atom(rt_cached_children(children[0])[0]) + "." + rt_cached_atom(children[1])
+      define constant = rt_lookup(qualified)
+      if constant >= 0 {
+        return constant
+      }
+    }
     define target = rt_eval(children[0])
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     define field = rt_cached_atom(children[1])
     if rt_kind(target) == "record" {
       change i = 0
@@ -6438,64 +9234,111 @@ function rt_eval(at: Int) -> Int {
     return rt_type_error(line, col)
   }
   if kind == "binary" {
-    define op = rt_cached_atom(children[0])
-    define left = rt_eval(children[1])
-    if (error_code != "" or rt_flow == "return") {
+    # Left spine folded iteratively: a long operator
+    # chain evaluates left to right without recursing
+    # once per operator, and and/or still short-circuit
+    # each right side in turn.
+    change spine: List<Int> = [at]
+    change inner_at = children[1]
+    while rt_cached_kind(inner_at) == "binary" {
+      spine = append(spine, inner_at)
+      inner_at = rt_cached_children(inner_at)[1]
+    }
+    change left = rt_eval(inner_at)
+    if error_code != "" or rt_flow == "return" {
       return -1
     }
-    if op == "and" or op == "or" {
-      if rt_kind(left) != "bool" {
-        return rt_type_error(line, col)
+    change i = length(spine) - 1
+    while i >= 0 {
+      rt_node(spine[i])
+      define node_line = rt_node_line
+      define node_col = rt_node_col
+      define node_file = rt_node_file
+      define node_children = rt_node_children
+      define op = rt_cached_atom(node_children[0])
+      cur_file = node_file
+      if op == "and" or op == "or" {
+        if rt_kind(left) != "bool" {
+          return rt_type_error(node_line, node_col)
+        }
+        if op == "and" and rt_payload(left) == "false" {
+          left = rt_bool_value(false)
+        } else if op == "or" and rt_payload(left) == "true" {
+          left = rt_bool_value(true)
+        } else {
+          define right = rt_eval(node_children[2])
+          if error_code != "" or rt_flow == "return" {
+            return -1
+          }
+          cur_file = node_file
+          if rt_kind(right) != "bool" {
+            return rt_type_error(node_line, node_col)
+          }
+          left = right
+        }
+      } else {
+        define right = rt_eval(node_children[2])
+        if error_code != "" or rt_flow == "return" {
+          return -1
+        }
+        cur_file = node_file
+        left = rt_binary(op, left, right, node_line, node_col)
+        if error_code != "" {
+          return -1
+        }
       }
-      if op == "and" and rt_payload(left) == "false" {
-        return rt_bool_value(false)
-      }
-      if op == "or" and rt_payload(left) == "true" {
-        return rt_bool_value(true)
-      }
-      define right = rt_eval(children[2])
-      if (error_code != "" or rt_flow == "return") {
-        return -1
-      }
-      if rt_kind(right) != "bool" {
-        return rt_type_error(line, col)
-      }
-      return right
+      i = i - 1
     }
-    define right = rt_eval(children[2])
-    if (error_code != "" or rt_flow == "return") {
-      return -1
-    }
-    return rt_binary(op, left, right, line, col)
+    return left
   }
   if kind == "unary" {
-    define op = rt_cached_atom(children[0])
-    define inner = rt_eval(children[1])
-    if (error_code != "" or rt_flow == "return") {
+    change spine: List<Int> = [at]
+    change inner_at = children[1]
+    while rt_cached_kind(inner_at) == "unary" {
+      spine = append(spine, inner_at)
+      inner_at = rt_cached_children(inner_at)[1]
+    }
+    change inner = rt_eval(inner_at)
+    if error_code != "" or rt_flow == "return" {
       return -1
     }
-    if op == "not" {
-      if rt_kind(inner) != "bool" {
-        return rt_type_error(line, col)
+    change i = length(spine) - 1
+    while i >= 0 {
+      rt_node(spine[i])
+      define node_line = rt_node_line
+      define node_col = rt_node_col
+      define node_file = rt_node_file
+      define op = rt_cached_atom(rt_node_children[0])
+      cur_file = node_file
+      if op == "not" {
+        if rt_kind(inner) != "bool" {
+          return rt_type_error(node_line, node_col)
+        }
+        inner = rt_bool_value(rt_payload(inner) == "false")
+      } else if rt_kind(inner) == "float" {
+        inner = rt_float_value(-rt_heap_float[inner])
+      } else if rt_kind(inner) == "angle" {
+        inner = rt_angle_value(-rt_heap_float[inner])
+      } else if rt_kind(inner) == "int" {
+        if rt_payload(inner) == "-9223372036854775808" {
+          return rt_overflow(node_line, node_col)
+        }
+        inner = rt_int_value(rt_big_neg(rt_payload(inner)))
+      } else if rt_kind(inner) == "dec" {
+        inner = rt_dec_value(rt_dec_neg(rt_payload(inner)))
+      } else {
+        return rt_type_error(node_line, node_col)
       }
-      return rt_bool_value(rt_payload(inner) == "false")
+      i = i - 1
     }
-    if rt_kind(inner) == "int" {
-      if rt_payload(inner) == "-9223372036854775808" {
-        return rt_overflow(line, col)
-      }
-      return rt_int_value(rt_big_neg(rt_payload(inner)))
-    }
-    if rt_kind(inner) == "dec" {
-      return rt_dec_value(rt_dec_neg(rt_payload(inner)))
-    }
-    return rt_type_error(line, col)
+    return inner
   }
   if kind == "success" or kind == "failure" or kind == "some" {
     define inner = rt_eval(children[0])
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if not rt_depth_ok([inner], line, col) {
       return -1
     }
@@ -6506,6 +9349,7 @@ function rt_eval(at: Int) -> Int {
     if (error_code != "" or rt_flow == "return") {
       return -1
     }
+    cur_file = file
     if rt_kind(inner) == "success" {
       return rt_child(inner, 0)
     }
@@ -6628,12 +9472,47 @@ function rt_eval(at: Int) -> Int {
     return rt_new("closure", payload, captured_values, captured_names, captured_depths)
   }
   if kind == "call" {
-    return rt_eval_call(children, line, col)
+    return rt_eval_call(children, line, col, file)
   }
-  if kind == "when" or kind == "prepare" or kind == "start" or kind == "stop" or kind == "await" {
-    return rt_unsupported(kind, line, col)
+  if kind == "prepare" {
+    return rt_prepare(children, line, col, file)
+  }
+  if kind == "when" {
+    return rt_when(children, line, col, file)
+  }
+  if kind == "start" or kind == "stop" or kind == "await" {
+    define task = rt_eval(children[0])
+    if error_code != "" or rt_flow == "return" {
+      return -1
+    }
+    cur_file = file
+    if kind == "start" {
+      return rt_start_task(task, line, col, file)
+    }
+    if kind == "stop" {
+      return rt_stop_task(task, line, col, file)
+    }
+    return rt_await_task(task, line, col, file)
   }
   rt_type_error(line, col)
+}
+
+# True when the expression is append(name, ...), the
+# append-to-self shape whose whole-list retained estimate
+# Rust skips.
+function rt_is_append_to(expr_at: Int, name: Text) -> Bool {
+  if rt_cached_kind(expr_at) != "call" {
+    return false
+  }
+  define call_children = rt_cached_children(expr_at)
+  if rt_cached_atom(call_children[0]) != "append" {
+    return false
+  }
+  define arg_ats = rt_cached_children(call_children[1])
+  if length(arg_ats) == 0 or rt_cached_kind(arg_ats[0]) != "name" {
+    return false
+  }
+  rt_cached_atom(rt_cached_children(arg_ats[0])[0]) == name
 }
 
 # Statements. rt_flow carries break, continue and return
@@ -6659,19 +9538,23 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
   change kind = ""
   change line = 1
   change col = 1
+  change file = cur_file
   change children: List<Int> = []
   if rt_cache_seen[at] {
     kind = rt_cache_kind[at]
     line = rt_cache_line[at]
     col = rt_cache_col[at]
+    file = rt_cache_file[at]
     children = rt_cache_children[at]
   } else {
     rt_node(at)
     kind = rt_node_kind
     line = rt_node_line
     col = rt_node_col
+    file = rt_node_file
     children = rt_node_children
   }
+  cur_file = file
   rt_fuel = rt_fuel + 1
   if rt_fuel > rt_max_fuel {
     define ignored = fail_at("TC102", "this program ran too long and was stopped", line, col)
@@ -6684,9 +9567,13 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
     change stored = value
     if annotation != "-" {
       stored = rt_promote(value, annotation)
+    }
+    if not rt_check_retained(stored, line, col, rt_is_append_to(children[2], name)) {
+      return
     }
     if top_level {
       rt_global_define(name, stored)
@@ -6700,6 +9587,10 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
+    if not rt_check_retained(value, line, col, rt_is_append_to(children[1], rt_cached_atom(children[0]))) {
+      return
+    }
     rt_assign(rt_cached_atom(children[0]), value)
     return
   }
@@ -6710,6 +9601,7 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
     define target = rt_find_kind(name, "record")
     if target >= 0 {
       change children_values = rt_children_of(target)
@@ -6742,24 +9634,21 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
     define target = rt_find_kind(name, "list")
     if target >= 0 {
       if rt_kind(index) != "int" {
         define ignored = rt_type_error(line, col)
         return
       }
-      if not rt_index_in_range(rt_payload(index), rt_count(target)) {
-        define ignored = rt_fail("TC107", "index " + rt_payload(index) + " is outside this list of " + text(rt_count(target)) + " item(s) — indexes start at 0", line, col)
+      if not rt_index_in_range(rt_payload(index), rt_list_len(target)) {
+        define ignored = rt_fail("TC107", "index " + rt_payload(index) + " is outside this list of " + text(rt_list_len(target)) + " item(s) — indexes start at 0", line, col)
         return
       }
-      change children_values = rt_children_of(target)
-      children_values[rt_host_index(rt_payload(index))] = value
-      if not rt_depth_ok(children_values, line, col) {
+      if not rt_depth_ok([value], line, col) {
         return
       }
-      define names: List<Text> = []
-      define aux: List<Int> = []
-      rt_rebind_kind(name, "list", rt_new("list", "", children_values, names, aux))
+      rt_rebind_kind(name, "list", rt_list_replace(target, rt_host_index(rt_payload(index)), value))
     }
     return
   }
@@ -6771,7 +9660,6 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     return
   }
   if kind == "use" {
-    define ignored = rt_unsupported("use (modules)", line, col)
     return
   }
   if kind == "foreach" {
@@ -6780,14 +9668,16 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
     if rt_kind(iterable) != "list" {
       define ignored = rt_type_error(line, col)
       return
     }
-    define items = rt_children_of(iterable)
+    define items = rt_list_items(iterable)
     change i = 0
     change done = false
     while i < length(items) and not done {
+      cur_file = file
       if not rt_tick(line, col) {
         done = true
       } else {
@@ -6816,6 +9706,7 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
     if (error_code != "" or rt_flow == "return") {
       return
     }
+    cur_file = file
     if rt_kind(condition) == "bool" and rt_payload(condition) == "true" {
       rt_exec_block(children[1])
     } else if is_list_at(children[2]) {
@@ -6831,6 +9722,7 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
       if (error_code != "" or rt_flow == "return") {
         done = true
       } else if rt_kind(condition) != "bool" or rt_payload(condition) != "true" {
+        cur_file = file
         done = true
       } else {
         iterations = iterations + 1
@@ -6882,7 +9774,14 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
   define ignored = rt_type_error(line, col)
 }
 
-function rt_run(ast: Text) -> Unit {
+# Entry point. The host first answers the bundle prompt:
+# a TANGO1 bundle (check, run or session mode, framed
+# output and protocol asks), or anything else, which is
+# treated as a standalone file path with the old
+# behaviour — read that file, unframed show output, and
+# a final "error TCxxx at L:C message" line.
+
+function rt_init(ast: Text) -> List<Int> {
   ast_chars = split(ast, "")
   rt_cache_init()
   rt_true_id = rt_new_simple("bool", "true")
@@ -6924,33 +9823,137 @@ function rt_run(ast: Text) -> Unit {
     }
   }
   rt_scope_depth = 0
+  statements
+}
+
+function rt_run(ast: Text) -> Unit {
+  define statements = rt_init(ast)
   for each statement_at in statements {
     if error_code == "" and rt_flow == "normal" {
       rt_exec_stmt(statement_at, true)
     }
   }
+  rt_cancel_all()
 }
 
-match ask("File to read: ") {
-  success(path) => {
-    match read_file(path) {
-      success(source) => {
-        if lex_source(source) {
-          define ast = parse_program()
-          if error_code == "" {
-            check_program(ast)
-          }
-          if error_code == "" {
-            rt_run(ast)
-          }
-          if error_code != "" {
-            show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
-          }
-        } else {
-          show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
-        }
+# Load and check one program; returns the merged AST or
+# "" with error_code set. proto_declares_allow records
+# whether the main source declares `allow files`.
+function load_and_check(source: Text) -> Text {
+  proto_declares_allow = declares_allow_files(source)
+  define ast = load_program(source)
+  if error_code != "" {
+    return ""
+  }
+  check_program(ast)
+  if error_code != "" {
+    return ""
+  }
+  ast
+}
+
+function run_bundle(source: Text) -> Unit {
+  define ast = load_and_check(source)
+  if error_code != "" {
+    error_show()
+    done_show(false)
+    return
+  }
+  if proto_mode == "check" {
+    done_show(true)
+    return
+  }
+  if proto_mode == "session" {
+    define statements = rt_init(ast)
+    for each statement_at in statements {
+      if error_code == "" and rt_flow == "normal" {
+        rt_exec_stmt(statement_at, true)
       }
-      failure(problem) => show(problem)
+    }
+    if error_code != "" {
+      rt_cancel_all()
+      error_show()
+      done_show(false)
+      return
+    }
+    ready_show()
+    change running = true
+    while running {
+      define saved = rt_state_save()
+      define event = proto_request("TANGO-HOST-1\nawait-event")
+      rt_state_restore(saved)
+      if event[0] != "tap" {
+        running = false
+      } else {
+        rt_fuel = 0
+        error_code = ""
+        error_message = ""
+        rt_flow = "normal"
+        rt_env_names = []
+        rt_env_values = []
+        rt_env_depths = []
+        rt_env_len = 0
+        rt_scope_depth = 0
+        rt_depth = 0
+        cur_file = 0
+        if rt_fn_index("on_tap") >= 0 {
+          define ignored = rt_call_named("on_tap", [rt_text_value(event[1])], 1, 1)
+        }
+        if error_code != "" {
+          error_show()
+        }
+        ready_show()
+      }
+    }
+    rt_cancel_all()
+    done_show(true)
+    return
+  }
+  rt_run(ast)
+  if error_code != "" {
+    error_show()
+    done_show(false)
+  } else {
+    done_show(true)
+  }
+}
+
+function run_standalone(path: Text) -> Unit {
+  proto_bundle = false
+  proto_mode = "run"
+  proto_main_path = path
+  proto_main_dir = dirname_of(path)
+  match read_file(path) {
+    success(source) => {
+      define ast = load_and_check(source)
+      if error_code == "" {
+        rt_run(ast)
+      }
+      if error_code != "" {
+        show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+      }
+    }
+    failure(problem) => show(problem)
+  }
+}
+
+match ask("TANGO-HOST-1\nbundle") {
+  success(answer) => {
+    if starts_with(answer, "TANGO1\n") {
+      proto_bundle = true
+      if proto_parse_bundle(answer) {
+        run_bundle(proto_source)
+      } else {
+        error_code = "TC109"
+        error_message = "something went wrong inside TangoCode while running this program — this is a TangoCode bug, not your code"
+        error_line = 1
+        error_col = 1
+        error_file = 0
+        error_show()
+        done_show(false)
+      }
+    } else {
+      run_standalone(answer)
     }
   }
   failure(problem) => show(problem)
