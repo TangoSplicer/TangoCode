@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.1 — Emberfall responsiveness/layout (Jason device report 21 Dec)
+- Input taps (down:/up:/drag) set state only, no full redraw;
+  draw commands inlined instead of game.* calls per command.
+- Frame timer 16ms -> 33ms (30fps draw, fixed 16ms sim steps
+  unchanged); buttons queue in page and win the ack over
+  frame/drag; Kotlin drops stale coalesced work on a button.
+- Layout: full-width canvas, Start/Pause row, Left/Right pad
+  bottom-left, big Jump bottom-right. Loading page now says
+  "Loading Emberfall..." (expected while session starts).
+
 ## 1.5.0 — Phase 5 slice 1: Emberfall side-scroller
 - New bundled fantasy side-scroller `apps/emberfall/screen.tc`
   (knight, gems, goblin, banner goal; Breakout retained as
