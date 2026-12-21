@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.0 — Phase 5 slice 1: Emberfall side-scroller
+- New bundled fantasy side-scroller `apps/emberfall/screen.tc`
+  (knight, gems, goblin, banner goal; Breakout retained as
+  regression source/tests). Fixed 16ms timestep with elapsed-ms
+  accumulator, 100ms clamp, max five steps and excess dropped.
+- Held input: Left/Jump/Right buttons, keyboard arrows/space/P,
+  canvas drag steering; down:/up: labels, legacy frame = 16ms.
+- stdlib game camera_x/screen_x and sprite words
+  (knight/goblin/tree/gem/banner, frame animation), all through
+  the existing validated draw commands; parallax hills, camera
+  clamped to the 1600px world.
+- Shell/Kotlin frame coalescing now accumulates elapsed ms
+  (capped 100) and still wins over drag; CI APK content check
+  follows the bundled game (Emberfall).
+
 ## 1.4.2 — Drag no longer stops the ball (Jason device report 21 Dec)
 
 - 1.4.1 coalescing starved frames: while dragging, every ack
