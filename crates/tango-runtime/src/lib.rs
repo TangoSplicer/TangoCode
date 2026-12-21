@@ -1,22 +1,37 @@
-//! Interpreter and host interface for TangoCode.
+//! Thin Rust host plus bootstrap interpreter for TangoCode.
 //!
-//! The interpreter is the first execution engine (bytecode later,
-//! native only if measurements justify it). It talks to the outside
-//! world only through the [`Host`] trait, so tests can substitute a
-//! deterministic fake and the core stays independent of Android,
-//! desktop and operating-system APIs (ADR 0003/0004).
+//! User programs are NOT executed by this Rust interpreter any
+//! more. The public source APIs ([`run_source`], [`check_source`],
+//! [`Session`], [`run_tap`]) go through the driver in
+//! `driver.rs`: Rust runs the embedded `tools/runtime.tc` — the
+//! TangoCode front end, checker and runtime — on the bootstrap
+//! interpreter below, and only forwards framed output, answers
+//! protocol `ask`s (modules, user input, sandboxed files,
+//! session events) and reconstructs diagnostics. There is no
+//! Rust fallback for a user program anywhere in this crate, the
+//! CLI or the shell.
 //!
-//! Slice 2a executes statements: `define`/`change` bindings,
-//! assignment, `show(...)` output, `Text` and checked integer
-//! arithmetic. Programs are parsed and semantically checked before
-//! anything runs, so a type or name error means no output at all,
-//! never half a program's output.
+//! The Rust interpreter remains as the bootstrap engine: it runs
+//! embedded TangoCode tools (`tools/runtime.tc` itself, and the
+//! CLI's format/test/cli tools via [`run_source_bootstrap`]) and
+//! nothing else. [`execute`]/[`load_program`] are bootstrap-only
+//! building blocks for that, not a user-program path.
+//!
+//! Everything talks to the outside world only through the
+//! [`Host`] trait, so tests can substitute a deterministic fake
+//! and the core stays independent of Android, desktop and
+//! operating-system APIs (ADR 0003/0004). Programs are parsed
+//! and semantically checked (in TangoCode) before anything
+//! runs, so a type or name error means no output at all, never
+//! half a program's output.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+mod driver;
 pub mod memory;
+pub use driver::Session;
 use tango_syntax::{
     codes, parse, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt,
     TypeName, UnaryOp,
@@ -557,6 +572,128 @@ pub const MAX_STATEMENTS: usize = 50_000_000;
 /// heap budget (documented limitation).
 pub const MAX_LIST_ITEMS: usize = 1_000_000;
 pub const MAX_TEXT_BYTES: usize = 10_000_000;
+/// Maximum nested function calls. Runaway recursion is a plain
+/// diagnostic, not a stack crash (same pattern as the loop limit).
+pub const MAX_CALL_DEPTH: usize = 256;
+
+/// The caps one bootstrap execution runs under.
+///
+/// `BOOTSTRAP` is the user-program contract above: it is what
+/// `tools/runtime.tc` enforces on the user program it runs, and
+/// what the bootstrap interpreter enforces when it runs a
+/// TangoCode tool directly ([`run_source_bootstrap`]).
+///
+/// `DRIVER` is the scaled outer budget for the one execution
+/// that runs `tools/runtime.tc` itself as the user program's
+/// front end/checker/runtime. Every user statement, value and
+/// call is represented by many meta statements, values and
+/// calls in TangoCode, so the outer caps must sit far above
+/// the inner ones or the host would kill a legal program
+/// (or pre-empt the plain user diagnostic `runtime.tc` is
+/// about to produce) with an internal error. Protection for
+/// the user program therefore rests on the inner caps
+/// `runtime.tc` enforces — 50M fuel, 1M loop, 256 depth,
+/// 1M items, 10MB text, 256MiB retained — plus the session
+/// watchdog in the driver; these outer numbers are a
+/// last-ditch backstop against a `runtime.tc` bug looping or
+/// allocating without counting user fuel, deliberately set
+/// too high to ever bind first on a legal program:
+///
+/// - fuel x1000 (50B): a tree-walking meta interpreter spends
+///   plausibly hundreds of meta statements per user statement
+///   (dispatch, environment lookups, encoded-AST indexing);
+///   x1000 leaves headroom over that while still ending a
+///   truly uncounted meta loop eventually.
+/// - loop x100 (100M): one meta `while` may scan a 10MB text
+///   char by char, walk a 1M-item user list, or sort it
+///   (comparisons in the tens of millions) in a single
+///   execution; 100M covers those shapes.
+/// - call depth x32 (8192): each user call is several meta
+///   calls deep (evaluate -> call -> block -> statement ->
+///   evaluate ...), and the parser/checker recurse over
+///   nesting the user caps allow; 32 meta frames per user
+///   frame is generous. The driver thread's 128MiB stack
+///   allows ~16KiB of Rust frames per meta level at this
+///   depth, far above the real frame size.
+/// - list items x16 (16M): token/AST lists for a large source
+///   and the meta representation of a maximum user list both
+///   exceed 1M entries; the heap budget binds real memory
+///   long before 16M slots could be filled.
+/// - text bytes x8 (80MB): the bundle carrying the source, a
+///   framed maximum user text, and a framed maximum file
+///   content each exceed 10MB by their framing alone, and a
+///   source file itself may be larger than the user text cap.
+/// - retained heap x8 (2GiB): a user value is several meta
+///   values (tag, payload, environment entry), so retaining
+///   the full 256MiB user budget costs several times that in
+///   meta representation, on top of the AST/environment the
+///   checker already peaks at ~64MiB for (ADR 0032). x8 keeps
+///   a maximum-size legal program runnable; the inner
+///   256MiB cap is the memory protection, this only stops a
+///   meta leak from growing without bound.
+///
+/// Hitting a DRIVER cap is never shown to the user as their
+/// error: the driver converts any bootstrap diagnostic into
+/// TC109 (a TangoCode bug), because by construction a legal
+/// user program cannot reach these numbers.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) fuel: usize,
+    pub(crate) loop_iterations: usize,
+    pub(crate) call_depth: usize,
+    pub(crate) list_items: usize,
+    pub(crate) text_bytes: usize,
+    pub(crate) heap_bytes: usize,
+}
+
+impl Limits {
+    pub(crate) const BOOTSTRAP: Limits = Limits {
+        fuel: MAX_STATEMENTS,
+        loop_iterations: MAX_LOOP_ITERATIONS,
+        call_depth: MAX_CALL_DEPTH,
+        list_items: MAX_LIST_ITEMS,
+        text_bytes: MAX_TEXT_BYTES,
+        heap_bytes: memory::MAX_TOTAL_HEAP_BYTES,
+    };
+    pub(crate) const DRIVER: Limits = Limits {
+        fuel: MAX_STATEMENTS * 1_000,
+        loop_iterations: MAX_LOOP_ITERATIONS * 100,
+        call_depth: MAX_CALL_DEPTH * 32,
+        list_items: MAX_LIST_ITEMS * 16,
+        text_bytes: MAX_TEXT_BYTES * 8,
+        heap_bytes: memory::MAX_TOTAL_HEAP_BYTES * 8,
+    };
+}
+
+thread_local! {
+    static FUEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIMITS: std::cell::Cell<Limits> = const { std::cell::Cell::new(Limits::BOOTSTRAP) };
+}
+
+/// Caps for the bootstrap execution on this thread. Task and
+/// `when` threads are seeded from the interpreter that spawned
+/// them (see `Interpreter::limits`), so a meta execution keeps
+/// its scaled caps on every thread it creates, and a direct
+/// tool execution keeps the normal caps everywhere.
+pub(crate) fn limits() -> Limits {
+    LIMITS.with(|cell| cell.get())
+}
+
+/// Install `next` on this thread until dropped, restoring the
+/// previous caps. Nested bootstrap executions (a tool run
+/// inside a driver thread, in tests) cannot leak scaled caps
+/// into each other.
+pub(crate) struct LimitsGuard(Limits);
+
+pub(crate) fn install_limits(next: Limits) -> LimitsGuard {
+    LIMITS.with(|cell| LimitsGuard(cell.replace(next)))
+}
+
+impl Drop for LimitsGuard {
+    fn drop(&mut self) {
+        LIMITS.with(|cell| cell.set(self.0));
+    }
+}
 
 /// Resolve a program-supplied file path inside `root`, or None
 /// if it escapes. Plain relative names/subfolders only: no
@@ -565,7 +702,7 @@ pub const MAX_TEXT_BYTES: usize = 10_000_000;
 /// was an escape before 0.107.0). Residual risk: a local attacker
 /// swapping a path for a link between check and open (TOCTOU) —
 /// documented in the threat model, not claimed solved.
-fn sandbox_path(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn sandbox_path(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
     if path.is_empty() || path.contains(['\\', '\0', ':']) {
         return None;
     }
@@ -598,20 +735,26 @@ fn sandbox_path(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf
     Some(candidate)
 }
 
+/// The exact TC108 wording for a per-value growth cap, shared
+/// by the bootstrap interpreter and the driver's file protocol
+/// (which must answer with the same failure text the Rust
+/// built-ins produced). `caps` is the budget that bound: user
+/// caps for user-facing text, scaled caps only inside a meta
+/// execution whose diagnostics become TC109 anyway.
+pub(crate) fn memory_limit_message(what: &str, caps: Limits) -> String {
+    format!(
+        "this {what} grew too large and was stopped to protect memory — lists and maps hold at most {} items, text at most {} bytes",
+        caps.list_items, caps.text_bytes
+    )
+}
+
 fn memory_limit(span: Span, what: &str) -> Diagnostic {
     Diagnostic::new(
         codes::MEMORY_LIMIT,
-        format!(
-            "this {what} grew too large and was stopped to protect memory — lists and maps hold at most {MAX_LIST_ITEMS} items, text at most {MAX_TEXT_BYTES} bytes"
-        ),
+        memory_limit_message(what, limits()),
         span,
     )
 }
-thread_local! { static FUEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
-/// Maximum nested function calls. Runaway recursion is a plain
-/// diagnostic, not a stack crash (same pattern as the loop limit).
-pub const MAX_CALL_DEPTH: usize = 256;
 
 type Scopes = Vec<HashMap<String, Value>>;
 
@@ -732,98 +875,54 @@ struct Interpreter<'s, 'e> {
     scheduler: Arc<Scheduler<'e>>,
     budget: memory::MemoryBudget,
     retained: Arc<Mutex<memory::Reservation>>,
+    /// Caps for this execution, carried into every task/`when`
+    /// thread it spawns so thread-local caps match everywhere.
+    limits: Limits,
 }
 
-/// Execute a checked program.
+/// Execute a checked program on the bootstrap interpreter.
+///
+/// Bootstrap-only: this runs embedded TangoCode tools, never a
+/// user program. User programs go through [`run_source`], which
+/// hands them to `tools/runtime.tc` via the driver. There is no
+/// Rust fallback path for user code.
 pub fn execute(program: &Program, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
-    FUEL.with(|f| f.set(0));
-    execute_with_globals(program, host, Arc::new(Mutex::new(HashMap::new())))
+    execute_with_limits(program, host, Limits::BOOTSTRAP, false)
 }
 
 /// Execute a checked program under the deterministic
 /// scheduler (virtual clock, queued tasks; see
-/// `run_source_deterministic`). For tests.
+/// `run_source_deterministic`). Bootstrap-only, for tests of
+/// the bootstrap engine itself.
 pub fn execute_deterministic(
     program: &Program,
     host: &mut (dyn Host + Send),
 ) -> Result<(), Diagnostic> {
+    execute_with_limits(program, host, Limits::BOOTSTRAP, true)
+}
+
+/// Bootstrap execution under explicit caps. The driver uses
+/// this with [`Limits::DRIVER`] to run `tools/runtime.tc`;
+/// everything else uses [`Limits::BOOTSTRAP`].
+pub(crate) fn execute_with_limits(
+    program: &Program,
+    host: &mut (dyn Host + Send),
+    caps: Limits,
+    deterministic: bool,
+) -> Result<(), Diagnostic> {
     FUEL.with(|f| f.set(0));
+    let scheduler = if deterministic {
+        Scheduler::deterministic()
+    } else {
+        Scheduler::real()
+    };
     execute_with_globals_scheduled(
         program,
         host,
         Arc::new(Mutex::new(HashMap::new())),
-        Scheduler::deterministic(),
+        scheduler,
+        caps,
     )
-}
-
-/// Persistent interpreter session: top-level state survives
-/// across taps. Slice 1 of persistent state; shell holds one
-/// session per app instead of re-running the program per tap.
-pub struct Session {
-    globals: Arc<Mutex<HashMap<String, Value>>>,
-    source: String,
-}
-impl Session {
-    pub fn start(source: &str, host: &mut (dyn Host + Send)) -> Result<Session, Diagnostic> {
-        let globals = Arc::new(Mutex::new(HashMap::new()));
-        let program = load_program(source, &|_| None)?;
-        tango_semantics::check(&program)?;
-        execute_with_globals(&program, host, globals.clone())?;
-        Ok(Session {
-            globals,
-            source: source.to_string(),
-        })
-    }
-    /// Start again from scratch: fresh state, program re-run.
-    pub fn reset(&mut self, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
-        *self = Session::start(&self.source.clone(), host)?;
-        Ok(())
-    }
-    pub fn tap(&mut self, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
-        if !self.source.contains("function on_tap") {
-            return Ok(());
-        }
-        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
-        // Definitions only + the tap call: top-level statements
-        // already ran at start; re-running them would reset state.
-        let mut defs = String::new();
-        for line in self.source.lines() {
-            if line.starts_with("use ") || line.starts_with("allow ") {
-                defs.push_str(line);
-                defs.push('\n');
-            }
-        }
-        // Include function/record definitions by reusing source
-        // with top-level calls stripped is complex; instead run
-        // source definitions via a marker: functions are
-        // pre-collected from the full program below.
-        let program = load_program(&self.source, &|_| None)?;
-        let call_source = format!("{defs}on_tap(\"{escaped}\")\n");
-        let call_program = load_program(&call_source, &|_| None)?;
-        let mut statements: Vec<Stmt> = program
-            .statements
-            .iter()
-            .filter(|st| {
-                matches!(
-                    st,
-                    Stmt::Function { .. } | Stmt::RecordDecl { .. } | Stmt::Use { .. }
-                )
-            })
-            .cloned()
-            .collect();
-        statements.extend(call_program.statements);
-        let combined = Program { statements };
-        FUEL.with(|f| f.set(0));
-        execute_with_globals(&combined, host, self.globals.clone())
-    }
-}
-
-fn execute_with_globals(
-    program: &Program,
-    host: &mut (dyn Host + Send),
-    globals: Arc<Mutex<HashMap<String, Value>>>,
-) -> Result<(), Diagnostic> {
-    execute_with_globals_scheduled(program, host, globals, Scheduler::real())
 }
 
 fn execute_with_globals_scheduled<'a>(
@@ -831,7 +930,12 @@ fn execute_with_globals_scheduled<'a>(
     host: &'a mut (dyn Host + Send),
     globals: Arc<Mutex<HashMap<String, Value>>>,
     scheduler: Arc<Scheduler<'a>>,
+    caps: Limits,
 ) -> Result<(), Diagnostic> {
+    // Thread-local caps for the free-function built-ins; the
+    // guard restores the caller's caps afterwards, and spawned
+    // task/`when` threads install the same caps themselves.
+    let _caps_guard = install_limits(caps);
     let mut functions: HashMap<String, Arc<FunctionDef>> = HashMap::new();
     for statement in &program.statements {
         if let Stmt::Function {
@@ -855,7 +959,7 @@ fn execute_with_globals_scheduled<'a>(
     let functions = Arc::new(functions);
     let host: SharedHost = Arc::new(Mutex::new(host));
     std::thread::scope(|scope| {
-        let budget = memory::MemoryBudget::new();
+        let budget = memory::MemoryBudget::with_limit(caps.heap_bytes);
         let retained = Arc::new(Mutex::new(
             budget.try_reserve(0, "program").expect("zero reservation"),
         ));
@@ -869,6 +973,7 @@ fn execute_with_globals_scheduled<'a>(
             scheduler,
             budget,
             retained,
+            limits: caps,
         };
         let mut scopes: Scopes = vec![HashMap::new()];
         let mut result = Ok(());
@@ -1054,7 +1159,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 f.set(n);
                 n
             });
-            if fuel > MAX_STATEMENTS {
+            if fuel > self.limits.fuel {
                 return Err(Diagnostic::new(
                     codes::LOOP_LIMIT,
                     "this program ran too long and was stopped",
@@ -1071,6 +1176,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 scheduler: self.scheduler.clone(),
                 budget: self.budget.clone(),
                 retained: self.retained.clone(),
+                limits: self.limits,
             };
             let mut handler_scopes = timer.captured.clone();
             let fired = handler.execute_block(&timer.body, &mut handler_scopes, &timer.host);
@@ -1130,6 +1236,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 scheduler: self.scheduler.clone(),
                 budget: self.budget.clone(),
                 retained: self.retained.clone(),
+                limits: self.limits,
             };
             task.call_function(
                 &pending.name,
@@ -1158,7 +1265,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
         else {
             return Err(type_error(span));
         };
-        if self.depth >= MAX_CALL_DEPTH {
+        if self.depth >= self.limits.call_depth {
             return Err(Diagnostic::new(
                 codes::CALL_DEPTH_LIMIT,
                 "called too many times deep and was stopped",
@@ -1207,11 +1314,12 @@ impl<'s, 'e> Interpreter<'s, 'e> {
         span: Span,
         host: &SharedHost<'e>,
     ) -> Result<Value, Diagnostic> {
-        if self.depth >= MAX_CALL_DEPTH {
+        if self.depth >= self.limits.call_depth {
             return Err(Diagnostic::new(
                 codes::CALL_DEPTH_LIMIT,
                 format!(
-                    "`{name}` called itself too many times (more than {MAX_CALL_DEPTH} deep) and was stopped — check that the recursion can finish"
+                    "`{name}` called itself too many times (more than {} deep) and was stopped — check that the recursion can finish",
+                    self.limits.call_depth
                 ),
                 span,
             ));
@@ -1323,7 +1431,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             f.set(n);
             n
         });
-        if fuel > MAX_STATEMENTS {
+        if fuel > self.limits.fuel {
             return Err(Diagnostic::new(
                 codes::LOOP_LIMIT,
                 "this program ran too long and was stopped",
@@ -1403,7 +1511,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                 let mut done = false;
                                 for inner in scopes.iter_mut().rev() {
                                     if let Some(Value::List(list)) = inner.get_mut(name) {
-                                        if list.len() >= MAX_LIST_ITEMS {
+                                        if list.len() >= limits().list_items {
                                             return Err(memory_limit(*name_span, "list"));
                                         }
                                         if let Some(vec) = Arc::get_mut(list) {
@@ -1417,7 +1525,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                     let mut globals =
                                         self.globals.lock().unwrap_or_else(|e| e.into_inner());
                                     if let Some(Value::List(list)) = globals.get_mut(name) {
-                                        if list.len() >= MAX_LIST_ITEMS {
+                                        if list.len() >= limits().list_items {
                                             return Err(memory_limit(*name_span, "list"));
                                         }
                                         if let Some(vec) = Arc::get_mut(list) {
@@ -1625,13 +1733,14 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     Value::Bool(true)
                 ) {
                     iterations += 1;
-                    if iterations > MAX_LOOP_ITERATIONS {
+                    if iterations > self.limits.loop_iterations {
                         return Err(Diagnostic::new(
                             codes::LOOP_LIMIT,
                             format!(
-                            "this loop ran more than {MAX_LOOP_ITERATIONS} times and was stopped — \
-                             check that its condition can become false, or add `break`"
-                        ),
+                                "this loop ran more than {} times and was stopped — \
+                             check that its condition can become false, or add `break`",
+                                self.limits.loop_iterations
+                            ),
                             *span,
                         ));
                     }
@@ -1864,39 +1973,44 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     let scheduler = self.scheduler.clone();
                     let budget = self.budget.clone();
                     let retained = self.retained.clone();
-                    scope.spawn(move || loop {
-                        let mut waited = 0u64;
-                        while waited < millis {
+                    let caps = self.limits;
+                    scope.spawn(move || {
+                        let _caps_guard = install_limits(caps);
+                        loop {
+                            let mut waited = 0u64;
+                            while waited < millis {
+                                if cancel.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                let step = (millis - waited).min(5);
+                                std::thread::sleep(std::time::Duration::from_millis(step));
+                                waited += step;
+                            }
                             if cancel.load(Ordering::SeqCst) {
                                 return;
                             }
-                            let step = (millis - waited).min(5);
-                            std::thread::sleep(std::time::Duration::from_millis(step));
-                            waited += step;
-                        }
-                        if cancel.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        let mut interpreter = Interpreter {
-                            globals: globals.clone(),
-                            functions: functions.clone(),
-                            depth: 0,
-                            cancel: cancel.clone(),
-                            tasks: Vec::new(),
-                            scope,
-                            scheduler: scheduler.clone(),
-                            budget: budget.clone(),
-                            retained: retained.clone(),
-                        };
-                        let mut handler_scopes = captured.clone();
-                        if interpreter
-                            .execute_block(&body, &mut handler_scopes, &host2)
-                            .is_err()
-                        {
-                            return;
-                        }
-                        if !repeat {
-                            return;
+                            let mut interpreter = Interpreter {
+                                globals: globals.clone(),
+                                functions: functions.clone(),
+                                depth: 0,
+                                cancel: cancel.clone(),
+                                tasks: Vec::new(),
+                                scope,
+                                scheduler: scheduler.clone(),
+                                budget: budget.clone(),
+                                retained: retained.clone(),
+                                limits: caps,
+                            };
+                            let mut handler_scopes = captured.clone();
+                            if interpreter
+                                .execute_block(&body, &mut handler_scopes, &host2)
+                                .is_err()
+                            {
+                                return;
+                            }
+                            if !repeat {
+                                return;
+                            }
                         }
                     });
                     values.push(Value::Task(task));
@@ -1981,7 +2095,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             let scheduler = self.scheduler.clone();
                             let budget = self.budget.clone();
                             let retained = self.retained.clone();
+                            let caps = self.limits;
                             scope.spawn(move || {
+                                let _caps_guard = install_limits(caps);
                                 let mut interpreter = Interpreter {
                                     globals,
                                     functions,
@@ -1992,6 +2108,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                     scheduler,
                                     budget,
                                     retained,
+                                    limits: caps,
                                 };
                                 let result = interpreter.call_function(&name, args, span, &host);
                                 let _ = sender.send(result);
@@ -2078,7 +2195,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                 out.push_str(&self.evaluate(value, scopes, host)?.to_string());
                             }
                         }
-                        if out.len() > MAX_TEXT_BYTES {
+                        if out.len() > limits().text_bytes {
                             return Err(memory_limit(*span, "text").into());
                         }
                     }
@@ -2514,21 +2631,23 @@ fn builtin<'e>(
                 "read_file" => {
                     use std::io::Read;
                     let opened = std::fs::File::open(&resolved).and_then(|file| {
-                        if file.metadata().map(|m| m.len()).unwrap_or(0) > MAX_TEXT_BYTES as u64 {
+                        if file.metadata().map(|m| m.len()).unwrap_or(0)
+                            > limits().text_bytes as u64
+                        {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
                                 "too large",
                             ));
                         }
                         let mut bytes = Vec::new();
-                        file.take((MAX_TEXT_BYTES + 1) as u64)
+                        file.take((limits().text_bytes + 1) as u64)
                             .read_to_end(&mut bytes)?;
                         String::from_utf8(bytes).map_err(|_| {
                             std::io::Error::new(std::io::ErrorKind::InvalidData, "not text")
                         })
                     });
                     match opened {
-                        Ok(text) if text.len() > MAX_TEXT_BYTES => {
+                        Ok(text) if text.len() > limits().text_bytes => {
                             failure("that file is too large to read into memory")
                         }
                         Ok(text) => Value::Success(Box::new(Value::Text(text))),
@@ -2542,12 +2661,12 @@ fn builtin<'e>(
                     let Value::Text(text) = &args[1] else {
                         return Err(type_error(span));
                     };
-                    if text.len() > MAX_TEXT_BYTES {
+                    if text.len() > limits().text_bytes {
                         return Err(memory_limit(span, "text"));
                     }
                     if name == "append_file" {
                         let existing = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
-                        if existing.saturating_add(text.len() as u64) > MAX_TEXT_BYTES as u64 {
+                        if existing.saturating_add(text.len() as u64) > limits().text_bytes as u64 {
                             return Ok(failure("that file would grow too large"));
                         }
                     }
@@ -2573,7 +2692,7 @@ fn builtin<'e>(
                 return Err(type_error(span));
             };
             match host.lock().unwrap_or_else(|e| e.into_inner()).ask(prompt) {
-                Some(answer) if answer.len() > MAX_TEXT_BYTES => {
+                Some(answer) if answer.len() > limits().text_bytes => {
                     failure("that answer is too large")
                 }
                 Some(answer) => Value::Success(Box::new(Value::Text(answer))),
@@ -2637,7 +2756,7 @@ fn builtin<'e>(
         }
         "text" => {
             let text = args[0].to_string();
-            if text.len() > MAX_TEXT_BYTES {
+            if text.len() > limits().text_bytes {
                 return Err(memory_limit(span, "text"));
             }
             Value::Text(text)
@@ -2650,7 +2769,7 @@ fn builtin<'e>(
         },
         "append" => match args[0].clone() {
             Value::List(mut items) => {
-                if items.len() >= MAX_LIST_ITEMS {
+                if items.len() >= limits().list_items {
                     return Err(memory_limit(span, "list"));
                 }
                 Arc::make_mut(&mut items).push(args[1].clone());
@@ -2730,7 +2849,7 @@ fn builtin<'e>(
                         let grown = text
                             .len()
                             .saturating_add(hits.saturating_mul(to.len() - from.len()));
-                        if grown > MAX_TEXT_BYTES {
+                        if grown > limits().text_bytes {
                             return Err(memory_limit(span, "text"));
                         }
                     }
@@ -2772,7 +2891,7 @@ fn builtin<'e>(
                 if let Some(existing) = next.iter_mut().find(|(k, _)| *k == args[1]) {
                     existing.1 = args[2].clone();
                 } else {
-                    if next.len() >= MAX_LIST_ITEMS {
+                    if next.len() >= limits().list_items {
                         return Err(memory_limit(span, "map"));
                     }
                     next.push((args[1].clone(), args[2].clone()));
@@ -2788,7 +2907,7 @@ fn builtin<'e>(
                 } else {
                     text.matches(sep.as_str()).count() + 1
                 };
-                if count > MAX_LIST_ITEMS {
+                if count > limits().list_items {
                     return Err(memory_limit(span, "list"));
                 }
                 Value::List(Arc::new(if sep.is_empty() {
@@ -2809,7 +2928,7 @@ fn builtin<'e>(
                     .map(|part| part.len())
                     .fold(0usize, |acc, len| acc.saturating_add(len))
                     .saturating_add(sep.len().saturating_mul(parts.len().saturating_sub(1)));
-                if total > MAX_TEXT_BYTES {
+                if total > limits().text_bytes {
                     return Err(memory_limit(span, "text"));
                 }
                 Value::Text(parts.join(sep))
@@ -2922,7 +3041,7 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
     match (&left, &right) {
         (Value::Text(_), Value::Text(_)) if op == BinaryOp::Add => {
             if let (Value::Text(mut left), Value::Text(right)) = (left, right) {
-                if left.len().saturating_add(right.len()) > MAX_TEXT_BYTES {
+                if left.len().saturating_add(right.len()) > limits().text_bytes {
                     return Err(memory_limit(span, "text"));
                 }
                 left.push_str(&right);
@@ -3096,10 +3215,37 @@ fn type_error(span: Span) -> Diagnostic {
     )
 }
 
-/// Load `use "file.tc"` modules (ADR 0010, experimental).
-/// `loader` returns a module's source by path. Private module
-/// functions/records are renamed internally so importing code
-/// cannot call them; `public` ones keep their names.
+/// Embedded standard-library module source by name (`text`,
+/// `screen`, ...), or None for a name that is not stdlib.
+/// Single table shared by the bootstrap module loader below
+/// and the driver's protocol module supply, so a user program
+/// sees exactly the same stdlib whichever side asks. Note
+/// `stdlib/demo.tc` is deliberately not embedded, as before.
+pub(crate) fn embedded_stdlib_source(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "text" => include_str!("../../../stdlib/text.tc"),
+        "collections" => include_str!("../../../stdlib/collections.tc"),
+        "maths" => include_str!("../../../stdlib/maths.tc"),
+        "screen" => include_str!("../../../stdlib/screen.tc"),
+        "game" => include_str!("../../../stdlib/game.tc"),
+        "physics" => include_str!("../../../stdlib/physics.tc"),
+        "json" => include_str!("../../../stdlib/json.tc"),
+        "dates" => include_str!("../../../stdlib/dates.tc"),
+        "random" => include_str!("../../../stdlib/random.tc"),
+        _ => return None,
+    })
+}
+
+/// Load `use "file.tc"` modules (ADR 0010) for a bootstrap
+/// execution. `loader` returns a module's source by path.
+/// Private module functions/records are renamed internally so
+/// importing code cannot call them; `public` ones keep their
+/// names.
+///
+/// Bootstrap-only: user programs are loaded by
+/// `tools/runtime.tc` through the driver protocol, which
+/// supplies module sources (embedded stdlib above, then the
+/// caller's loader) without Rust parsing or renaming anything.
 pub fn load_program(
     source: &str,
     loader: &dyn Fn(&str) -> Option<String>,
@@ -3180,20 +3326,10 @@ pub fn load_program(
                             span,
                         ));
                     }
-                    let embedded = stdlib_name.as_deref().and_then(|name| match name {
-                        "text" => Some(include_str!("../../../stdlib/text.tc").to_string()),
-                        "collections" => {
-                            Some(include_str!("../../../stdlib/collections.tc").to_string())
-                        }
-                        "maths" => Some(include_str!("../../../stdlib/maths.tc").to_string()),
-                        "screen" => Some(include_str!("../../../stdlib/screen.tc").to_string()),
-                        "game" => Some(include_str!("../../../stdlib/game.tc").to_string()),
-                        "physics" => Some(include_str!("../../../stdlib/physics.tc").to_string()),
-                        "json" => Some(include_str!("../../../stdlib/json.tc").to_string()),
-                        "dates" => Some(include_str!("../../../stdlib/dates.tc").to_string()),
-                        "random" => Some(include_str!("../../../stdlib/random.tc").to_string()),
-                        _ => None,
-                    });
+                    let embedded = stdlib_name
+                        .as_deref()
+                        .and_then(embedded_stdlib_source)
+                        .map(|source| source.to_string());
                     let Some(module_source) = embedded.or_else(|| loader(&resolved)) else {
                         return Err(Diagnostic::new(codes::MODULE_NOT_FOUND,
                             format!("I cannot find the module `{path}` — check the file name and that it sits beside the file that uses it"), span));
@@ -3602,7 +3738,10 @@ fn rename_private(
     }
 }
 
-/// Parse and check a program without running it (`tango check`).
+/// Parse and check a user program without running it
+/// (`tango check`), in TangoCode: the driver hands the source
+/// to `tools/runtime.tc` in check mode. Rust does not parse,
+/// check or fall back for user code.
 pub fn check_source(source: &str) -> Result<(), Diagnostic> {
     check_source_experimental(source, false)
 }
@@ -3617,48 +3756,56 @@ pub fn check_source_experimental(
 pub fn check_source_with_loader(
     source: &str,
     experimental_modules: bool,
-    loader: &dyn Fn(&str) -> Option<String>,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
     check_source_with_loader_packs(source, experimental_modules, false, false, loader)
 }
+
+/// The experimental-pack flags are graduated/no-op, exactly as
+/// before the switch-over: modules, text and async are stable
+/// language, so the flags are accepted and ignored rather than
+/// passed to `tools/runtime.tc` (the driver protocol has no
+/// pack field, and must not grow one for retired flags).
 pub fn check_source_with_loader_packs(
     source: &str,
     experimental_modules: bool,
     experimental_text: bool,
     experimental_async: bool,
-    loader: &dyn Fn(&str) -> Option<String>,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
-    let _ = experimental_modules; // graduated 0.15.0
-    let program = load_program(source, loader)?;
-    tango_semantics::check_with_packs(
-        &program,
-        experimental_modules,
-        experimental_text,
-        experimental_async,
-    )
+    let _ = (experimental_modules, experimental_text, experimental_async);
+    driver::check(source, loader)
 }
 
-/// Parse, check and run a program (`tango run`). Output happens
-/// only through `show(...)`, via `host`.
+/// Parse, check and run a user program (`tango run`), in
+/// TangoCode: the driver hands the source to
+/// `tools/runtime.tc`, forwards its framed `show` output to
+/// `host` as it happens, and answers its protocol requests
+/// (modules, user `ask`, sandboxed files under the consent in
+/// `host.allow_files()`/`host.file_root()`). No Rust execution
+/// of user code, and no fallback if the TangoCode runtime
+/// fails: that is TC109, a TangoCode bug.
 pub fn run_source(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
     run_source_experimental(source, host, false)
 }
 
-/// Run a program under the deterministic scheduler: a
+/// Run a user program under the deterministic scheduler: a
 /// virtual clock instead of real sleeping, `when` handlers
 /// fired by `wait` in deadline/registration order, and
 /// started tasks queued and run in start order when
-/// awaited. No threads, no real waits, identical output
-/// and tick counts on every run — for tests of async
-/// programs, however long their waits say they are.
-/// Program end cancels pending timers/tasks, as in real
-/// mode. This is test support, not a language mode: the
-/// CLI and shell always run real time.
+/// awaited. No real waits, identical output and tick counts
+/// on every run — for tests of async programs, however long
+/// their waits say they are. Program end cancels pending
+/// timers/tasks, as in real mode. This is test support, not
+/// a language mode: the CLI and shell always run real time.
+/// The deterministic flag travels in the driver bundle, and
+/// the bootstrap scheduler running `tools/runtime.tc` is
+/// deterministic too, so neither layer really sleeps.
 pub fn run_source_deterministic(
     source: &str,
     host: &mut (dyn Host + Send),
 ) -> Result<(), Diagnostic> {
-    run_source_scheduled(source, host, false, false, false, &|_| None, true)
+    driver::run(source, host, &|_| None, true)
 }
 
 pub fn run_source_experimental(
@@ -3677,6 +3824,9 @@ pub fn run_source_with_loader(
 ) -> Result<(), Diagnostic> {
     run_source_with_loader_packs(source, host, experimental_modules, false, false, loader)
 }
+
+/// As [`check_source_with_loader_packs`]: pack flags graduated,
+/// accepted and ignored.
 pub fn run_source_with_loader_packs(
     source: &str,
     host: &mut (dyn Host + Send),
@@ -3685,64 +3835,59 @@ pub fn run_source_with_loader_packs(
     experimental_async: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), Diagnostic> {
-    run_source_scheduled(
-        source,
-        host,
-        experimental_modules,
-        experimental_text,
-        experimental_async,
-        loader,
-        false,
-    )
+    let _ = (experimental_modules, experimental_text, experimental_async);
+    driver::run(source, host, loader, false)
 }
 
-fn run_source_scheduled(
+/// Run an embedded TangoCode *tool* on the Rust bootstrap
+/// interpreter under the normal caps: `tools/format.tc`,
+/// `tools/test.tc`, `tools/cli.tc`, and the parity tests for
+/// `tools/frontend.tc`/`tools/checker.tc`.
+///
+/// This is the one remaining Rust execution path and it is
+/// for trusted embedded tools only — never for a user
+/// program, which must go through [`run_source`] so the
+/// TangoCode front end/checker/runtime actually run it.
+/// (The driver runs `tools/runtime.tc` itself through the
+/// same bootstrap engine, under scaled caps; see `Limits`.)
+pub fn run_source_bootstrap(source: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
+    run_source_bootstrap_with_loader(source, host, &|_| None)
+}
+
+/// [`run_source_bootstrap`] with a module loader for the tool.
+pub fn run_source_bootstrap_with_loader(
     source: &str,
     host: &mut (dyn Host + Send),
-    experimental_modules: bool,
-    experimental_text: bool,
-    experimental_async: bool,
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
-    deterministic: bool,
 ) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
     // Frame sizes grew with Decimal/Float64 values in slice 2d
     // and overflowed default test-thread stacks on ARM64 and
     // Windows (CI run #43).
-    let internal = || {
-        Diagnostic::new(
-            codes::INTERNAL_ERROR,
-            "something went wrong inside TangoCode while running this program — this is a TangoCode bug, not your code",
-            Span::new(0, 0),
-        )
-    };
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let _ = experimental_modules; // graduated 0.15.0
                 let program = load_program(source, loader)?;
-                tango_semantics::check_with_packs(
-                    &program,
-                    experimental_modules,
-                    experimental_text,
-                    experimental_async,
-                )?;
-                if deterministic {
-                    execute_deterministic(&program, host)
-                } else {
-                    execute(&program, host)
-                }
+                tango_semantics::check(&program)?;
+                execute(&program, host)
             })
-            .map_err(|_| internal())?;
-        handle.join().map_err(|_| internal())?
+            .map_err(|_| driver::internal_error("could not start the tool thread"))?;
+        handle
+            .join()
+            .map_err(|_| driver::internal_error("the tool thread panicked"))?
     })
 }
 
-/// Bridge routing: run a program, then call its `on_tap(label)`
-/// function if it defines one. The shell sends page taps here;
-/// the program decides what a tap means, in TangoCode.
+/// Bridge routing: run a user program, then call its
+/// `on_tap(label)` function if it defines one. The shell
+/// sends page taps here; the program decides what a tap
+/// means, in TangoCode. Goes through the switched
+/// [`run_source`] like every other user-program path; the
+/// persistent shell path is [`Session`], which keeps state
+/// across taps inside `tools/runtime.tc` instead of
+/// re-running the program.
 pub fn run_tap(source: &str, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
     if source.contains("function on_tap") {
         let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
@@ -5792,7 +5937,7 @@ mod tests {
             root: dir.to_path_buf(),
         };
         let frontend = include_str!("../../../tools/frontend.tc");
-        match run_source(frontend, &mut host) {
+        match run_source_bootstrap(frontend, &mut host) {
             Ok(()) => host.lines.join("\n"),
             Err(diagnostic) => format!("frontend itself failed: {diagnostic:?}"),
         }
@@ -6039,7 +6184,7 @@ mod tests {
                 root: dir.to_path_buf(),
             };
             let frontend = include_str!("../../../tools/frontend.tc");
-            let result = run_source(frontend, &mut host);
+            let result = run_source_bootstrap(frontend, &mut host);
             assert!(result.is_ok(), "utf8 read is a value: {result:?}");
             assert!(
                 host.lines.iter().any(|l| l.contains("input.tc")),
@@ -6488,7 +6633,7 @@ mod tests {
             root: dir.to_path_buf(),
         };
         let checker = include_str!("../../../tools/checker.tc");
-        match run_source(checker, &mut host) {
+        match run_source_bootstrap(checker, &mut host) {
             Ok(()) => host.lines.join("\n"),
             Err(diagnostic) => format!("checker itself failed: {diagnostic:?}"),
         }
@@ -6816,23 +6961,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Runtime in TangoCode (Phase 2 slice, tools/runtime.tc):
-    // the checker phase copied from tools/checker.tc, then a
-    // tree-walking interpreter over the encoded AST. Parity
-    // is output lines exact against run_source, with a
-    // diagnostic rendered as the same final
-    // "error TCxxx at L:C <message>" line runtime.tc shows,
-    // so output before a runtime error is compared too.
-    // The table covers the supported subset named in the
-    // runtime.tc header plus parse, semantic and runtime
-    // errors and the loop, depth and text caps (whose
-    // internal limits are lower than Rust, with identical
-    // code, span and message). Unsupported features and
-    // the fuel cap are asserted clean separately below,
-    // not as parity: Rust runs those programs.
+    // Runtime in TangoCode (tools/runtime.tc), now the only
+    // user-program path: parity is the switched driver
+    // (run_source, TangoCode front end/checker/runtime)
+    // against the Rust bootstrap reference
+    // (run_source_bootstrap), output lines exact, with a
+    // diagnostic rendered as a final
+    // "error TCxxx at L:C <message>" line on both sides so
+    // output before a runtime error is compared too. The
+    // table covers values, bindings, functions, collections,
+    // Result/Option, text built-ins, parse/semantic/runtime
+    // errors and the loop, depth and text caps, plus the
+    // features that were exclusions before the switch-over
+    // (Float64, pi, ask, modules, async, trig) as parity
+    // cases below: there is no unsupported subset any more.
     fn runtime_expected(source: &str) -> String {
         let mut host = RecordingHost::default();
-        let result = run_source(source, &mut host);
+        let result = run_source_bootstrap(source, &mut host);
         let mut lines = host.lines;
         if let Err(diagnostic) = result {
             let (line, col) = diagnostic.span.line_col(source);
@@ -6844,40 +6989,21 @@ mod tests {
         lines.join("\n")
     }
 
-    fn runtime_run(source: &str, dir: &std::path::Path) -> String {
-        struct RuntimeHost {
-            lines: Vec<String>,
-            answers: std::collections::VecDeque<String>,
-            root: std::path::PathBuf,
+    fn runtime_run(source: &str, _dir: &std::path::Path) -> String {
+        // Through the switched driver exactly as a user
+        // program runs; the diagnostic is rendered in the
+        // same final-line shape as the bootstrap reference.
+        let mut host = RecordingHost::default();
+        let result = run_source(source, &mut host);
+        let mut lines = host.lines;
+        if let Err(diagnostic) = result {
+            let (line, col) = diagnostic.span.line_col(source);
+            lines.push(format!(
+                "error {} at {line}:{col} {}",
+                diagnostic.code, diagnostic.message
+            ));
         }
-        impl Host for RuntimeHost {
-            fn print_line(&mut self, text: &str) {
-                self.lines.push(text.to_string());
-            }
-            fn ask(&mut self, _prompt: &str) -> Option<String> {
-                self.answers.pop_front()
-            }
-            fn allow_files(&self) -> bool {
-                true
-            }
-            fn file_root(&self) -> std::path::PathBuf {
-                self.root.clone()
-            }
-        }
-        std::fs::write(dir.join("input.tc"), source).expect("write runtime parity input");
-        let mut host = RuntimeHost {
-            lines: Vec::new(),
-            answers: vec!["input.tc".to_string()].into(),
-            root: dir.to_path_buf(),
-        };
-        let runtime = include_str!("../../../tools/runtime.tc");
-        match run_source(runtime, &mut host) {
-            Ok(()) => host.lines.join("\n"),
-            Err(diagnostic) => format!(
-                "runtime itself failed: {diagnostic:?}\n{}",
-                host.lines.join("\n")
-            ),
-        }
+        lines.join("\n")
     }
 
     #[test]
@@ -6979,9 +7105,9 @@ mod tests {
                 "runtime parity: {source:?}"
             );
         }
-        // Unsupported features are a clean TC109 naming the
-        // feature, never a crash or a silent wrong answer.
-        // These are not parity cases: Rust runs them.
+        // Former exclusions, now parity: the switch-over is
+        // complete, so these run in TangoCode or the test
+        // fails — there is no clean-TC109 subset left.
         for source in [
             "show(Float64(1))\n",
             "show(pi)\n",
@@ -6990,11 +7116,10 @@ mod tests {
             "function work() -> Int { 42 }\ndefine task = prepare work()\nshow(1)\n",
             "show(sin(degrees(30)))\n",
         ] {
-            let output = runtime_run(source, &dir);
-            assert!(
-                output.contains("error TC109 at ")
-                    && output.contains("not supported by tools/runtime.tc"),
-                "unsupported should be a clean TC109: {source:?} -> {output}"
+            assert_eq!(
+                runtime_run(source, &dir),
+                runtime_expected(source),
+                "former exclusion parity: {source:?}"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
