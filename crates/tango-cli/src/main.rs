@@ -15,7 +15,8 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 use tango_runtime::{
-    check_source_with_loader_packs, run_source, run_source_with_loader_packs, Host, StdoutHost,
+    check_source_with_loader_packs, run_source, run_source_bootstrap, run_source_with_loader_packs,
+    Host, StdoutHost,
 };
 use tango_syntax::{codes, Diagnostic};
 
@@ -157,17 +158,39 @@ fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack:
 /// ```
 fn render_diagnostic(path: &str, source: &str, diagnostic: &Diagnostic) -> String {
     // Module errors carry their own file + source; spans are
-    // per-file offsets and must not render against main.
+    // per-file offsets and must not render against main. A
+    // module error whose source is unknown renders against
+    // an empty source under its own file name, never against
+    // the main source at a meaningless offset.
     let (path, source) = match (&diagnostic.file, &diagnostic.file_source) {
         (Some(file), Some(file_source)) => (file.as_str(), file_source.as_str()),
+        (Some(file), None) => (file.as_str(), ""),
         _ => (path, source),
     };
-    let (line, col) = diagnostic.span.line_col(source);
+    // Bounds-safe span handling: a span may start past the
+    // end of the source it is rendered against (module
+    // semantic/runtime errors did exactly this and panicked
+    // on slicing), end before it starts, or land inside a
+    // multi-byte character. Clamp and snap to char
+    // boundaries; the caret count is capped at the rest of
+    // the line so a whole-file span cannot flood stderr.
+    let mut start = diagnostic.span.start.min(source.len());
+    while start > 0 && !source.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = diagnostic.span.end.clamp(start, source.len());
+    while end < source.len() && !source.is_char_boundary(end) {
+        end += 1;
+    }
+    let (line, col) = tango_syntax::Span::new(start, end).line_col(source);
     let line_text = source.lines().nth(line - 1).unwrap_or("");
-    let caret_count = source[diagnostic.span.start..diagnostic.span.end.min(source.len())]
+    let line_remaining = line_text.chars().count().saturating_sub(col - 1);
+    let caret_count = source[start..end]
         .chars()
         .count()
-        .max(1);
+        .max(1)
+        .min(line_remaining.max(1))
+        .min(120);
     format!(
         "error[{}]: {}\n --> {path}:{line}:{col}\n  |\n{line} | {line_text}\n  | {}{}\nhint: run `tango explain {}` for what this means\n",
         diagnostic.code,
@@ -335,19 +358,45 @@ fn benchmark() -> ExitCode {
         ("text building 20,000", "change out = \"\"\nchange i = 0\nwhile i < 20000 { out = out + \"x\"; i = i + 1 }\nshow(length(out))"),
         ("append 10,000", "change items: List<Int> = []\nchange i = 0\nwhile i < 10000 { items = append(items, i); i = i + 1 }\nshow(length(items))"),
     ];
+    // Honest timing: benchmark programs are user programs,
+    // so they run through the switched driver — TangoCode
+    // front end, checker and runtime interpreting them.
+    // There is no Rust-execution benchmark any more, and a
+    // failed program reports its diagnostic instead of a
+    // meaningless fast time.
     println!("TangoCode benchmark — lower is faster:");
+    let mut any_failed = false;
     for (name, source) in programs {
         let mut times = Vec::new();
+        let mut failure = None;
         for _ in 0..3 {
             let mut host = CaptureHost(Vec::new());
             let start = std::time::Instant::now();
-            let _ = run_source_with_loader_packs(source, &mut host, true, true, true, &|_| None);
-            times.push(start.elapsed());
+            match run_source_with_loader_packs(source, &mut host, true, true, true, &|_| None) {
+                Ok(()) => times.push(start.elapsed()),
+                Err(diagnostic) => {
+                    failure = Some(diagnostic);
+                    break;
+                }
+            }
         }
-        times.sort();
-        println!("  {name}: {:.3}s", times[1].as_secs_f64());
+        match failure {
+            Some(diagnostic) => {
+                any_failed = true;
+                eprint!("{}", render_diagnostic("<benchmark>", source, &diagnostic));
+                println!("  {name}: failed ({})", diagnostic.code);
+            }
+            None => {
+                times.sort();
+                println!("  {name}: {:.3}s", times[1].as_secs_f64());
+            }
+        }
     }
-    ExitCode::SUCCESS
+    if any_failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn build_for(platform: &str) -> ExitCode {
@@ -436,7 +485,10 @@ fn run_tool(source: &str, answers: Vec<String>, root: std::path::PathBuf) -> Vec
         lines: Vec::new(),
         root,
     };
-    match run_source(source, &mut host) {
+    // Embedded tools run on the Rust bootstrap interpreter;
+    // user programs (run/check/try/watch/fix/test/benchmark/
+    // menu) all go through the switched driver APIs above.
+    match run_source_bootstrap(source, &mut host) {
         Ok(()) => host.lines,
         Err(d) => vec![format!("tool failed: {d:?}")],
     }
@@ -497,13 +549,14 @@ fn test_file(path: &str) -> ExitCode {
     match fs::read_to_string(path) {
         Ok(source) => {
             let mut host = StdoutHost::default();
-            match tango_runtime::run_source(&source, &mut host) {
+            match run_source(&source, &mut host) {
                 Ok(()) => {
                     println!("{}", test_report(true, path));
                     ExitCode::SUCCESS
                 }
                 Err(d) => {
-                    eprintln!("{}: {d:?}", test_report(false, path));
+                    eprintln!("{}", test_report(false, path));
+                    eprint!("{}", render_diagnostic(path, &source, &d));
                     ExitCode::FAILURE
                 }
             }
@@ -512,5 +565,40 @@ fn test_file(path: &str) -> ExitCode {
             eprintln!("could not read {path}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tango_syntax::Span;
+
+    #[test]
+    fn render_diagnostic_never_panics_on_out_of_range_spans() {
+        // Module semantic/runtime error: span is an offset in
+        // the module, far past the end of the main source.
+        // Rendering this used to panic on slicing.
+        let module_source = "public define x = 1\nshow(nope)\n";
+        let diagnostic = Diagnostic::new("TC201", "unknown", Span::new(25, 29))
+            .in_file("helpers.tc", module_source);
+        let rendered = render_diagnostic("main.tc", "show(1)\n", &diagnostic);
+        assert!(rendered.contains("helpers.tc:2:6"), "{rendered}");
+        assert!(rendered.contains("show(nope)"), "{rendered}");
+        // Span past the end of its own source, end before
+        // start, and inside a multi-byte character: clamped
+        // and snapped, never a panic.
+        for span in [Span::new(999, 1000), Span::new(5, 2), Span::new(6, 7)] {
+            let diagnostic = Diagnostic::new("TC101", "boom", span);
+            let rendered = render_diagnostic("main.tc", "show(é)\n", &diagnostic);
+            assert!(rendered.contains("error[TC101]: boom"), "{rendered}");
+            assert!(rendered.contains('^'), "{rendered}");
+        }
+        // File named but source unknown: renders under that
+        // file, not against main at a meaningless offset.
+        let mut diagnostic = Diagnostic::new("TC101", "boom", Span::new(50, 51));
+        diagnostic.file = Some("ghost.tc".to_string());
+        let rendered = render_diagnostic("main.tc", "show(1)\n", &diagnostic);
+        assert!(rendered.contains("ghost.tc:1:1"), "{rendered}");
+        assert!(!rendered.contains("show(1)"), "{rendered}");
     }
 }
