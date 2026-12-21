@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.2 — Drag no longer stops the ball (Jason device report 21 Dec)
+
+- 1.4.1 coalescing starved frames: while dragging, every ack
+  immediately sent the pending drag, so the 50ms frame timer
+  always found the page busy and dropped its frame; the ball
+  stopped until the drag ended. Frames are now remembered
+  (pendingFrame) and win the ack in the page, and Kotlin drains
+  frame before drag, keeping the unchosen drag pending — frame
+  and drag alternate, so the ball keeps moving while dragging.
+- APK size: 1.4.1 artefact 3.47 MB vs 1.4.0 7.12 MB. Expected:
+  1.4.0 shipped a debug native library (unoptimised, debug
+  info); 1.4.1 ships the release library (optimised, no debug
+  info). Nothing was removed from the app.
+
 ## 1.4.1 — APK responsiveness fix (Jason device report 21 Dec)
 - Root cause batch: CI shipped a DEBUG native library (`cargo apk build` without `--release`, debug .so copied into the APK); harmless when Rust ran programs, seconds-per-tap once 1.4.0 made taps meta-circular. CI now builds/copies the release .so, with guards.
 - cargo-apk `--release` demands a release signing key even though its APK is discarded (only the .so is copied into the Gradle APK). CI generates a throwaway runner keystore for cargo-apk (`CARGO_APK_RELEASE_KEYSTORE`/`_PASSWORD`); the shipped APK is still signed by Gradle with the TANGO_* secrets, or the loud ephemeral-debug fallback when none are set, partial secrets still fail. Jason's real keystore is deliberately not handed to cargo-apk (it only accepts a store password, no alias/key password).
