@@ -64,8 +64,8 @@ pub fn breakout_html_with_status(status: &str) -> String {
          <h2 class=display id=display>Score 0 Lives 3</h2>\
          <div><button onclick=\"sendTap('left')\">Left</button><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('right')\">Right</button></div>\
          <p class=status id=status>{status}</p>\
-         <script>var busy=false;var pendingDrag=null;function sendTap(l){{if(l=='frame'&&busy){{return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
-         window.tangoAck=function(){{busy=false;if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
+         <script>var busy=false;var pendingDrag=null;var pendingFrame=false;function sendTap(l){{if(l=='frame'&&busy){{pendingFrame=true;return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
+         window.tangoAck=function(){{busy=false;if(pendingFrame){{pendingFrame=false;sendTap('frame')}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;function startGame(){{sendTap('start');if(!timer){{timer=setInterval(function(){{sendTap('frame')}},50)}}}}var cv=document.getElementById('game');function drag(e){{var r=cv.getBoundingClientRect();var cx=(e.touches?e.touches[0].clientX:e.clientX);var x=Math.round((cx-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}cv.addEventListener('touchmove',function(e){{e.preventDefault();drag(e)}},{{passive:false}});cv.addEventListener('mousemove',function(e){{if(e.buttons){{drag(e)}}}});cv.addEventListener('touchstart',drag);cv.addEventListener('mousedown',drag);</script>"
     )
 }
@@ -679,7 +679,10 @@ mod tests {
         assert!(html.contains("sendTap('left')") && html.contains("startGame()"));
         assert!(html.contains("setInterval") && html.contains(",50)"));
         // 1.4.1: frame/drag never queue behind a slow tap.
-        assert!(html.contains("l=='frame'&&busy"), "{html}");
+        assert!(html.contains("pendingFrame=true"), "{html}");
+        // 1.4.2: frame wins the ack over a pending drag, so a
+        // continuous drag cannot starve ball movement.
+        assert!(html.contains("if(pendingFrame)"), "{html}");
         assert!(html.contains("pendingDrag=l"), "{html}");
         assert!(html.contains("window.tangoAck"), "{html}");
         assert!(!html.contains('#') && !html.contains('%'));
