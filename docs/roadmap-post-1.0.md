@@ -219,7 +219,7 @@ program.
   modules/float/host/async/session/diagnostics, existing core +
   shell suites, coverage gate, fuzz/property kept.
 
-Implemented locally 1.4.0 (ADR 0034); CI + Jason Termux/APK owed before tagging. Exit gate: a user program's parse, check and execution are all
+Implemented 1.4.0 (ADR 0034), hardened 1.4.1 (release .so, background worker, coalescing) and 1.4.2 (frame/drag alternation, syntax coverage); head 550255b, CI #564 green, Jason Termux (syntax 39, tango 1.4.2) + APK perfect 21 Dec 2026, v1.4.2 tagged Latest. Phase 4 exit gate met — a user program's parse, check and execution are all
 TangoCode; Rust code paths that ran user programs are bootstrap
 only and named as such; CI green and Jason device-verified
 (Termux + APK, shell touched).

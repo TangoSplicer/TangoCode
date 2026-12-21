@@ -101,3 +101,9 @@ patterns; 60+ error branches and deep not/call TC006).
 Syntax-only local measure: 96.4% lines / 95.0% regions
 (39 tests), above the 83.8/85.9 floors before other crates'
 tests contribute. Full gate re-measure owed in CI.
+
+Gate verified in CI (21 Dec 2026): run #564 on 550255b green
+all jobs including Coverage gate, floors not lowered.
+`driver.rs` is still not separately baselined in
+`tools/coverage-baseline.txt` (no driver.rs floor line);
+raise/baseline it from a fresh measured run at Phase 5 exit.
