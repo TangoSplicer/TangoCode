@@ -9,8 +9,8 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 1401
-        versionName '1.4.1'
+        versionCode 1402
+        versionName '1.4.2'
     }
     // Consistent signing (0.95.0): when CI provides all four
     // TANGO_* secrets it decodes the keystore to a temp file and
