@@ -3494,4 +3494,206 @@ mod tests {
             assert_eq!(err_code(src), codes::EXPECTED_TYPE, "{src}");
         }
     }
+
+    #[test]
+    fn coverage_diagnostic_op_symbol_type_and_spans() {
+        let d = Diagnostic::new(codes::EXPECTED_NAME, "plain problem", Span::new(2, 5));
+        assert_eq!(
+            format!("{d}"),
+            format!("error[{}]: plain problem", codes::EXPECTED_NAME)
+        );
+        let d = d.in_file("helpers.tc", "define x = 1");
+        assert_eq!(d.file.as_deref(), Some("helpers.tc"));
+        // Second in_file must not overwrite the first attribution.
+        let d = d.in_file("other.tc", "define y = 2");
+        assert_eq!(d.file.as_deref(), Some("helpers.tc"));
+        let _: &dyn std::error::Error = &d;
+        for (op, sym) in [
+            (BinaryOp::Add, "+"),
+            (BinaryOp::Subtract, "-"),
+            (BinaryOp::Multiply, "*"),
+            (BinaryOp::Divide, "/"),
+            (BinaryOp::Remainder, "%"),
+            (BinaryOp::Equal, "=="),
+            (BinaryOp::NotEqual, "!="),
+            (BinaryOp::Less, "<"),
+            (BinaryOp::LessOrEqual, "<="),
+            (BinaryOp::Greater, ">"),
+            (BinaryOp::GreaterOrEqual, ">="),
+            (BinaryOp::And, "and"),
+            (BinaryOp::Or, "or"),
+        ] {
+            assert_eq!(op.symbol(), sym);
+        }
+        let types = [
+            (TypeName::Int, "Int"),
+            (TypeName::Decimal, "Decimal"),
+            (TypeName::Float64, "Float64"),
+            (TypeName::Text, "Text"),
+            (TypeName::Bool, "Bool"),
+            (TypeName::Unit, "Unit"),
+            (TypeName::Angle, "Angle"),
+            (TypeName::Duration, "Duration"),
+            (TypeName::List(Box::new(TypeName::Int)), "List<Int>"),
+            (
+                TypeName::Map(Box::new(TypeName::Text), Box::new(TypeName::Int)),
+                "Map<Text, Int>",
+            ),
+            (TypeName::Named("Person".into()), "Person"),
+            (
+                TypeName::Result(Box::new(TypeName::Int), Box::new(TypeName::Text)),
+                "Result<Int, Text>",
+            ),
+            (TypeName::Option(Box::new(TypeName::Bool)), "Option<Bool>"),
+            (TypeName::Task(Box::new(TypeName::Text)), "Task<Text>"),
+            (
+                TypeName::Function(
+                    vec![TypeName::Int, TypeName::Text],
+                    Box::new(TypeName::Bool),
+                ),
+                "Function<(Int, Text) -> Bool>",
+            ),
+        ];
+        for (t, name) in types {
+            assert_eq!(t.name(), name);
+        }
+        // Every statement/expression span accessor.
+        let prog = parse("allow files\ndefine xs = [1]\nchange n = 0\nn = 1\nxs[0] = 2\nfor each x in xs { show(x) }\nwhile n < 3 { break }\nif n == 1 { continue }\nfunction f() -> Int { return 1 }\nrecord P { age: Int }\nshow(n)\n").unwrap();
+        for stmt in &prog.statements {
+            assert!(stmt.span().end >= stmt.span().start);
+        }
+        let prog = parse("define p = P { age: 3 }\np.age = 4\n").unwrap();
+        assert!(matches!(prog.statements[1], Stmt::FieldAssign { .. }));
+        assert!(prog.statements[1].span().end > 0);
+    }
+
+    #[test]
+    fn coverage_valid_constructs_table() {
+        let valid = [
+            "show(true or false and not false)",
+            "show(1 <= 2)\nshow(3 != 4)\nshow(5 >= 5)",
+            "define t = \"a\\rb\\tc\\\"d\\\\e\"\nshow(t)",
+            "public record Person { name: Text, age: Int }",
+            "change n: Int = 0",
+            "define a: Float64 = Float64(1)\ndefine b: Angle = degrees(30)\ndefine c: Duration = seconds(2)",
+            "define a: Option<Int> = some(1)\ndefine b: Task<Text> = prepare greet()",
+            "define m: Map<Text, List<Int>> = {}\ndefine r: Result<Int, Text> = success(1)",
+            "define p: helpers.Person = helpers.make()",
+            "use stdlib text as words\nshow(words.shout(\"hi\"))",
+            "define job = prepare boil()\nstart job\nstop job\nshow(await job)",
+            "function f() -> Result<Int, Text> { define x = try g()\n success(x) }",
+            "match r { success(v) => { show(v) } failure(e) => show(e) }",
+            "match o { some(v) => show(v) none => show(0) }",
+            "match p { Person { name: n, age: a } => show(n) _ => show(0) }",
+            "match p { helpers.Person { name: n } => show(n) _ => show(0) }",
+            "define p = helpers.Person { name: \"Jo\" }",
+            "define f = function(x: Int,\n y: Int) -> Int { x + y }",
+            "define xs = [1, 2]\nshow(xs[0])\nshow(text.shout(\"a\"))",
+            "show(\"{{literal}} {name} end\")",
+            "define d = 1.5e3\ndefine e = 2_000.25\ndefine f = 0.001",
+            "while true { if true { break } else { continue } }",
+            "define ticker = when every(milliseconds(30)) { show(1) }",
+            "show(success(1))\nshow(failure(\"x\"))\nshow(some(2))\nshow(none)",
+        ];
+        for src in valid {
+            let prog = parse(src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+            assert!(!prog.statements.is_empty(), "{src}");
+            for stmt in &prog.statements {
+                let _ = stmt.span();
+            }
+        }
+        // Lexer kinds for words/operators not in the first lex test.
+        let kinds: Vec<_> = lex("or try false <= >= != == => ->")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.kind)
+            .collect();
+        assert_eq!(kinds.len(), 9);
+    }
+
+    #[test]
+    fn coverage_error_branches_table() {
+        // Each entry must be a plain diagnostic, never a panic; the
+        // message must teach the correct form (non-empty, no debug dump).
+        let bad = [
+            "show(\"}\")",
+            "show(\"{\")",
+            "show(\"{}\")",
+            "show(\"{a b}\")",
+            "for x in xs { show(x) }",
+            "for each 1 in xs { show(1) }",
+            "for each x xs { show(x) }",
+            "for each x in",
+            "allow 1",
+            "allow",
+            "when",
+            "use stdlib 1",
+            "use stdlib",
+            "use 1",
+            "use",
+            "record Person name: Text",
+            "record Person",
+            "record P { age Int }",
+            "function f x: Int) -> Int { x }",
+            "function f(",
+            "function f(x) -> Int { x }",
+            "function f(x: Int y: Int) -> Int { x }",
+            "function f(x: Int",
+            "function f(x: Int) Int { x }",
+            "function f(x: Int)",
+            "define a: Result<Int> = success(1)",
+            "define a: Result<Int Text> = success(1)",
+            "define a: Result<Int, Text = success(1)",
+            "define a: Option = none",
+            "define a: Option<Int = none",
+            "define a: Task = prepare f()",
+            "define a: Task<Int = prepare f()",
+            "define a: List = []",
+            "define a: List<Int = []",
+            "define a: Map = {}",
+            "define a: Map<Text Int> = {}",
+            "define a: Map<Text, Int = {}",
+            "define a: 1 = 2",
+            "define a:",
+            "if true show(1)",
+            "while true",
+            "define",
+            "define x",
+            "show(xs[0)",
+            "match r { success(v) => show(v)",
+            "match r { success(v) show(v) }",
+            "match r { success(v)",
+            "match r { success v => show(v) }",
+            "match r { success(v] => show(v) }",
+            "match r { success(v",
+            "match p { Person { name n } => show(n) }",
+            "match r { 1 => show(1) }",
+            "match r {",
+            "define f = function",
+            "define f = function(x) -> Int { x }",
+            "define f = function(x:",
+            "define f = function(x: Int y: Int) -> Int { x }",
+            "define f = function(x: Int",
+            "define f = function(x: Int) Int { x }",
+            "define f = function(x: Int)",
+            "define p = Person { name \"Jo\" }",
+            "show(success 1)",
+            "show(text.1)",
+            "show(when)",
+            "define d = 12345678901234567890123456789.1",
+            "define d = 9999999999999999999999999999.9",
+            "define d = 1e999",
+            "define d = 1e-999",
+        ];
+        for src in bad {
+            let err = parse(src).unwrap_err();
+            assert!(!err.message.is_empty(), "{src}");
+            assert!(err.code.starts_with("TC"), "{src}: {}", err.code);
+        }
+        // Deep not / call nesting hits the bound, not the stack.
+        let deep_not = format!("show({}true)", "not ".repeat(200));
+        assert_eq!(err_code(&deep_not), codes::TOO_DEEPLY_NESTED);
+        let deep_call = format!("show({}1{})", "f(".repeat(200), ")".repeat(200));
+        assert_eq!(err_code(&deep_call), codes::TOO_DEEPLY_NESTED);
+    }
 }
