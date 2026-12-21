@@ -1,0 +1,229 @@
+use stdlib game
+# Emberfall: Phase 5 slice 1 fantasy side-scroller proof.
+# Fixed 16ms simulation steps, held input, camera, sprites.
+# The shell sends start, down:/up: left/right/jump, drag:x,
+# up:drag, pause and frame:<elapsed-ms>. Legacy frame = 16ms.
+change hero_x = 40
+change hero_y = 364
+change hero_vy = 0
+change facing = 1
+change grounded = true
+change camera = 0
+change score = 0
+change lives = 3
+change playing = false
+change won = false
+change tick = 0
+change accumulator = 0
+change pending_beep = 0
+change left_held = false
+change right_held = false
+change jump_held = false
+change drag_dir = 0
+change goblin_x = 820
+change goblin_dir = 1
+change hurt_cooldown = 0
+change gems: List<Int> = [1, 1, 1, 1, 1, 1]
+define gem_x: List<Int> = [300, 560, 700, 980, 1220, 1400]
+define gem_y: List<Int> = [356, 286, 356, 316, 246, 356]
+
+function reset_game() -> Unit {
+  hero_x = 40
+  hero_y = 364
+  hero_vy = 0
+  facing = 1
+  grounded = true
+  camera = 0
+  score = 0
+  lives = 3
+  won = false
+  tick = 0
+  accumulator = 0
+  goblin_x = 820
+  goblin_dir = 1
+  hurt_cooldown = 0
+  gems = [1, 1, 1, 1, 1, 1]
+}
+function platform_top(x: Int, previous_feet: Int, feet: Int) -> Int {
+  # One-way wooden platforms: land only while falling onto top.
+  if x + 24 > 360 and x < 480 and previous_feet <= 330 and feet >= 330 { return 330 }
+  if x + 24 > 620 and x < 740 and previous_feet <= 300 and feet >= 300 { return 300 }
+  if x + 24 > 900 and x < 1040 and previous_feet <= 330 and feet >= 330 { return 330 }
+  if x + 24 > 1180 and x < 1320 and previous_feet <= 290 and feet >= 290 { return 290 }
+  0
+}
+function step() -> Unit {
+  tick = tick + 1
+  change move = drag_dir
+  if left_held { move = move - 1 }
+  if right_held { move = move + 1 }
+  if move < 0 { facing = 0 - 1 }
+  if move > 0 { facing = 1 }
+  hero_x = hero_x + move * 4
+  if hero_x < 0 { hero_x = 0 }
+  if hero_x > 1540 { hero_x = 1540 }
+  if jump_held and grounded {
+    hero_vy = 0 - 13
+    grounded = false
+    pending_beep = 520
+  }
+  define previous_feet = hero_y + 36
+  hero_vy = hero_vy + 1
+  if hero_vy > 12 { hero_vy = 12 }
+  hero_y = hero_y + hero_vy
+  grounded = false
+  if hero_vy >= 0 {
+    define top = platform_top(hero_x, previous_feet, hero_y + 36)
+    if top > 0 {
+      hero_y = top - 36
+      hero_vy = 0
+      grounded = true
+    }
+  }
+  if hero_y >= 364 {
+    hero_y = 364
+    hero_vy = 0
+    grounded = true
+  }
+  goblin_x = goblin_x + goblin_dir * 2
+  if goblin_x > 940 { goblin_dir = 0 - 1 }
+  if goblin_x < 780 { goblin_dir = 1 }
+  if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
+  change i = 0
+  while i < 6 {
+    if gems[i] == 1 and hero_x + 24 > gem_x[i] and hero_x < gem_x[i] + 16 and hero_y + 36 > gem_y[i] and hero_y < gem_y[i] + 16 {
+      gems[i] = 0
+      score = score + 10
+      pending_beep = 880
+    }
+    i = i + 1
+  }
+  if hurt_cooldown == 0 and hero_x + 24 > goblin_x and hero_x < goblin_x + 28 and hero_y + 36 > 368 and hero_y < 400 {
+    lives = lives - 1
+    hurt_cooldown = 90
+    hero_vy = 0 - 8
+    grounded = false
+    pending_beep = 220
+    if lives <= 0 { playing = false }
+  }
+  if hero_x >= 1480 {
+    won = true
+    playing = false
+    pending_beep = 990
+  }
+  camera = game.camera_x(hero_x + 12, 1600, 360)
+}
+function draw() -> Unit {
+  change commands = game.clear("purple")
+  commands = commands + ";" + game.circle(316, 58, 24, "yellow")
+  # Parallax hills move slower than the world camera.
+  commands = commands + ";" + game.circle(70 - Int((camera - camera % 3) / 3) % 180, 410, 95, "green")
+  commands = commands + ";" + game.circle(250 - Int((camera - camera % 3) / 3) % 180, 410, 95, "green")
+  change tree_x = 120
+  while tree_x < 1600 {
+    define sx = game.screen_x(tree_x, camera)
+    if sx > 0 - 50 and sx < 380 {
+      commands = commands + ";" + game.sprite(sx, 318, "tree", 0)
+    }
+    tree_x = tree_x + 260
+  }
+  commands = commands + ";" + game.rectangle(0, 400, 360, 80, "green")
+  change tile = camera - camera % 80
+  while tile < camera + 440 {
+    commands = commands + ";" + game.rectangle(game.screen_x(tile, camera), 400, 6, 80, "black")
+    tile = tile + 80
+  }
+  commands = commands + ";" + game.rectangle(game.screen_x(360, camera), 330, 120, 12, "orange")
+  commands = commands + ";" + game.rectangle(game.screen_x(620, camera), 300, 120, 12, "orange")
+  commands = commands + ";" + game.rectangle(game.screen_x(900, camera), 330, 140, 12, "orange")
+  commands = commands + ";" + game.rectangle(game.screen_x(1180, camera), 290, 140, 12, "orange")
+  change i = 0
+  while i < 6 {
+    if gems[i] == 1 and gem_x[i] > camera - 20 and gem_x[i] < camera + 380 {
+      commands = commands + ";" + game.sprite(game.screen_x(gem_x[i], camera), gem_y[i], "gem", Int((tick - tick % 10) / 10))
+    }
+    i = i + 1
+  }
+  commands = commands + ";" + game.sprite(game.screen_x(goblin_x, camera), 368, "goblin", Int((tick - tick % 8) / 8))
+  commands = commands + ";" + game.sprite(game.screen_x(1500, camera), 300, "banner", 0)
+  change hero_frame = 0
+  if not grounded { hero_frame = 2 } else if left_held or right_held or drag_dir != 0 { hero_frame = Int((tick - tick % 6) / 6) }
+  commands = commands + ";" + game.sprite(game.screen_x(hero_x, camera), hero_y, "knight", hero_frame)
+  commands = commands + ";" + game.text(10, 25, "Score {score} Lives {lives}", "white")
+  if won {
+    commands = commands + ";" + game.text(105, 220, "Banner Reached", "white")
+  } else if lives <= 0 {
+    commands = commands + ";" + game.text(120, 220, "Game Over", "white")
+  } else if not playing {
+    commands = commands + ";" + game.text(105, 220, "Tap Start", "white")
+  }
+  if pending_beep > 0 {
+    commands = commands + ";" + game.beep(pending_beep)
+    pending_beep = 0
+  }
+  show(game.frame(commands))
+}
+function on_tap(label: Text) -> Unit {
+  if label == "start" {
+    if lives <= 0 or won { reset_game() }
+    playing = true
+    draw()
+  } else if label == "pause" {
+    playing = not playing
+    draw()
+  } else if label == "down:left" or label == "left" {
+    left_held = true
+    draw()
+  } else if label == "up:left" {
+    left_held = false
+    draw()
+  } else if label == "down:right" or label == "right" {
+    right_held = true
+    draw()
+  } else if label == "up:right" {
+    right_held = false
+    draw()
+  } else if label == "down:jump" or label == "jump" {
+    jump_held = true
+    draw()
+  } else if label == "up:jump" {
+    jump_held = false
+    draw()
+  } else if starts_with(label, "drag:") {
+    match parse_int(replace(label, "drag:", "")) {
+      success(x) => {
+        if x < 150 { drag_dir = 0 - 1 } else if x > 210 { drag_dir = 1 } else { drag_dir = 0 }
+      }
+      failure(problem) => { }
+    }
+    draw()
+  } else if label == "up:drag" {
+    drag_dir = 0
+    draw()
+  } else if label == "frame" or starts_with(label, "frame:") {
+    change elapsed = 16
+    if starts_with(label, "frame:") {
+      match parse_int(replace(label, "frame:", "")) {
+        success(ms) => { elapsed = ms }
+        failure(problem) => { elapsed = 16 }
+      }
+    }
+    if elapsed < 0 { elapsed = 0 }
+    if elapsed > 100 { elapsed = 100 }
+    if playing {
+      accumulator = accumulator + elapsed
+      change steps = 0
+      while accumulator >= 16 and steps < 5 {
+        step()
+        accumulator = accumulator - 16
+        steps = steps + 1
+        if not playing { accumulator = 0 }
+      }
+      # Drop excess after a stall: no spiral of death.
+      if accumulator >= 16 { accumulator = 0 }
+    }
+    draw()
+  } else {
+    draw()
+  }
+}
