@@ -45,9 +45,9 @@ pub struct Decimal {
     scale: i32,
 }
 
-fn digit_count(mut value: i128) -> usize {
+fn digit_count(value: i128) -> usize {
     let mut count = 1;
-    value = value.abs();
+    let mut value = value.unsigned_abs();
     while value >= 10 {
         value /= 10;
         count += 1;
@@ -7123,5 +7123,356 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 1.4 coverage gate: user programs now run in TangoCode,
+    // so the Rust bootstrap interpreter in this file is only
+    // exercised by embedded tools and parity tables. These
+    // tests cover its remaining branches directly (Decimal /
+    // Value / Host units) and through run_source_bootstrap
+    // programs, so the lib.rs floor is met by tests, not by
+    // lowering it.
+    #[test]
+    fn coverage_decimal_value_and_host_units() {
+        use std::cmp::Ordering;
+        // Decimal edges: rounding, huge/tiny scales, overflow.
+        assert_eq!(Decimal::new(0, 5).to_string(), "0");
+        assert_eq!(Decimal::new(150, 2).to_string(), "1.5");
+        assert_eq!(Decimal::new(-25, -2).to_string(), "-2500");
+        assert_eq!(Decimal::new(1, 4).to_string(), "0.0001");
+        assert_eq!(Decimal::new(123, 2000).to_string(), "1.23e-1998");
+        assert_eq!(Decimal::new(1, -2000).to_string(), "1e2000");
+        assert_eq!(Decimal::from_int(-7).to_string(), "-7");
+        assert_eq!(
+            Decimal::new(1, 0)
+                .plus(Decimal::new(1, 40))
+                .unwrap()
+                .to_string(),
+            "1"
+        );
+        assert_eq!(
+            Decimal::new(1, 40)
+                .plus(Decimal::new(1, 0))
+                .unwrap()
+                .to_string(),
+            "1"
+        );
+        assert_eq!(
+            Decimal::new(5, 1)
+                .subtract(Decimal::new(15, 1))
+                .unwrap()
+                .to_string(),
+            "-1"
+        );
+        assert!(Decimal::new(i128::MAX, 0)
+            .plus(Decimal::new(1, 0))
+            .is_some());
+        assert!(Decimal::new(i128::MIN, 0)
+            .subtract(Decimal::new(1, 0))
+            .is_some());
+        assert_eq!(
+            Decimal::new(15, 1)
+                .multiply(Decimal::new(2, 0))
+                .unwrap()
+                .to_string(),
+            "3"
+        );
+        let big = Decimal::new(123456789012345678901234567890, 10);
+        assert!(big.multiply(big).is_some());
+        assert!(Decimal::new(1, 0).divide(Decimal::new(0, 0)).is_none());
+        assert_eq!(
+            Decimal::new(0, 0)
+                .divide(Decimal::new(3, 0))
+                .unwrap()
+                .to_string(),
+            "0"
+        );
+        assert_eq!(
+            Decimal::new(-1, 0)
+                .divide(Decimal::new(4, 0))
+                .unwrap()
+                .to_string(),
+            "-0.25"
+        );
+        assert_eq!(
+            Decimal::new(2, 0).compare(Decimal::new(10, 0)),
+            Ordering::Less
+        );
+        assert_eq!(
+            Decimal::new(-2, 0).compare(Decimal::new(-10, 0)),
+            Ordering::Greater
+        );
+        assert_eq!(
+            Decimal::new(15, 1).compare(Decimal::new(150, 2)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            Decimal::new(0, 0).compare(Decimal::new(0, 3)),
+            Ordering::Equal
+        );
+        assert_eq!(
+            Decimal::new(-1, 0).compare(Decimal::new(1, 0)),
+            Ordering::Less
+        );
+        assert_eq!(Decimal::from_text("+12.340").unwrap().to_string(), "12.34");
+        assert_eq!(Decimal::from_text("-.5").unwrap().to_string(), "-0.5");
+        assert_eq!(Decimal::from_text("7.").unwrap().to_string(), "7");
+        for bad in [
+            "",
+            "-",
+            ".",
+            "1a",
+            "1.2.3",
+            "9999999999999999999999999999999999999999",
+        ] {
+            assert!(Decimal::from_text(bad).is_none(), "{bad}");
+        }
+        assert_eq!(Decimal::new(25, 1).to_f64(), 2.5);
+        assert_eq!(Decimal::new(200, 2).to_int_exact(), Some(2));
+        assert_eq!(Decimal::new(2, -3).to_int_exact(), Some(2000));
+        assert_eq!(Decimal::new(15, 1).to_int_exact(), None);
+        assert_eq!(Decimal::new(1, -30).to_int_exact(), None);
+        // Value display/equality for every variant.
+        let values = [
+            (Value::Integer(3), "3"),
+            (Value::Decimal(Decimal::new(15, 1)), "1.5"),
+            (Value::Float(0.0), "0.0"),
+            (Value::Float(1e20), "1e20"),
+            (Value::Float(0.0000001), "1e-7"),
+            (Value::Text("hi".into()), "hi"),
+            (Value::Bool(true), "true"),
+            (Value::Unit, "()"),
+            (Value::Success(Box::new(Value::Integer(1))), "success(1)"),
+            (
+                Value::Failure(Box::new(Value::Text("no".into()))),
+                "failure(no)",
+            ),
+            (Value::Some(Box::new(Value::Integer(2))), "some(2)"),
+            (Value::None, "none"),
+            (Value::Angle(std::f64::consts::PI), "180.0 degrees"),
+            (
+                Value::List(Arc::new(vec![Value::Integer(1), Value::Integer(2)])),
+                "[1, 2]",
+            ),
+            (Value::List(Arc::new(vec![])), "[]"),
+            (
+                Value::Map(vec![(Value::Text("a".into()), Value::Integer(1))]),
+                "{ a: 1 }",
+            ),
+            (Value::Map(vec![]), "{ }"),
+            (
+                Value::Record("P".into(), vec![("x".into(), Value::Integer(1))]),
+                "P { x: 1 }",
+            ),
+            (Value::Duration(2000), "2 seconds"),
+            (Value::Duration(1500), "1500 milliseconds"),
+        ];
+        for (value, expected) in &values {
+            assert_eq!(value.to_string(), *expected);
+            assert_eq!(value, value);
+        }
+        assert_ne!(Value::Integer(1), Value::Text("1".into()));
+        assert_ne!(
+            Value::Record("P".into(), vec![("x".into(), Value::Integer(1))]),
+            Value::Record("Q".into(), vec![("x".into(), Value::Integer(1))])
+        );
+        assert_ne!(
+            Value::Map(vec![(Value::Text("a".into()), Value::Integer(1))]),
+            Value::Map(vec![])
+        );
+        // Host defaults and StdoutHost branches (no stdin read:
+        // ask is covered via RecordingHost answers elsewhere).
+        let mut recording = RecordingHost::default();
+        assert!(!recording.allow_files());
+        assert!(recording.file_root().is_absolute() || recording.file_root().exists());
+        recording.print_line("x");
+        assert_eq!(recording.lines, vec!["x".to_string()]);
+        assert_eq!(recording.ask("?"), None);
+        let stdout = StdoutHost::default();
+        assert!(!stdout.allow_files());
+        let _ = stdout.file_root();
+        let rooted = StdoutHost {
+            allow_files: true,
+            file_root: Some(std::path::PathBuf::from("/tmp")),
+        };
+        assert!(rooted.allow_files());
+        assert_eq!(rooted.file_root(), std::path::PathBuf::from("/tmp"));
+        let mut stdout = StdoutHost::default();
+        stdout.print_line("coverage host line");
+    }
+
+    #[test]
+    fn coverage_bootstrap_interpreter_branches() {
+        fn boot(source: &str) -> (Result<(), Diagnostic>, Vec<String>) {
+            let mut host = RecordingHost::default();
+            host.answers.push_back("Jason".to_string());
+            let result = run_source_bootstrap(source, &mut host);
+            (result, host.lines)
+        }
+        let ok_cases: &[(&str, &[&str])] = &[
+            ("show(2 * 3 + 10 % 3 - 1)\nshow(7 / 2)\nshow(-(1 + 2))\nshow(not false)\n", &["6", "3.5", "-3", "true"]),
+            ("show(1 < 2)\nshow(2 <= 2)\nshow(3 > 4)\nshow(4 >= 4)\nshow(\"b\" > \"a\")\nshow(1.5 > 1)\n", &["true", "true", "false", "true", "true", "true"]),
+            ("change xs = [3, 1, 2]\nshow(sort(xs))\nshow(reverse(xs))\nshow(append(xs, 4))\nshow(length(xs))\nshow(contains(xs, 2))\nshow(xs[1])\nxs[0] = 9\nshow(xs)\n", &["[1, 2, 3]", "[2, 1, 3]", "[3, 1, 2, 4]", "3", "true", "1", "[9, 1, 2]"]),
+            ("define m = {\"a\": 1}\nshow(keys(m))\nshow(has(m, \"a\"))\nshow(put(m, \"b\", 2))\nmatch m[\"a\"] { success(v) => show(v) failure(e) => show(e) }\n", &["[a]", "true", "{ a: 1, b: 2 }", "1"]),
+            ("show(split(\"a,b\", \",\"))\nshow(join([\"a\", \"b\"], \"-\"))\nshow(trim(\"  x  \"))\nshow(upper(\"aB\"))\nshow(lower(\"aB\"))\nshow(starts_with(\"abc\", \"a\"))\nshow(ends_with(\"abc\", \"c\"))\nshow(contains(\"abc\", \"b\"))\nshow(length(\"héllo\"))\n", &["[a, b]", "a-b", "x", "AB", "ab", "true", "true", "true", "5"]),
+            ("match replace([1, 2], 1, 9) { success(v) => show(v) failure(e) => show(e) }\nshow(replace(\"aaa\", \"a\", \"b\"))\nmatch first([7, 8]) { success(v) => show(v) failure(e) => show(e) }\nmatch last([7, 8]) { success(v) => show(v) failure(e) => show(e) }\nmatch remove([7, 8], 0) { success(v) => show(v) failure(e) => show(e) }\nmatch maybe_first([5]) { some(v) => show(v) none => show(0) }\nmatch maybe_last([]) { some(v) => show(v) none => show(0) }\n", &["[1, 9]", "bbb", "7", "8", "[8]", "5", "0"]),
+            ("match power(2, 10) { success(v) => show(v) failure(e) => show(e) }\nmatch square_root(16) { success(v) => show(v) failure(e) => show(e) }\nmatch square_root(-1) { success(v) => show(v) failure(e) => show(e) }\nmatch log10(100) { success(v) => show(v) failure(e) => show(e) }\nmatch ln(e) { success(v) => show(v) failure(e) => show(e) }\nmatch exp(0) { success(v) => show(v) failure(e) => show(e) }\nshow(sin(degrees(90)))\nshow(cos(degrees(0)))\nshow(tan(degrees(0)))\nmatch asin(Float64(0)) { success(v) => show(v) failure(e) => show(e) }\nmatch acos(Float64(1)) { success(v) => show(v) failure(e) => show(e) }\nmatch atan(Float64(0)) { success(v) => show(v) failure(e) => show(e) }\nshow(round(Float64(2.6)))\nshow(floor(Float64(2.6)))\nshow(absolute(0 - 3))\nshow(percent(50))\nshow(in_degrees(degrees(45)))\nshow(in_radians(radians(Float64(1))))\n", &["1024.0", "4.0", "cannot take the square root of a negative number", "2.0", "1.0", "1.0", "1.0", "1.0", "0.0", "0.0 degrees", "0.0 degrees", "0.0 degrees", "3.0", "2.0", "3.0", "0.5", "45.0", "1.0"]),
+            ("match parse_int(\"42\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_int(\"x\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\"1.25\") { success(v) => show(v) failure(e) => show(e) }\nmatch parse_decimal(\"x\") { success(v) => show(v) failure(e) => show(e) }\nshow(text(42))\nshow(text(true))\nshow(Int(Decimal(3)))\nshow(Float64(3))\nshow(Decimal(Float64(1.5)))\n", &["42", "that is not a whole number I can read", "1.25", "that is not a number I can read", "42", "true", "3", "3.0", "1.5"]),
+            ("record P { x: Int, y: Int }\nchange p = P { x: 1, y: 2 }\np.x = 9\nshow(p)\nshow(p.y)\nmatch p { P { x: a, y: b } => show(a + b) }\n", &["P { x: 9, y: 2 }", "2", "11"]),
+            ("define double = function(n: Int) -> Int { n * 2 }\ndefine xs = [1, 2, 3]\nchange total = 0\nfor each x in xs { total = total + double(x) }\nshow(total)\nchange i = 0\nwhile i < 5 { i = i + 1\n if i == 3 { continue }\n if i == 5 { break }\n show(i) }\n", &["12", "1", "2", "4"]),
+            ("function classify(n: Int) -> Text { if n > 0 { return \"pos\" } else if n < 0 { return \"neg\" } else { return \"zero\" }\n \"zero\" }\nshow(classify(1))\nshow(classify(0 - 1))\nshow(classify(0))\n", &["pos", "neg", "zero"]),
+            ("match ask(\"Name: \") { success(v) => show(v) failure(e) => show(e) }\nmatch ask(\"Again: \") { success(v) => show(v) failure(e) => show(e) }\n", &["Jason", "input ended"]),
+            ("show(seconds(2))\nshow(milliseconds(250))\nwait(milliseconds(1))\nshow(\"waited\")\n", &["2 seconds", "250 milliseconds", "waited"]),
+            ("use stdlib text\nuse stdlib collections\nshow(text.shout(\"hi\"))\nshow(collections.sum_list([1, 2, 3]))\n", &["HI!", "6"]),
+        ];
+        for (source, expected) in ok_cases {
+            let (result, lines) = boot(source);
+            assert!(result.is_ok(), "{source}: {result:?}");
+            assert_eq!(lines, *expected, "{source}");
+        }
+        // Runtime (not checker) error branches.
+        for source in [
+            "show(1 / 0)\n",
+            "show(9223372036854775807 + 1)\n",
+            "define xs = [1]\nshow(xs[5])\n",
+            "change xs = [1]\nxs[5] = 2\n",
+            "show(Int(1.5))\n",
+            "while true { }\n",
+            "function f(n: Int) -> Int { f(n + 1) }\nshow(f(0))\n",
+        ] {
+            let (result, _) = boot(source);
+            assert!(result.is_err(), "{source}");
+        }
+        // Module loader branches: namespace, public define,
+        // missing module, cycle.
+        let loader = |name: &str| {
+            match name {
+            "helpers.tc" => Some(
+                "public define limit = 10\npublic function double(n: Int) -> Int { n * 2 }\nfunction secret() -> Int { 1 }\n"
+                    .to_string(),
+            ),
+            "cycle.tc" => Some("use \"cycle.tc\"\n".to_string()),
+            _ => None,
+        }
+        };
+        let mut host = RecordingHost::default();
+        let result = run_source_bootstrap_with_loader(
+            "use \"helpers.tc\" as helpers\nshow(helpers.double(helpers.limit))\n",
+            &mut host,
+            &loader,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines, vec!["20".to_string()]);
+        for source in [
+            "use \"missing.tc\"\nshow(1)\n",
+            "use \"cycle.tc\"\nshow(1)\n",
+        ] {
+            let mut host = RecordingHost::default();
+            assert!(
+                run_source_bootstrap_with_loader(source, &mut host, &loader).is_err(),
+                "{source}"
+            );
+        }
+        // Deterministic execute path directly.
+        let program = load_program(
+            "function work() -> Int { 42 }\ndefine task = prepare work()\nstart task\nmatch await task { success(v) => show(v) failure(e) => show(e) }\n",
+            &|_| None,
+        )
+        .expect("load");
+        let mut host = RecordingHost::default();
+        assert!(execute_deterministic(&program, &mut host).is_ok());
+        assert_eq!(host.lines, vec!["42".to_string()]);
+        let mut host = RecordingHost::default();
+        assert!(execute(&program, &mut host).is_ok());
+    }
+
+    #[test]
+    fn coverage_sandbox_files_async_and_closures() {
+        // sandbox_path branches directly.
+        let dir = std::env::temp_dir().join(format!("tango-cov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        std::fs::write(dir.join("sub/note.txt"), "hello").expect("write");
+        assert!(sandbox_path(&dir, "sub/note.txt").is_some());
+        assert!(sandbox_path(&dir, "./sub/note.txt").is_some());
+        assert!(sandbox_path(&dir, "new.txt").is_some());
+        for bad in [
+            "",
+            "../escape.txt",
+            "/abs.txt",
+            "a\\b.txt",
+            "C:drive.txt",
+            ".",
+            "..",
+        ] {
+            assert!(sandbox_path(&dir, bad).is_none(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", dir.join("link")).expect("symlink");
+            assert!(sandbox_path(&dir, "link/passwd").is_none());
+        }
+        assert!(memory_limit_message("list", Limits::BOOTSTRAP).contains("1000000"));
+
+        // File built-ins through a granting host, and denied
+        // through RecordingHost.
+        struct FileHost {
+            lines: Vec<String>,
+            root: std::path::PathBuf,
+        }
+        impl Host for FileHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn allow_files(&self) -> bool {
+                true
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        let mut host = FileHost {
+            lines: Vec::new(),
+            root: dir.clone(),
+        };
+        let result = run_source_bootstrap(
+            "allow files\nmatch write_file(\"out.txt\", \"one\") { success(v) => show(v) failure(e) => show(e) }\nmatch append_file(\"out.txt\", \"two\") { success(v) => show(v) failure(e) => show(e) }\nmatch read_file(\"out.txt\") { success(v) => show(v) failure(e) => show(e) }\nshow(file_exists(\"out.txt\"))\nshow(file_exists(\"missing.txt\"))\nmatch read_file(\"missing.txt\") { success(v) => show(v) failure(e) => show(\"missing\") }\nmatch read_file(\"../escape.txt\") { success(v) => show(v) failure(e) => show(\"denied\") }\n",
+            &mut host,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            host.lines,
+            vec!["saved", "saved", "onetwo", "true", "false", "missing", "denied"]
+        );
+        let mut host = RecordingHost::default();
+        let result = run_source_bootstrap(
+            "match read_file(\"out.txt\") { success(v) => show(v) failure(e) => show(\"no consent\") }\n",
+            &mut host,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines, vec!["no consent".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Closures, try, interpolation, deterministic timers/tasks.
+        fn boot(source: &str) -> (Result<(), Diagnostic>, Vec<String>) {
+            let mut host = RecordingHost::default();
+            let result = run_source_bootstrap(source, &mut host);
+            (result, host.lines)
+        }
+        let (result, lines) = boot(
+            "define base = 10\ndefine add = function(n: Int) -> Int { n + base }\nshow(add(5))\ndefine name = \"Jason\"\nshow(\"hi {name} {{ok}} {1 + 2}\")\nfunction parse(flag: Bool) -> Result<Int, Text> { if flag { return success(3) }\n failure(\"bad\") }\nfunction use_it(flag: Bool) -> Result<Int, Text> { define v = try parse(flag)\n success(v * 2) }\nmatch use_it(true) { success(v) => show(v) failure(e) => show(e) }\nmatch use_it(false) { success(v) => show(v) failure(e) => show(e) }\n",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines, vec!["15", "hi Jason {ok} 3", "6", "bad"]);
+
+        let program = load_program(
+            "change ticks = 0\ndefine ticker = when every(milliseconds(10)) { ticks = ticks + 1\n show(ticks) }\nwait(milliseconds(35))\nstop ticker\ndefine later = when after(milliseconds(5)) { show(\"later\") }\nwait(milliseconds(10))\nfunction work() -> Int { 7 }\ndefine task = prepare work()\nstart task\nmatch await task { success(v) => show(v) failure(e) => show(e) }\ndefine stopped = prepare work()\nstop stopped\nmatch await stopped { success(v) => show(v) failure(e) => show(\"stopped\") }\n",
+            &|_| None,
+        )
+        .expect("load");
+        let mut host = RecordingHost::default();
+        let result = execute_deterministic(&program, &mut host);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.lines, vec!["1", "2", "3", "later", "7", "stopped"]);
     }
 }
