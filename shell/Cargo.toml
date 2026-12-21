@@ -19,4 +19,4 @@ jni = "0.21"
 [package.metadata.android]
 package = "uk.tangocode.shell"
 apk_name = "tangocode-shell"
-version = "1.4.0"
+version = "1.4.1"
