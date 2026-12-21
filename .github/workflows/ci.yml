@@ -139,12 +139,16 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-30" "platforms;android-34" "build-tools;30.0.3" "build-tools;34.0.0" "ndk;25.2.9519653"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/25.2.9519653"
-          cargo apk build --lib --manifest-path shell/Cargo.toml
+          # Release native lib: since 1.4.0 taps run meta-circularly,
+          # a debug .so takes seconds per tap on device (ANR/crash).
+          cargo apk build --lib --release --manifest-path shell/Cargo.toml
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
-          cp shell/target/aarch64-linux-android/debug/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
+          cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
           echo "== own Android host (no wry/tao) =="
           grep -q "class MainActivity : AppCompatActivity" shell/android/app/src/main/java/uk/tangocode/shell/MainActivity.kt
           grep -q "loadDataWithBaseURL" shell/android/app/src/main/java/uk/tangocode/shell/MainActivity.kt
+          grep -q "newSingleThreadExecutor" shell/android/app/src/main/java/uk/tangocode/shell/MainActivity.kt
+          grep -q "pendingDrag" shell/android/app/src/main/java/uk/tangocode/shell/MainActivity.kt
           if grep -rq "WryActivity" shell/android/app/src/main/java/; then echo "WryActivity must be gone"; exit 1; fi
           nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "Java_uk_tangocode_shell_MainActivity_nativeTap"
           nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "Java_uk_tangocode_shell_MainActivity_nativeStart"
