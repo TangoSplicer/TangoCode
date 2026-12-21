@@ -16,3 +16,40 @@ public function text(x: Int, y: Int, words: Text, colour: Text) -> Text {
 }
 public function beep(frequency: Int) -> Text { "beep {frequency}" }
 public function frame(commands: Text) -> Text { "draw:{commands}" }
+
+# Camera basics: centre a world point, clamped to the world.
+public function camera_x(centre: Int, world_width: Int, view_width: Int) -> Int {
+  change camera = centre - Int((view_width - view_width % 2) / 2)
+  if camera < 0 { camera = 0 }
+  if camera > world_width - view_width { camera = world_width - view_width }
+  if camera < 0 { camera = 0 }
+  camera
+}
+public function screen_x(world_x: Int, camera: Int) -> Int { world_x - camera }
+
+# Sprites are named, validated draw-command groups (no image
+# assets yet). Frame changes legs/gem shine for animation.
+public function sprite(x: Int, y: Int, kind: Text, frame: Int) -> Text {
+  if kind == "knight" {
+    change leg = 0
+    if frame % 2 == 1 { leg = 5 }
+    return rectangle(x + 5, y + 12, 14, 16, "blue") + ";" + circle(x + 12, y + 8, 8, "gray") + ";" + rectangle(x + 3 + leg, y + 28, 18 - leg, 8, "black") + ";" + rectangle(x + 19, y + 14, 12, 3, "white")
+  }
+  if kind == "goblin" {
+    change leg = 0
+    if frame % 2 == 1 { leg = 4 }
+    return circle(x + 14, y + 9, 9, "green") + ";" + rectangle(x + 5, y + 16, 18, 12, "red") + ";" + rectangle(x + 4 + leg, y + 28, 20 - leg, 8, "black")
+  }
+  if kind == "tree" {
+    return rectangle(x + 16, y + 42, 10, 42, "orange") + ";" + circle(x + 21, y + 30, 30, "green")
+  }
+  if kind == "gem" {
+    change shine = "blue"
+    if frame % 2 == 1 { shine = "yellow" }
+    return circle(x + 8, y + 8, 8, shine)
+  }
+  if kind == "banner" {
+    return rectangle(x, y, 6, 100, "gray") + ";" + rectangle(x + 6, y + 4, 48, 28, "red")
+  }
+  rectangle(x, y, 8, 8, "white")
+}
