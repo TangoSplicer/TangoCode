@@ -91,3 +91,13 @@ from that measured run and driver.rs baselined then. Until
 then coverage for 1.4.0 is unverified, not claimed.
 
 Coverage-gate fix (21 Dec 2026): lib.rs floors addressed by tests, baseline unchanged — 3 new tests cover Decimal/Value/Host units, bootstrap interpreter branches, sandbox/file built-ins and deterministic async. Gate re-measure owed in CI; local instrumented meta suite was pathological on the build VM and was killed, so no local percentage is claimed.
+
+Syntax coverage fix (21 Dec 2026): tango-syntax floors
+addressed by tests, baseline unchanged — 3 new table tests
+(diagnostic/op/type/span units; valid constructs incl.
+public record, Option/Task/Map/Result/namespace types,
+prepare/start/stop/await/try, match block/record/namespace
+patterns; 60+ error branches and deep not/call TC006).
+Syntax-only local measure: 96.4% lines / 95.0% regions
+(39 tests), above the 83.8/85.9 floors before other crates'
+tests contribute. Full gate re-measure owed in CI.
