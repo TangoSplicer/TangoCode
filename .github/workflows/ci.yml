@@ -98,6 +98,11 @@ jobs:
     # fresh install (uninstall first) is needed; the log says so
     # loudly. Partial secrets fail the build rather than silently
     # falling back. Never commit a key or password.
+    # cargo-apk --release (1.4.1) separately demands a release
+    # signing key even though its APK is discarded (only the
+    # release .so is copied into the Gradle APK). It gets a
+    # throwaway runner keystore below; the shipped APK is still
+    # signed by Gradle exactly as above.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -141,6 +146,26 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/25.2.9519653"
           # Release native lib: since 1.4.0 taps run meta-circularly,
           # a debug .so takes seconds per tap on device (ANR/crash).
+          # cargo-apk release signing: the release profile refuses
+          # to build without a keystore (MissingReleaseKey), but
+          # its APK is intermediate only — discarded, never
+          # uploaded; only the release .so is copied below and
+          # Gradle signs the shipped APK (TANGO_* secrets, or the
+          # loud ephemeral-debug fallback; partial secrets already
+          # failed above). So cargo-apk gets a throwaway keystore
+          # generated on the runner. Deliberately NOT Jason's real
+          # keystore: cargo-apk only takes a store password (no
+          # alias/key password), so wiring the real key could fail
+          # if its key password differs, and the real key should
+          # not be handed to a tool whose output is thrown away.
+          # "android" here is the standard throwaway debug
+          # password, not a secret.
+          rm -f "$RUNNER_TEMP/cargo-apk-throwaway.keystore"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/cargo-apk-throwaway.keystore" -storetype PKCS12 -alias throwaway -keyalg RSA -keysize 2048 -validity 1 -storepass android -keypass android -dname "CN=TangoCode CI intermediate, O=TangoCode, C=GB"
+          chmod 600 "$RUNNER_TEMP/cargo-apk-throwaway.keystore"
+          export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/cargo-apk-throwaway.keystore"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
+          echo "SIGNING: cargo-apk intermediate APK uses a throwaway runner keystore (discarded); shipped APK signing is Gradle's, unchanged."
           cargo apk build --lib --release --manifest-path shell/Cargo.toml
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
