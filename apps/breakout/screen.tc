@@ -11,6 +11,8 @@ change score = 0
 change lives = 3
 change playing = false
 change pending_beep = 0
+change brick_commands = ""
+change bricks_dirty = true
 change bricks: List<Int> = []
 change setup_i = 0
 while setup_i < 24 {
@@ -26,6 +28,7 @@ function reset_game() -> Unit {
   ball_dy = -4
   paddle_x = 145
   bricks = []
+  bricks_dirty = true
   change i = 0
   while i < 24 {
     bricks = append(bricks, 1)
@@ -33,18 +36,27 @@ function reset_game() -> Unit {
   }
 }
 function draw() -> Unit {
-  change commands = game.clear("black")
-  change row = 0
-  while row < 4 {
-    change col = 0
-    while col < 6 {
-      if bricks[row * 6 + col] == 1 {
-        commands = commands + ";" + game.rectangle(10 + col * 58, 50 + row * 24, 52, 18, "orange")
+  # Brick commands are cached: rebuilding 24 rectangles and
+  # concatenating them every frame is the expensive part when
+  # the program itself runs meta-circularly (1.4.1). Rebuild
+  # only after a brick breaks or the game resets; the draw
+  # line produced is identical.
+  if bricks_dirty {
+    brick_commands = ""
+    change row = 0
+    while row < 4 {
+      change col = 0
+      while col < 6 {
+        if bricks[row * 6 + col] == 1 {
+          brick_commands = brick_commands + ";" + game.rectangle(10 + col * 58, 50 + row * 24, 52, 18, "orange")
+        }
+        col = col + 1
       }
-      col = col + 1
+      row = row + 1
     }
-    row = row + 1
+    bricks_dirty = false
   }
+  change commands = game.clear("black") + brick_commands
   commands = commands + ";" + game.rectangle(paddle_x, 450, 70, 10, "white")
   commands = commands + ";" + game.circle(ball_x, ball_y, 8, "yellow")
   commands = commands + ";" + game.text(10, 25, "Score {score} Lives {lives}", "white")
@@ -81,7 +93,7 @@ function step() -> Unit {
     pending_beep = 660
   }
   change row = 0
-  while row < 4 {
+  while row < 4 and ball_y >= 42 and ball_y <= 158 {
     change col = 0
     while col < 6 {
       define index = row * 6 + col
@@ -89,6 +101,7 @@ function step() -> Unit {
       define brick_y = 50 + row * 24
       if bricks[index] == 1 and ball_x >= brick_x and ball_x <= brick_x + 52 and ball_y >= brick_y and ball_y <= brick_y + 18 {
         bricks[index] = 0
+        bricks_dirty = true
         score = score + 10
         ball_dy = 0 - ball_dy
         pending_beep = 880
