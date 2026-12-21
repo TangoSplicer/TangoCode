@@ -184,7 +184,47 @@ Stdlib and tooling gaps the audit named, smallest first.
   consider multi-error reporting for `tango check` if beginners
   trip on fix-one-rerun cycles. Wording stays one plain sentence.
 
-## Phase 4 — 2D games, widened (v1.4)
+## Phase 4 — complete switch-over (Jason, 21 Dec 2026)
+
+Jason shifted the old Phase 4 onwards later and ordered the
+switch-over completed now: the TangoCode front end, checker and
+runtime (`tools/runtime.tc`, containing the lexer/parser/checker
+copies) actually run user programs; Rust shrinks to a thin host.
+Rust does not reach zero (ADR 0013): the bootstrap interpreter
+executes the embedded TangoCode runtime, and the host keeps
+process/filesystem/terminal edges, the file sandbox and consent,
+module-source supply, timers/threads behind async, and the
+shell/WebView/JNI/signing boundary. No Rust fallback runs a user
+program.
+
+- [x] **Runtime completeness**: modules/stdlib loading with
+  privacy/namespaces/attribution, Float64/Angle/Duration and the
+  maths builtins, host `ask`/files, async `prepare/start/stop/
+  await` and `when`, session taps — no `TC109` unsupported paths
+  for the supported language.
+- [x] **Host protocol**: bundle/module supply, framed output and
+  structured diagnostics (file/line/col/message, exit codes),
+  user ask/file forwarding with consent and sandbox enforced
+  host-side, persistent session tap loop.
+- [x] **Entry points switched**: `tango run/check` and every CLI
+  path that runs a user program, plus shell `Session`
+  (calculator/Breakout), go through the TangoCode runtime.
+- [x] **Caps and performance stated honestly**: interpreted caps
+  match the Rust-era limits; host limits for the embedded
+  runtime are scaled so they do not bind first; meta-circular
+  speed measured (startup, loop, append, Breakout frame) and
+  recorded, not claimed away.
+- [x] **Full testing**: corpus execution through the TangoCode
+  runtime (examples/apps/stdlib/tools), parity tables grown for
+  modules/float/host/async/session/diagnostics, existing core +
+  shell suites, coverage gate, fuzz/property kept.
+
+Implemented locally 1.4.0 (ADR 0034); CI + Jason Termux/APK owed before tagging. Exit gate: a user program's parse, check and execution are all
+TangoCode; Rust code paths that ran user programs are bootstrap
+only and named as such; CI green and Jason device-verified
+(Termux + APK, shell touched).
+
+## Phase 5 — 2D games, widened (later; was Phase 4)
 
 Breakout proved the canvas boundary; this phase makes 2D a real
 scope, not one proof. Game logic stays in TangoCode; the shell
@@ -206,7 +246,7 @@ and each slice that touches the shell gets Jason's APK check.
   simple rigid-body motion, save/load of game state through the
   `allow files` sandbox.
 - [ ] **Sound**: beyond `beep` — tone sequences/effects with
-  validated parameters; sampled audio waits for assets (Phase 6).
+  validated parameters; sampled audio waits for assets (Phase 7).
 - [ ] **Proof games**: at least two more genres end-to-end on
   Android (e.g. top-down or platformer and a puzzle game) with
   frame-time numbers recorded; a game that only runs in tests
@@ -216,7 +256,7 @@ Exit gate: a new 2D game can be written in TangoCode alone —
 loop, input, drawing, physics, sound, save — and runs on the
 phone at a measured, stated frame rate.
 
-## Phase 5 — developer experience (v1.5)
+## Phase 6 — developer experience (later; was Phase 5)
 
 - [ ] **LSP** on the TangoCode front end + checker (diagnostics,
   hover types, go-to-definition) once both are parity-proven —
@@ -229,7 +269,7 @@ phone at a measured, stated frame rate.
 - [ ] **Guide refresh**: guide v0.4 from the frozen spec + whatever
   Phases 1–3 changed; examples all CI-run as now.
 
-## Phase 6 — assets, performance and v2 candidates
+## Phase 7 — assets, performance and v2 candidates (later; was Phase 6)
 
 ### Assets and asset management (later, by design)
 
@@ -258,7 +298,7 @@ asset system serves real games instead of guessing:
 - [ ] **Bytecode VM** if frame/benchmark numbers demand it
   (Breakout is a 20fps timer slice today; measure before claiming
   60fps headroom or needing a VM).
-- [ ] **3D** only after the Phase 4 2D scope is genuinely good
+- [ ] **3D** only after the Phase 5 2D scope is genuinely good
   and measured; its own ADR and proof gate.
 - [ ] **User generics / overloads / dynamic objects (`?.`)**: parked
   since before 1.0; each needs its own ADR and real-code demand,
@@ -283,9 +323,9 @@ or a named trigger. New opens get a row here the day they appear.
 | Packages/registry | Phase 3, only if scale proof demands |
 | Private-function inference deferred (ADR 0024) | Phase 3 revisit |
 | First-error-only diagnostics | Phase 3 polish |
-| No LSP/debugger; formatter blank-lines only | Phase 5 |
-| Bytecode/native/JIT/hot reload/AI-native compilation | Phase 6, measured demand only |
-| User generics/overloads/dynamic objects (`?.`) | Phase 6, own ADR + real-code demand |
+| No LSP/debugger; formatter blank-lines only | Phase 6 |
+| Bytecode/native/JIT/hot reload/AI-native compilation | Phase 7, measured demand only |
+| User generics/overloads/dynamic objects (`?.`) | Phase 7, own ADR + real-code demand |
 | Keystore/password backup unconfirmed (Jason; never in chat) | Standing — losing it ends update-over installs |
 | CLA parked (Jason, 13 Dec); MIT now, money later | Standing — flag before any outside contribution |
 | Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |

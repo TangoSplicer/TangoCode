@@ -79,3 +79,13 @@ separately.
    session reset are tested; total-heap budget does not
    exist (per-value caps only, threat model). Accepted,
    named.
+
+## 1.4.0 switch-over note (21 Dec 2026)
+
+New file `crates/tango-runtime/src/driver.rs` (~1,900 lines
+incl. 15 driver unit tests) is not yet in the baseline above:
+the coverage gate was not re-measured for 1.4.0 locally
+(meta-circular suite; CLI tests alone 26m36s release on the
+build VM). CI runs the gate on push; floors must be raised
+from that measured run and driver.rs baselined then. Until
+then coverage for 1.4.0 is unverified, not claimed.
