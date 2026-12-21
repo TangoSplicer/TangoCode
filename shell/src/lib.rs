@@ -196,13 +196,15 @@ impl tango_runtime::Host for CaptureHost {
     }
 }
 
-/// Run work on a 32 MiB stack, like `tango_runtime::run_source`.
-/// Session start/tap execute interpreter code whose frames
-/// overflowed default stacks on ARM64/Windows in CI #43, and
-/// Android's JavaBridge thread (where @JavascriptInterface IPC
-/// arrives) has a small stack: a stack overflow there is a
-/// native crash catch_unwind cannot catch. Returns None if the
-/// thread cannot spawn or panics.
+/// Run work on a 32 MiB stack. A `Session` now runs the
+/// program in TangoCode (`tools/runtime.tc`) on the driver's
+/// own big-stack thread, so interpreter frames no longer
+/// execute here; this still protects the caller side
+/// (channel/host code, page generation) on Android's
+/// JavaBridge thread (where @JavascriptInterface IPC
+/// arrives), whose small stack made a stack overflow a
+/// native crash catch_unwind cannot catch (CI #43). Returns
+/// None if the thread cannot spawn or panics.
 fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -224,7 +226,18 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
     let mut host = CaptureHost::default();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         on_big_stack(|| match session.as_mut() {
-            Some(session) => session.tap(label, &mut host).map_err(|d| format!("{d:?}")),
+            Some(session) => {
+                // A poisoned session (watchdog/protocol
+                // failure, or the program ended in error)
+                // cannot tap again; the clear key the error
+                // line tells the user to press resets it
+                // first, so that instruction actually works.
+                if label == "C" && session.is_poisoned() {
+                    session.reset(&mut host).map_err(|d| format!("{d:?}"))?;
+                    host.lines.clear();
+                }
+                session.tap(label, &mut host).map_err(|d| format!("{d:?}"))
+            }
             None => Err("program did not start".to_string()),
         })
     }));
