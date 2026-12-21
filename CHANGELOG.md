@@ -14,6 +14,11 @@
   info); 1.4.1 ships the release library (optimised, no debug
   info). Nothing was removed from the app.
 
+- Coverage gate: tango-syntax floors met by 3 new table tests
+  (diagnostic/op/type/span units, 24 valid constructs, 60+ error
+  branches incl. deep not/call bounds), floors not lowered.
+  Syntax alone measures 96.4% lines / 95.0% regions locally.
+
 ## 1.4.1 — APK responsiveness fix (Jason device report 21 Dec)
 - Root cause batch: CI shipped a DEBUG native library (`cargo apk build` without `--release`, debug .so copied into the APK); harmless when Rust ran programs, seconds-per-tap once 1.4.0 made taps meta-circular. CI now builds/copies the release .so, with guards.
 - cargo-apk `--release` demands a release signing key even though its APK is discarded (only the .so is copied into the Gradle APK). CI generates a throwaway runner keystore for cargo-apk (`CARGO_APK_RELEASE_KEYSTORE`/`_PASSWORD`); the shipped APK is still signed by Gradle with the TANGO_* secrets, or the loud ephemeral-debug fallback when none are set, partial secrets still fail. Jason's real keystore is deliberately not handed to cargo-apk (it only accepts a store password, no alias/key password).
