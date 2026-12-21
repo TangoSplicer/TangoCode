@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 — APK responsiveness fix (Jason device report 21 Dec)
+- Root cause batch: CI shipped a DEBUG native library (`cargo apk build` without `--release`, debug .so copied into the APK); harmless when Rust ran programs, seconds-per-tap once 1.4.0 made taps meta-circular. CI now builds/copies the release .so, with guards.
+- Android host: nativeStart/nativeTap no longer run on the UI thread (that froze load/buttons/drag and ANR-crashed). Loading page shows instantly, session work runs on one background thread, only evaluateJavascript returns to UI.
+- Frame/drag coalescing both sides: page gates frame/drag on tap acknowledgement (latest drag kept), Kotlin coalesces latest-only while busy; buttons always run. No unbounded 50ms frame queue behind a slow tap.
+- No breadcrumb file append+sync_all for frame/drag taps.
+- Session watchdog unchanged (30s start / 10s tap inactivity, poison+reset); it now bounds a background tap instead of a frozen UI.
+
 ## 1.4.0 — Complete switch-over (Phase 4; old Phase 4 onwards shifted later)
 - User programs are now parsed, checked and executed by TangoCode itself: tools/runtime.tc (lexer/parser/checker/interpreter, 9,960 lines) runs every program through the thin Rust host driver (crates/tango-runtime/src/driver.rs, ADR 0034). No Rust fallback runs a user program; Rust is bootstrap/host only (process, filesystem, sandbox/consent, module supply, timers/threads, shell/JNI).
 - Runtime completeness: modules with privacy/namespaces/diamond/per-file attribution, Float64/Angle/Duration + maths, host ask/files, async prepare/start/stop/await + when, session taps. No TC109 unsupported paths; interpreted caps match Rust-era limits, host limits scaled for the embedded runtime.
