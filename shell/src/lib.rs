@@ -740,7 +740,14 @@ mod tests {
         );
         assert!(draw_script("draw:text 10 25 white Score evil Lives 2").is_none());
         assert!(tap_script(&mut session, "drag:300").contains("fillRect"));
-        assert!(tap_script(&mut session, "frame:16").contains("fillRect(48,376,14,16)"));
+        // Hero starts at x=40 (sprite rect x+5=45) and moves
+        // 4px per fixed step, so one drag frame draws at 49.
+        // (48 was the old Breakout paddle expectation.)
+        let drag_frame = tap_script(&mut session, "frame:16");
+        assert!(
+            drag_frame.contains("fillRect(49,376,14,16)"),
+            "{drag_frame}"
+        );
         assert!(tap_script(&mut session, "up:drag").contains("fillRect"));
         assert!(tap_script(&mut session, "drag:evil").contains("fillRect"));
     }
