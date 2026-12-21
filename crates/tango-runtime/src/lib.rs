@@ -5015,6 +5015,97 @@ mod tests {
     }
 
     #[test]
+    fn emberfall_fixed_step_input_camera_sprites() {
+        // Stdlib camera/sprite words: clamped camera, transform,
+        // named sprite groups, unknown sprite safe fallback.
+        let (result, lines) = run(
+            "use stdlib game\nshow(game.camera_x(40, 1600, 360))\nshow(game.camera_x(800, 1600, 360))\nshow(game.camera_x(1590, 1600, 360))\nshow(game.screen_x(800, 620))\nshow(game.sprite(10, 20, \"knight\", 1))\nshow(game.sprite(0, 0, \"mystery\", 0))",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lines[0..4], ["0", "620", "1240", "180"]);
+        assert!(lines[4].contains("rect 15 32 14 16 blue"), "{}", lines[4]);
+        assert_eq!(lines[5], "rect 0 0 8 8 white");
+
+        let source = include_str!("../../../apps/emberfall/screen.tc");
+        let mut host = RecordingHost::default();
+        let mut game = Session::start(source, &mut host).expect("start");
+        game.tap("start", &mut host).unwrap();
+        assert!(host.lines.last().unwrap().contains("Score 0 Lives 3"));
+        game.tap("down:right", &mut host).unwrap();
+        // Fixed timestep: 8ms accumulates without moving, the
+        // next 8ms runs exactly one 16ms step (hero 40 -> 44).
+        game.tap("frame:8", &mut host).unwrap();
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 45 376 14 16 blue"));
+        game.tap("frame:8", &mut host).unwrap();
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 49 376 14 16 blue"));
+        // A 100ms stall is capped at five steps, excess dropped.
+        game.tap("frame:100", &mut host).unwrap();
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 69 376 14 16 blue"));
+        game.tap("frame:evil", &mut host).unwrap();
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 73 376 14 16 blue"));
+        // Released input stops movement; jump leaves the ground.
+        game.tap("up:right", &mut host).unwrap();
+        game.tap("frame:16", &mut host).unwrap();
+        assert!(host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 73 376 14 16 blue"));
+        game.tap("down:jump", &mut host).unwrap();
+        game.tap("frame:16", &mut host).unwrap();
+        assert!(!host
+            .lines
+            .last()
+            .unwrap()
+            .contains("rect 73 376 14 16 blue"));
+        game.tap("up:jump", &mut host).unwrap();
+        // Long held-right run: camera scrolls (hero screen x
+        // settles near centre), gems score, banner is reached.
+        game.tap("down:right", &mut host).unwrap();
+        let mut won = false;
+        let mut scored = false;
+        for _ in 0..700 {
+            game.tap("frame:16", &mut host).unwrap();
+            let line = host.lines.last().unwrap();
+            assert!(line.starts_with("draw:clear purple;"), "{line}");
+            if line.contains("Score 10") || line.contains("Score 20") {
+                scored = true;
+            }
+            if line.contains("Banner Reached") {
+                won = true;
+                break;
+            }
+        }
+        assert!(scored, "gem should be collected on the run");
+        assert!(
+            won,
+            "banner should be reached: {}",
+            host.lines.last().unwrap()
+        );
+        // Start after winning resets score/lives/camera.
+        game.tap("start", &mut host).unwrap();
+        let reset = host.lines.last().unwrap();
+        assert!(reset.contains("Score 0 Lives 3"), "{reset}");
+        assert!(reset.contains("rect 45 376 14 16 blue"), "{reset}");
+    }
+
+    #[test]
     fn screen_words_escape_html() {
         let (result, lines) = run(
             "use stdlib screen\nshow(screen.heading(\"<script>alert(1)</script>\"))\nshow(screen.paragraph(\"Fish & \\\"chips\\\" <b>\"))\nshow(screen.button(\"<script>\"))\nshow(screen.button(\"it's\"))\nshow(screen.page(\"<script>\", screen.paragraph(\"hi\")))",
