@@ -31,8 +31,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var destroyed = false
     private var pendingFrameMs = 0
     private var pendingDrag: String? = null
+    private var consentQueued = false
+    private var suppressCoalescible = false
 
-    external fun nativeStart(): String?
+    external fun nativeStart(filesDir: String): String?
     external fun nativeTap(label: String): String?
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -52,8 +54,9 @@ class MainActivity : AppCompatActivity() {
             "text/html", "utf-8", null
         )
         worker.execute {
+            val filesDirPath = applicationContext.filesDir.absolutePath
             val html = try {
-                nativeStart() ?: "<h1>Emberfall</h1><p>Something went wrong</p>"
+                nativeStart(filesDirPath) ?: "<h1>Emberfall</h1><p>Something went wrong</p>"
             } catch (e: Throwable) {
                 "<h1>Emberfall</h1><p>Something went wrong</p>"
             }
@@ -82,6 +85,15 @@ class MainActivity : AppCompatActivity() {
     private fun submitTap(label: String) {
         if (destroyed) return
         synchronized(lock) {
+            if (label.startsWith("consent:")) {
+                if (consentQueued) return
+                consentQueued = true
+                suppressCoalescible = true
+                pendingFrameMs = 0
+                pendingDrag = null
+            }
+            if (label == "start") suppressCoalescible = false
+            if (suppressCoalescible && isCoalescible(label)) return
             if (inFlight > 0 && isCoalescible(label)) {
                 // Latest wins; stale frames/drags are dropped,
                 // not queued behind a slow tap.
@@ -114,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         // Drain one coalesced tap, frame before drag (1.4.2).
         val next: String?
         synchronized(lock) {
+            if (label.startsWith("consent:")) consentQueued = false
             // A coalesced tap takes over this tap's in-flight
             // slot; only decrement when nothing replaces it.
             // Queued buttons keep inFlight > 0, so frame/drag
