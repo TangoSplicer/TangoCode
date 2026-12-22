@@ -1,6 +1,15 @@
 # Changelog
 
-## 1.6.1 — in progress (A1-A4 fix batch, local, not pushed/tagged)
+## 1.6.1 — in progress (A1-A4 fix batch; CI #603 APK fix local, not tagged)
+- CI #603 Android APK failure (head 692da86, all other jobs
+  green, signing consistent): pushed workflow called Gradle
+  release task, exit 2. Local ci.yml already said
+  assembleDebug — pushed/local drift, exact release-task
+  failure line unverified without log. Fix: shipped route
+  reaffirmed assembleDebug + release .so (proven), workflow
+  guard fails if release task reappears, release build type
+  signing kept but documented untested/not shipped, stale
+  shell/android/README (WryActivity/calculator) rewritten.
 - A1 records: CURRENT-STATE/reference/REVIEW-PROTOCOL,
   README, roadmap register/Phase 5 status, ADR 0030/0031/
   0033 accepted/verified, new ADR 0035 (Phase 5 game stdlib;
