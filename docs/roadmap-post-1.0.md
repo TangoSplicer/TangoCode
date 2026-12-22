@@ -290,15 +290,16 @@ and each slice that touches the shell gets Jason's APK check.
 - [~] **Input**: held buttons, keyboard, mouse/touch drag
   landed slice 1; multi-touch and gamepad where the host
   allows, and `when`-style input events, still owed.
-- [~] **Drawing**: sprite groups/animation and clamped
-  scrolling camera landed slice 1; tilemaps, zoom, layers,
+- [~] **Drawing**: sprite groups/animation, clamped
+  scrolling camera and tilemaps landed; zoom, layers,
   particles, text/fonts, more shapes still owed.
-- [ ] **World**: scenes/screens, entities and state management,
-  collision detection/response built on the Phase 3 physics maths,
-  simple rigid-body motion, save/load of game state through the
-  `allow files` sandbox.
-- [ ] **Sound**: beyond `beep` — tone sequences/effects with
-  validated parameters; sampled audio waits for assets (Phase 8).
+- [~] **World**: reusable scenes/entities/tilemap/collision/
+  save words landed in `stdlib/game.tc` (1.6.0) with Emberfall
+  rebuilt on them; simple rigid-body motion and shell save
+  consent/root (APK save currently denied gracefully) owed.
+- [~] **Sound**: tone sequences/effects with validated
+  parameters landed (1.6.0, shell spaces notes); sampled
+  audio waits for assets (Phase 8).
 - [~] **Proof games**: Emberfall side-scroller slice 1 built;
   Jason Android proof + frame-time numbers owed, then a second
   genre (e.g. puzzle). A game that only runs in tests does
