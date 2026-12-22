@@ -25,12 +25,40 @@ show(game.tilemap_solid_at(level, 40, 50, 50))
 show(game.tilemap_draw(level, 40, 0, 0, 160, 120))
 
 show(game.sound_effect("coin"))
+
+define sparks = game.burst(100, 50, 100, "yellow")
+show(length(sparks))
+define stepped = game.particles_step(sparks, 1)
+show(length(stepped))
+show(stepped[0].x)
+show(stepped[0].y)
+show(stepped[0].vy)
+show(stepped[0].life)
+show(length(game.particles_add(sparks, sparks)))
+show(game.particles_draw([game.particle(10, 20, 1, 2, 20, "pink")], 3))
+
 match game.save_text(["score", "lives"], [40, 2]) {
   success(saved) => {
+    show(saved)
+    show(game.save_ok(saved))
+    show(game.save_ok(saved + "x"))
     match game.save_value(saved, "score") {
       some(score) => show(score)
       none => show("no score")
     }
   }
+  failure(problem) => show(problem)
+}
+show(game.save_ok("tango-save-1\nscore=40"))
+match game.save_value("tango-save-1\nscore=40", "score") {
+  some(score) => show(score)
+  none => show("no score")
+}
+match game.save_slot_file(2) {
+  success(file) => show(file)
+  failure(problem) => show(problem)
+}
+match game.save_slot_file(9) {
+  success(file) => show(file)
   failure(problem) => show(problem)
 }
