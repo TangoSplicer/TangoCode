@@ -195,7 +195,9 @@ jobs:
           export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/cargo-apk-throwaway.keystore"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
           echo "SIGNING: cargo-apk intermediate APK uses a throwaway runner keystore (discarded); shipped APK signing is Gradle's, unchanged."
-          cargo apk build --lib --release --locked --manifest-path shell/Cargo.toml
+          # cargo-apk has no --locked flag (CI #603/#607 exit 2); shell lock
+          # is enforced by the --locked check/test steps above.
+          cargo apk build --lib --release --manifest-path shell/Cargo.toml
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
           echo "== own Android host (no wry/tao) =="
