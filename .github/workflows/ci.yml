@@ -216,6 +216,19 @@ jobs:
           gradle wrapper --gradle-version 8.7 --distribution-type bin --gradle-distribution-sha256-sum 544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d -p shell/android
           grep -q 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip' shell/android/gradle/wrapper/gradle-wrapper.properties
           grep -q 'distributionSha256Sum=544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d' shell/android/gradle/wrapper/gradle-wrapper.properties
+          # Shipped APK route (proven since 0.94.0, reaffirmed
+          # after CI #603): Gradle assembleDebug containing the
+          # RELEASE .so copied above, signed by Gradle with the
+          # TANGO_* keystore (or loud ephemeral-debug fallback;
+          # partial secrets failed in Prepare signing). The
+          # Gradle release build type is NOT the shipped route:
+          # it is untested in CI (review 22 Dec: assembleDebug
+          # only) and CI #603 failed exit 2 when the pushed
+          # workflow called the release task at head 692da86.
+          # Do not switch the shipped artefact to the release
+          # build type without its own slice + device proof.
+          # Guard against silent drift back to that task:
+          if grep -q 'assemble[R]elease' .github/workflows/ci.yml; then echo "::error::workflow must ship assembleDebug (release .so inside), not the Gradle release build type"; exit 1; fi
           shell/android/gradlew -p shell/android assembleDebug --stacktrace
           echo "== APK contents =="
           APK=$(ls shell/android/app/build/outputs/apk/debug/*.apk)
