@@ -89,7 +89,7 @@ function reset_game() -> Unit {
 }
 function step() -> Unit {
   tick = tick + 1
-  particles = game.particles_step(particles, 1)
+  if length(particles) > 0 { particles = game.particles_step(particles, 1) }
   scene = game.Scene { name: scene.name, tick: scene.tick + 1 }
   define move = game.held_direction(left_held, right_held, drag_dir)
   if move < 0 { facing = 0 - 1 }
@@ -187,8 +187,10 @@ function draw() -> Unit {
   change hero_frame = 0
   if not grounded { hero_frame = 2 } else if left_held or right_held or drag_dir != 0 { hero_frame = Int((tick - tick % 6) / 6) }
   commands = commands + ";" + game.sprite(game.screen_x(hero_x, camera), hero_y, "knight", hero_frame)
-  define particles_drawn = game.particles_draw(particles, camera)
-  if particles_drawn != "" { commands = commands + ";" + particles_drawn }
+  if length(particles) > 0 {
+    define particles_drawn = game.particles_draw(particles, camera)
+    if particles_drawn != "" { commands = commands + ";" + particles_drawn }
+  }
   commands = commands + ";" + "text 10 25 white Score {score} Lives {lives}"
   if scene.name == "won" {
     commands = commands + ";" + "text 105 220 white Banner Reached"
