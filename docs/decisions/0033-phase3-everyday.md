@@ -1,8 +1,6 @@
 # ADR 0033 — Phase 3 everyday: scale proof, packages, inference, diagnostics
 
-Date: 20 Dec 2026. Status: scale proof written and run locally
-(`cargo run --quiet -- run apps/scale/main.tc` from the repo root);
-CI and Jason device/Termux verification owed. This ADR records
+Date: 20 Dec 2026. Status: accepted/verified — v1.3.0 e127b36 CI green, Jason-verified, tagged Latest 20 Dec 2026 (scale proof `apps/scale/` as below). This ADR records
 the three Phase 3 decisions the roadmap (`docs/roadmap-post-1.0.md`)
 gated on that proof. It changes no language semantics.
 

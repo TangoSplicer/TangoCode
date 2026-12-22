@@ -1,6 +1,6 @@
 # ADR 0030 — 1.0 gate audit
 
-Date: 20 Dec 2026. Status: candidate prepared, gate open.
+Date: 20 Dec 2026. Status: accepted/verified — gate met, v1.0.0 a28d8a3 CI green, Jason-verified, tagged Latest 20 Dec 2026 (supersedes 'candidate prepared, gate open' below).
 
 Every roadmap Must item audited against evidence (not memory):
 spec frozen, comments locked (ADR 0027), equality verified,
