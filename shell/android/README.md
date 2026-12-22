@@ -1,26 +1,22 @@
-# Android host (Gradle/WryActivity)
+# Android host (own Kotlin WebView host, ADR 0020)
 
-Gradle host for the wry shell. CI builds the Rust cdylib, copies
-`libtango_shell.so` to `app/src/main/jniLibs/arm64-v8a`, generates
-the WryActivity Kotlin via the `WRY_ANDROID_*` env vars, then runs
-`assembleDebug` and uploads `tangocode-shell-debug-apk`.
+Own host since 0.97.0: Kotlin `MainActivity : AppCompatActivity`
+owns a WebView (`loadDataWithBaseURL`, utf-8), taps go
+`Tango.tap(label)` -> single background worker -> JNI
+`nativeStart`/`nativeTap` -> `evaluateJavascript`. No wry/tao on
+Android (desktop shell still uses them). Bundled app is Emberfall
+(`apps/emberfall/screen.tc`, since 1.5.0); Breakout/calculator
+sources remain as regression fixtures.
 
-Launcher activity is `MainActivity : WryActivity()` — wry generates WryActivity as abstract, so launching it directly closes instantly (0.88.0 defect, fixed 0.89.0).
-
-Since 0.88.0 the app is the bundled calculator, not a placeholder:
-`start_app` in `shell/src/lib.rs` embeds
-`apps/calculator/screen.tc` with `include_str!` and shows a
-matching keypad page (C, digits, `+ - * /`, `.`, `=`). Taps post
-`tap:<label>` over the wry IPC bridge and route to the program's
-`on_tap` through the persistent interpreter Session, so display
-state survives between taps and `=` evaluates in TangoCode.
-
-Taps update the page: the shell captures `on_tap` output and sets
-the display heading via `evaluate_script`. The status line under
-the keypad is the in-app error surface — it starts at
-`shell ready`, then each tap reports `tap received`,
-`tap received, no output`, or `error — press C`. A panic in a tap
-is caught and reported there instead of killing the app.
+CI builds the Rust cdylib in release, copies
+`libtango_shell.so` to `app/src/main/jniLibs/arm64-v8a`, then runs
+Gradle `assembleDebug` and uploads `tangocode-shell-debug-apk`.
+That debug build type containing the release .so is the proven
+shipped route. The Gradle release build type is not built in CI
+(untested; CI #603 failed exit 2 when the pushed workflow called
+the release task at head 692da86, 22 Dec 2026) — shipping it
+needs its own slice plus device proof. A workflow guard fails CI
+if the release task reappears in ci.yml.
 
 ## Signing — consistent certificate via CI secrets (0.94.0)
 
