@@ -25,6 +25,7 @@ change pending_sound = ""
 change left_held = false
 change right_held = false
 change jump_held = false
+change jump_buffer = 0
 change drag_dir = 0
 change goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
 change hurt_cooldown = 0
@@ -61,6 +62,7 @@ function reset_game() -> Unit {
   hero_vy = 0
   facing = 1
   grounded = true
+  jump_buffer = 0
   camera = 0
   score = 0
   lives = 3
@@ -78,10 +80,18 @@ function step() -> Unit {
   if move < 0 { facing = 0 - 1 }
   if move > 0 { facing = 1 }
   hero_x = game.clamp_value(hero_x + move * 4, 0, 1540)
-  if jump_held and grounded {
+  # Buffered jump (1.6.2): a quick Jump tap can be pressed
+  # and released between two frames while another finger
+  # holds Right, so down+up both process before any step
+  # runs and a held-only check never sees it. The press is
+  # latched for 12 steps, consumed on the next grounded step.
+  if jump_buffer > 0 and grounded {
     hero_vy = 0 - 13
     grounded = false
+    jump_buffer = 0
     pending_sound = "jump"
+  } else if jump_buffer > 0 {
+    jump_buffer = jump_buffer - 1
   }
   define previous_feet = hero_y + 36
   hero_vy = hero_vy + 1
@@ -201,6 +211,7 @@ function on_tap(label: Text) -> Unit {
     right_held = false
   } else if label == "down:jump" or label == "jump" {
     jump_held = true
+    jump_buffer = 12
   } else if label == "up:jump" {
     jump_held = false
   } else if starts_with(label, "drag:") {
