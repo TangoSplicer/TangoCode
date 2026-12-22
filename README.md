@@ -17,7 +17,7 @@ shell boundaries (ADR 0034).
 > exact Decimal + explicit Float64, modules, async
 > prepare/start/stop/await, `allow files` with a symlink-safe sandbox,
 > and a plain-words CLI. Proofs: scientific calculator, notes app,
-> Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller (1.5.0 local, device proof owed).
+> Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller on reusable game stdlib words (scenes/entities/tilemap/collision/sound/save, 1.6.0 local, device proof owed).
 > Known limits are named in `docs/decisions/0034-complete-switch-over.md`.
 
 ## Try it

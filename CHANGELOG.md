@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.6.0 — Reusable game stdlib (Phase 5 slice 2)
+- `stdlib/game.tc` grows from draw words into reusable game
+  words any genre can use: scenes (title/playing/paused/won/
+  over as names + tick), entities (move/patrol/hurt/heal/
+  draw), tilemaps (text rows, solid/colour/draw visible
+  only), collision boxes (overlaps/contains/clamp/one-way
+  landing), fixed-step plan and held-input direction, sound
+  (note/tune/sound_effect) and save games (key=value text,
+  save_game/load_game through the `allow files` sandbox;
+  denied host is a failure value, never a crash).
+- Emberfall rebuilt on those words: scene state, goblin and
+  gems as entities, platforms as collision boxes, ground as
+  a tilemap, named sound effects, best-score save (ignored
+  where the shell host denies files — shell save consent is
+  still owed, so APK save is not claimed).
+- Shell spaces tone sequences out (90ms apart) instead of
+  playing every beep at once; frequencies still validated.
+- New `examples/game.tc` proves the words without a canvas.
+
 ## 1.5.1 — Emberfall responsiveness/layout (Jason device report 21 Dec)
 - Input taps (down:/up:/drag) set state only, no full redraw;
   draw commands inlined instead of game.* calls per command.
