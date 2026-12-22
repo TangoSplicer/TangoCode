@@ -9,12 +9,13 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 1600
-        versionName '1.6.0'
+        versionCode 1601
+        versionName '1.6.1'
     }
     // Consistent signing (0.95.0): when CI provides all four
-    // TANGO_* secrets it decodes the keystore to a temp file and
-    // exports TANGO_KEYSTORE_FILE + passwords; Gradle then signs
+    // TANGO_* secrets it decodes the keystore to a temp file,
+    // shares only its path (TANGO_KEYSTORE_FILE) and passes the
+    // passwords via that step's env; Gradle then signs
     // debug (and release) builds with that one certificate, so
     // updates install over previous builds. With no env vars the
     // build falls back to the ephemeral Gradle debug keystore
