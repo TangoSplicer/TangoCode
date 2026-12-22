@@ -120,7 +120,7 @@ The audit's top two items, in Jason's chosen order.
   real waits; removes the one observed flaky runtime test class
   (0.111.0, cause unverified) instead of tolerating it.
 
-Exit gate: implemented locally 1.1.0 ADR 0031; CI + Jason Termux owed, depth blocks 100 not Rust-unlimited, checker single-file, phone speed unverified.
+Exit gate: met — v1.1.0 cfaa56f CI green, Jason Termux-verified, tagged Latest 20 Dec 2026 (ADR 0031 accepted/verified); depth blocks 100 not Rust-unlimited, checker single-file, phone speed unverified.
 
 ## Phase 2 — runtime migration and memory decision (v1.2)
 
@@ -142,14 +142,12 @@ Exit gate: implemented locally 1.1.0 ADR 0031; CI + Jason Termux owed, depth blo
   `screen.tc`, no Rust/JS drift; breadcrumb keep/remove decision
   (Jason's call, open since 0.96.0) settled here at the latest.
 
-Exit gate: implemented locally 1.2.0 — runtime.tc parity 72 cases
-(exclusions/caps named, Rust still runs programs, so end-to-end
-switch-over not claimed), memory ADR + aggregate TC108 wired,
-CLI wording in TangoCode, shell audit + breadcrumb stage/panic.
-CI + Jason Termux + Breakout APK regression owed (shell changed);
-breadcrumb keep/remove remains Jason's call.
+Exit gate: met — v1.2.0 1d53394 CI green, Jason-verified, tagged
+Latest 20 Dec 2026; runtime.tc parity 72 cases, memory ADR 0032 +
+aggregate TC108 wired, CLI wording in TangoCode. Breadcrumb
+keep/remove remains Jason's call (overdue, audit recommends keep).
 
-## Phase 3 — everyday completeness (v1.3) — done 1.3.0 local, CI/device owed
+## Phase 3 — everyday completeness (v1.3) — done, v1.3.0 e127b36 tagged Latest 20 Dec 2026 (ADR 0033 accepted/verified)
 
 Shipped: physics/json(flat)/dates/random stdlib in TangoCode + everyday example; scale proof apps/scale; packages not demanded + inference re-deferred (ADR 0033); module-error attribution + explain hint, first-error-only stays. Units/3D/complex/nested-JSON not built — named gaps, revisit on demand.
 
@@ -242,7 +240,7 @@ parity copies whose logic is embedded again inside
 | Interpreter/runtime | **Yes, running** — `runtime.tc` executes user programs, no Rust fallback | Rust `tango-runtime` (7,478 + driver 1,975 + memory 470) is the bootstrap interpreter that executes `runtime.tc`, plus host protocol, sandbox/consent, timers/threads, session watchdog |
 | Compiler / bytecode / native | **No — does not exist yet** | `tango build for …` (Rust CLI) only shells out to `cargo build` for the host; user programs are interpreted, never compiled |
 | CLI | **Partly** — `tools/cli.tc` (177) owns usage/menu/help/explain wording + did-you-mean; `format.tc` (66) and `test.tc` (18) own format/test wording | Rust `tango-cli` main (604) owns dispatch, argument parsing, file/process/terminal edges, watch, benchmark timing, build, consent prompt |
-| Tests | **No** — no TangoCode test framework or `*_test.tc` files; `.tc` examples/apps/stdlib are executed *by* Rust tests | All 183 core tests are Rust `#[test]` in the crates (+ shell tests); parity corpora live in Rust test tables |
+| Tests | **No** — no TangoCode test framework or `*_test.tc` files; `.tc` examples/apps/stdlib are executed *by* Rust tests | All 185 core tests at v1.6.0 are Rust `#[test]` in the crates (+ shell tests); parity corpora live in Rust test tables |
 | Stdlib / apps / examples | **Yes** — stdlib (text/collections/maths/screen/game/physics/json/dates/random), calculator/Breakout/notes/scale, examples | Host builtins they call (maths, files, timers) are Rust bootstrap functions |
 | GUI | **Seed only** — `stdlib/screen.tc` (38) + `game.tc` (18) generate escaped HTML/canvas draw commands from TangoCode | Rust shell (831) validates/renders the page and embeds the JS bridge; Kotlin host (146) owns Android WebView/JNI; desktop wry+tao. No general widget/layout/event GUI toolkit yet |
 
@@ -276,7 +274,9 @@ everything *above* that thin host is TangoCode.
 7. **Packages**: only when real code demands (Phase 3 scale proof
    did not); local-first, security design before any fetching.
 
-## Phase 5 — 2D games, widened (later; was Phase 4)
+## Phase 5 — 2D games, widened (in progress; was Phase 4)
+
+Status 22 Dec 2026: slice 1 Emberfall v1.5.1 tagged Latest 1a7af3c (CI #584, Jason Termux+APK verified; 1.5.0 untagged), slice 2 reusable game stdlib v1.6.0 tagged Latest b3bee7a (CI #594, Jason Termux game.tc golden + emberfall-ok, APK opens/works). APK save denied until shell consent/root; phone fps unverified. 1.6.1 A1-A4 fix batch in progress before further Phase 5 slices.
 
 Breakout proved the canvas boundary; this phase makes 2D a real
 scope, not one proof. Game logic stays in TangoCode; the shell
@@ -418,9 +418,10 @@ asset system serves real games instead of guessing:
 
 ### Performance, only if measured
 
-- [ ] **Bytecode VM** if frame/benchmark numbers demand it
-  (Breakout is a 20fps timer slice today; measure before claiming
-  60fps headroom or needing a VM).
+- [ ] **Bytecode VM tuning** only if frame/benchmark numbers
+  demand it after the Phase 6 bytecode compiler lands (bytecode
+  itself is Phase 6 only, not Phase 8; measure before claiming
+  60fps headroom).
 - [ ] **3D** only after the Phase 5 2D scope is genuinely good
   and measured; its own ADR and proof gate.
 - [ ] **User generics / overloads / dynamic objects (`?.`)**: parked
@@ -437,15 +438,15 @@ or a named trigger. New opens get a row here the day they appear.
 | Open item | Lands |
 |---|---|
 | Checker/runtime execution switched (Phase 4, v1.4.2); Rust bootstrap/host/tests remain | Phase 6 shrink + restate |
-| Front-end depth 63 vs Rust 127; self-parse speed ~2.05s | Phase 1 |
-| Async tests use real waits; one flaky test, cause unverified | Phase 1 |
-| Total-heap budget; memory collector (GC vs refcount+cycles) | Phase 2 ADR |
+| ~~Front-end depth 63 vs Rust 127; self-parse speed~~ | Closed Phase 1, v1.1.0 tagged |
+| ~~Async tests use real waits~~ (deterministic scheduler landed; timing flakes at 0.111/1.2 cause still unverified) | Closed Phase 1, v1.1.0 tagged; flake cause standing |
+| ~~Total-heap budget; memory collector decision~~ (ADR 0032, TC108; aggregate-heap trigger bypass is A4 in 1.6.1) | Closed Phase 2, v1.2.0 tagged |
 | Breadcrumb keep/remove (Jason's call, since 0.96.0) | Phase 2 at latest |
 | Shell local compile (no GTK); Kotlin host device-only proof | Coverage programme |
-| No JSON/dates/random; no network or FFI | Phase 3 (network/FFI only with security design + real demand) |
-| Packages/registry | Phase 3, only if scale proof demands |
-| Private-function inference deferred (ADR 0024) | Phase 3 revisit |
-| First-error-only diagnostics | Phase 3 polish |
+| ~~No JSON/dates/random~~ (landed 1.3.0, json flat); no network or FFI | Closed Phase 3, v1.3.0 tagged; network/FFI only with security design + real demand |
+| ~~Packages/registry~~ (scale proof did not demand; ADR 0033) | Closed Phase 3 — revisit only on real demand |
+| ~~Private-function inference deferred (ADR 0024)~~ (re-deferred in writing, ADR 0033) | Closed Phase 3 — revisit on real-code demand |
+| ~~First-error-only diagnostics~~ (kept as the rule, ADR 0033; module attribution + explain hint landed) | Closed Phase 3 |
 | No LSP/debugger; formatter blank-lines only | Phase 7 |
 | No compiler/bytecode; user programs interpreted only | Phase 6 |
 | Tests all Rust; no TangoCode test framework | Phase 6 |
@@ -459,7 +460,7 @@ or a named trigger. New opens get a row here the day they appear.
 | CLA parked (Jason, 13 Dec); MIT now, money later | Standing — flag before any outside contribution |
 | Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |
 | CI #365 `BadPaddingException` cause unverified | Standing — signing works; do not claim the `GITHUB_ENV` export as proven fix |
-| Memory Room through v1.4.2 updated 21 Dec (130 nodes/43 edges); Jason phone overlap check unverified | Standing |
+| Memory Room through v1.4.2 (130 nodes/43 edges); v1.5.0/v1.5.1/v1.6.0 nodes owed; Jason phone overlap check unverified | Standing — A1 report lists exact nodes |
 
 ## What "done" means per phase
 

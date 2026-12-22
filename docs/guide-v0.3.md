@@ -1,20 +1,26 @@
-# TangoCode Guide v0.3 (from evidence, refreshed v1.4.2, 21 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed v1.6.0, 22 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
-rules are `docs/spec/language.md`; decisions are ADRs 0002-0034
+rules are `docs/spec/language.md`; decisions are ADRs 0002-0035
 in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (v1.4.2, tagged Latest 550255b)
+## What exists (v1.6.0, tagged Latest b3bee7a)
 
 Since 1.4.0 user programs are parsed, checked and executed by
 TangoCode itself (`tools/runtime.tc`) via a thin Rust host;
 no Rust fallback (ADR 0034). 1.4.1 fixed APK responsiveness
 (release native library, background worker, coalesced taps);
-1.4.2 fixed drag starving frames. Jason device-verified
-21 Dec 2026 (Termux syntax 39, tango 1.4.2, APK perfect).
-Stdlib also: physics, json (flat), dates, random (1.3).
+1.4.2 fixed drag starving frames (Jason-verified 21 Dec).
+Phase 5: Emberfall side-scroller (v1.5.1 tagged 1a7af3c) and
+reusable game stdlib scenes/entities/tilemap/collision/
+sound/save in `stdlib/game.tc` (v1.6.0 tagged Latest
+b3bee7a, CI #594 green; Jason Termux game.tc golden +
+emberfall-ok, APK opens/works 22 Dec 2026; APK save denied
+until shell file consent, ADR 0035). 1.6.1 A1-A4 fix batch
+in progress. Stdlib also: physics, json (flat), dates,
+random (1.3).
 
 Language: define/change, functions+closures (`Function<...>`
 types), if/while/for each, records, lists/maps, Result/Option/
@@ -38,9 +44,8 @@ consistent signing, update-over proven), Breakout 2D (drag,
 sound, lives, game-over reset). APK checks are regression proof;
 Termux suite + feature probe are feature proof.
 
-Testing: 183 core tests by addition (syntax 39, semantics 30,
-runtime 92, CLI 22; full suite last run in chunks) + shell
-tests in CI (run #564 green incl. coverage gate); deterministic fuzz 6000 cases,
+Testing: 185 core tests by addition at v1.6.0 + shell
+tests in CI (run #594 green incl. coverage gate); deterministic fuzz 6000 cases,
 arithmetic property 200, every example golden-tested, error
 catalogue 57 codes explainable. Coverage measured 0.110.0:
 81.4% lines total, CLI main riskiest at 42.5% before new CLI
