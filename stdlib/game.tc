@@ -53,3 +53,337 @@ public function sprite(x: Int, y: Int, kind: Text, frame: Int) -> Text {
   }
   rectangle(x, y, 8, 8, "white")
 }
+
+# ---- Reusable game words (1.6.0) ----
+# Plain values in, plain values out: a game keeps its own
+# state and passes it through these words, so the same words
+# serve a side-scroller, a puzzle, or a breakout. Nothing
+# here hides state in the module.
+
+public function clamp_value(value: Int, low: Int, high: Int) -> Int {
+  change bottom = low
+  change top = high
+  if bottom > top { bottom = high; top = low }
+  if value < bottom { return bottom }
+  if value > top { return top }
+  value
+}
+
+# Fixed timestep plan: how many whole steps an elapsed time
+# buys, carrying the remainder. Elapsed is clamped to
+# 0..100ms and at most five steps run, excess dropped, so a
+# stall can never spiral (the Emberfall 1.5.0 rules, shared).
+public record StepPlan {
+  steps: Int
+  accumulator: Int
+}
+public function steps_for(elapsed_ms: Int, accumulator: Int) -> StepPlan {
+  change total = accumulator + clamp_value(elapsed_ms, 0, 100)
+  if total < 0 { total = 0 }
+  change steps = 0
+  while total >= 16 and steps < 5 {
+    total = total - 16
+    steps = steps + 1
+  }
+  if total >= 16 { total = 0 }
+  StepPlan { steps: steps, accumulator: total }
+}
+
+# Held-input direction: -1, 0 or 1 from buttons plus drag.
+public function held_direction(left: Bool, right: Bool, drag: Int) -> Int {
+  change move = clamp_value(drag, 0 - 1, 1)
+  if left { move = move - 1 }
+  if right { move = move + 1 }
+  clamp_value(move, 0 - 1, 1)
+}
+
+# ---- Scenes ----
+# A scene is a name plus how many ticks it has run. Games
+# switch with scene_go and ask with scene_is; title, playing,
+# paused, won and over are just names a game chooses.
+public record Scene {
+  name: Text
+  tick: Int
+}
+public function scene(name: Text) -> Scene { Scene { name: name, tick: 0 } }
+public function scene_go(current: Scene, name: Text) -> Scene {
+  Scene { name: name, tick: 0 }
+}
+public function scene_tick(current: Scene) -> Scene {
+  Scene { name: current.name, tick: current.tick + 1 }
+}
+public function scene_is(current: Scene, name: Text) -> Bool {
+  current.name == name
+}
+public function scene_after(current: Scene, ticks: Int) -> Bool {
+  current.tick >= ticks
+}
+
+# ---- Collision boxes ----
+public record Box {
+  x: Int
+  y: Int
+  width: Int
+  height: Int
+}
+public function box(x: Int, y: Int, width: Int, height: Int) -> Box {
+  Box { x: x, y: y, width: width, height: height }
+}
+# Strict overlap: boxes that only touch at an edge do not
+# overlap, so standing on a platform is not a collision.
+public function overlaps(a: Box, b: Box) -> Bool {
+  a.x < b.x + b.width and a.x + a.width > b.x and a.y < b.y + b.height and a.y + a.height > b.y
+}
+public function contains_point(area: Box, x: Int, y: Int) -> Bool {
+  x >= area.x and x < area.x + area.width and y >= area.y and y < area.y + area.height
+}
+public function clamp_box(area: Box, world_width: Int, world_height: Int) -> Box {
+  box(clamp_value(area.x, 0, world_width - area.width), clamp_value(area.y, 0, world_height - area.height), area.width, area.height)
+}
+# One-way platform landing: the top of the first platform the
+# falling box crossed this step, or 0 for none (a platform
+# whose top is y=0 cannot be told apart; keep platforms
+# below the top edge, as every proof game does).
+public function landing_top(mover: Box, previous_feet: Int, platforms: List<Box>) -> Int {
+  change feet = mover.y + mover.height
+  for each platform in platforms {
+    if mover.x + mover.width > platform.x and mover.x < platform.x + platform.width and previous_feet <= platform.y and feet >= platform.y {
+      return platform.y
+    }
+  }
+  0
+}
+public function box_draw(area: Box, camera: Int, colour: Text) -> Text {
+  "rect {area.x - camera} {area.y} {area.width} {area.height} {colour}"
+}
+
+# ---- Entities ----
+# One moving thing: hero, enemy, gem, ball. Velocity is per
+# fixed step. health reaching 0 makes it inactive; games
+# decide what inactive means (gone, game over, respawn).
+public record Entity {
+  kind: Text
+  x: Int
+  y: Int
+  width: Int
+  height: Int
+  vx: Int
+  vy: Int
+  health: Int
+  active: Bool
+}
+public function entity(kind: Text, x: Int, y: Int, width: Int, height: Int, vx: Int, vy: Int, health: Int) -> Entity {
+  Entity { kind: kind, x: x, y: y, width: width, height: height, vx: vx, vy: vy, health: health, active: health > 0 }
+}
+public function entity_box(thing: Entity) -> Box {
+  box(thing.x, thing.y, thing.width, thing.height)
+}
+public function move_entity(thing: Entity) -> Entity {
+  if not thing.active { return thing }
+  Entity { kind: thing.kind, x: thing.x + thing.vx, y: thing.y + thing.vy, width: thing.width, height: thing.height, vx: thing.vx, vy: thing.vy, health: thing.health, active: thing.active }
+}
+# Walk back and forth between two x bounds, turning at each.
+public function patrol_entity(thing: Entity, low_x: Int, high_x: Int) -> Entity {
+  if not thing.active { return thing }
+  change x = thing.x + thing.vx
+  change vx = thing.vx
+  if x > high_x and vx > 0 { vx = 0 - vx }
+  if x < low_x and vx < 0 { vx = 0 - vx }
+  Entity { kind: thing.kind, x: x, y: thing.y + thing.vy, width: thing.width, height: thing.height, vx: vx, vy: thing.vy, health: thing.health, active: thing.active }
+}
+public function hurt_entity(thing: Entity, amount: Int) -> Entity {
+  change health = thing.health - amount
+  if health < 0 { health = 0 }
+  Entity { kind: thing.kind, x: thing.x, y: thing.y, width: thing.width, height: thing.height, vx: thing.vx, vy: thing.vy, health: health, active: health > 0 }
+}
+public function heal_entity(thing: Entity, amount: Int) -> Entity {
+  change health = thing.health + amount
+  if health < 0 { health = 0 }
+  Entity { kind: thing.kind, x: thing.x, y: thing.y, width: thing.width, height: thing.height, vx: thing.vx, vy: thing.vy, health: health, active: health > 0 }
+}
+public function entities_overlap(a: Entity, b: Entity) -> Bool {
+  a.active and b.active and a.x < b.x + b.width and a.x + a.width > b.x and a.y < b.y + b.height and a.y + a.height > b.y
+}
+public function entity_draw(thing: Entity, camera: Int, frame: Int) -> Text {
+  if not thing.active { return "" }
+  sprite(thing.x - camera, thing.y, thing.kind, frame)
+}
+# Only entities inside the view are drawn; off-screen ones
+# cost a comparison, not a sprite.
+public function entities_draw(things: List<Entity>, camera: Int, view_width: Int, frame: Int) -> Text {
+  change out = ""
+  for each thing in things {
+    if not thing.active or thing.x + thing.width < camera or thing.x > camera + view_width {
+      continue
+    }
+    define drawn = entity_draw(thing, camera, frame)
+    if drawn != "" {
+      if out != "" { out = out + ";" }
+      out = out + drawn
+    }
+  }
+  out
+}
+
+# ---- Tilemaps ----
+# Rows of text, one character per tile: # stone, = wood,
+# G grass, ~ water, ^ spikes, * star, . or space empty.
+# Anything else draws white and is not solid.
+public function tile_at(rows: List<Text>, column: Int, row: Int) -> Option<Text> {
+  if row < 0 or row >= length(rows) { return none }
+  define tiles = split(rows[row], "")
+  if column < 0 or column >= length(tiles) { return none }
+  some(tiles[column])
+}
+public function tile_solid(tile: Text) -> Bool {
+  tile == "#" or tile == "=" or tile == "G"
+}
+public function tile_colour(tile: Text) -> Text {
+  if tile == "#" { return "gray" }
+  if tile == "=" { return "orange" }
+  if tile == "G" { return "green" }
+  if tile == "~" { return "blue" }
+  if tile == "^" { return "red" }
+  if tile == "*" { return "yellow" }
+  "white"
+}
+public function tilemap_solid_at(rows: List<Text>, tile_size: Int, x: Int, y: Int) -> Bool {
+  if tile_size <= 0 or x < 0 or y < 0 { return false }
+  match tile_at(rows, Int((x - x % tile_size) / tile_size), Int((y - y % tile_size) / tile_size)) {
+    some(tile) => tile_solid(tile)
+    none => false
+  }
+}
+# Draw only the tiles inside the view. Tile size is clamped
+# to 4..128 and the map to 64 rows, so a huge map cannot
+# flood the draw line.
+public function tilemap_draw(rows: List<Text>, tile_size: Int, camera_x: Int, camera_y: Int, view_width: Int, view_height: Int) -> Text {
+  define size = clamp_value(tile_size, 4, 128)
+  change out = ""
+  # Only rows and columns that can land in the view are
+  # visited, so a wide map costs the view, not the world.
+  change first_row = 0
+  if camera_y > 0 { first_row = Int((camera_y - camera_y % size) / size) }
+  change last_row = first_row + Int((view_height - view_height % size) / size) + 2
+  if last_row > length(rows) { last_row = length(rows) }
+  if last_row > 64 { last_row = 64 }
+  change first_column = 0
+  if camera_x > 0 { first_column = Int((camera_x - camera_x % size) / size) }
+  change last_column = first_column + Int((view_width - view_width % size) / size) + 2
+  change row = first_row
+  while row < last_row {
+    define tiles = split(rows[row], "")
+    change limit = last_column
+    if limit > length(tiles) { limit = length(tiles) }
+    if limit > 256 { limit = 256 }
+    change column = first_column
+    while column < limit {
+      define tile = tiles[column]
+      define sx = column * size - camera_x
+      define sy = row * size - camera_y
+      if tile != "." and tile != " " and sx > 0 - size and sx < view_width and sy > 0 - size and sy < view_height {
+        if out != "" { out = out + ";" }
+        change colour = "white"
+        if tile == "#" { colour = "gray" } else if tile == "=" { colour = "orange" } else if tile == "G" { colour = "green" } else if tile == "~" { colour = "blue" } else if tile == "^" { colour = "red" } else if tile == "*" { colour = "yellow" }
+        out = out + "rect {sx} {sy} {size} {size} {colour}"
+      }
+      column = column + 1
+    }
+    row = row + 1
+  }
+  out
+}
+
+# ---- Sound ----
+# Tones are validated beep commands; the shell spaces a
+# sequence out instead of playing every note at once.
+public function note(frequency: Int) -> Text {
+  beep(clamp_value(frequency, 50, 2000))
+}
+public function tune(notes: List<Int>) -> Text {
+  change out = ""
+  change i = 0
+  while i < length(notes) and i < 16 {
+    if out != "" { out = out + ";" }
+    out = out + note(notes[i])
+    i = i + 1
+  }
+  out
+}
+public function sound_effect(name: Text) -> Text {
+  if name == "jump" { return tune([520, 780]) }
+  if name == "coin" { return tune([880, 1320]) }
+  if name == "hurt" { return tune([220, 165]) }
+  if name == "win" { return tune([660, 880, 990, 1320]) }
+  if name == "lose" { return tune([392, 330, 262]) }
+  if name == "click" { return note(660) }
+  ""
+}
+
+# ---- Save games ----
+# Plain key=value lines under a version header. Keys are
+# letters, digits and underscores; values are whole numbers,
+# which covers score, lives, level and position. The caller
+# declares `allow files`; where the host says no (the shell
+# today), load and save are failures the game ignores, never
+# a crash. Text values wait for a later slice.
+function save_key_ok(key: Text) -> Bool {
+  if key == "" or length(key) > 32 { return false }
+  for each letter in split(key, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", letter) {
+      return false
+    }
+  }
+  true
+}
+public function save_text(keys: List<Text>, values: List<Int>) -> Result<Text, Text> {
+  if length(keys) != length(values) {
+    return failure("save_text needs one value for every key")
+  }
+  change out = "tango-save-1"
+  change i = 0
+  while i < length(keys) {
+    if not save_key_ok(keys[i]) {
+      return failure("save keys use letters, digits and underscores")
+    }
+    out = out + "\n{keys[i]}={values[i]}"
+    i = i + 1
+  }
+  success(out)
+}
+public function save_value(saved: Text, key: Text) -> Option<Int> {
+  define lines = split(saved, "\n")
+  if length(lines) == 0 or trim(lines[0]) != "tango-save-1" { return none }
+  for each line in lines {
+    define parts = split(line, "=")
+    if length(parts) == 2 and trim(parts[0]) == key {
+      match parse_int(trim(parts[1])) {
+        success(value) => { return some(value) }
+        failure(problem) => { return none }
+      }
+    }
+  }
+  none
+}
+public function save_game(file: Text, keys: List<Text>, values: List<Int>) -> Result<Text, Text> {
+  match save_text(keys, values) {
+    success(saved) => write_file(file, saved)
+    failure(problem) => {
+      return failure(problem)
+    }
+  }
+}
+public function load_game(file: Text) -> Result<Text, Text> {
+  match read_file(file) {
+    success(saved) => {
+      define lines = split(saved, "\n")
+      if length(lines) == 0 or trim(lines[0]) != "tango-save-1" {
+        return failure("that file is not a tango save game")
+      }
+      return success(saved)
+    }
+    failure(problem) => {
+      return failure(problem)
+    }
+  }
+}
