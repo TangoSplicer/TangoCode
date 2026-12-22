@@ -1,0 +1,36 @@
+# Reusable game words: scenes, entities, tilemaps,
+# collision, sound and save text, without a canvas.
+use stdlib game
+
+change scene = game.scene("title")
+scene = game.scene_go(scene, "playing")
+scene = game.scene_tick(scene)
+show(scene.name)
+show(game.scene_after(scene, 1))
+
+define plan = game.steps_for(50, 0)
+show(plan.steps)
+show(plan.accumulator)
+
+change goblin = game.entity("goblin", 100, 368, 28, 32, 2, 0, 3)
+goblin = game.patrol_entity(goblin, 80, 101)
+show(goblin.x)
+show(goblin.vx)
+define hero = game.box(90, 364, 24, 36)
+show(game.overlaps(hero, game.entity_box(goblin)))
+show(game.landing_top(game.box(380, 300, 24, 36), 330, [game.box(360, 330, 120, 12)]))
+
+define level: List<Text> = ["....", ".##=", "GGGG"]
+show(game.tilemap_solid_at(level, 40, 50, 50))
+show(game.tilemap_draw(level, 40, 0, 0, 160, 120))
+
+show(game.sound_effect("coin"))
+match game.save_text(["score", "lives"], [40, 2]) {
+  success(saved) => {
+    match game.save_value(saved, "score") {
+      some(score) => show(score)
+      none => show("no score")
+    }
+  }
+  failure(problem) => show(problem)
+}
