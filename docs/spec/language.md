@@ -1,6 +1,6 @@
 # TangoCode language specification
 
-Status: **frozen for 1.0.0 candidate** (complete for the 1.0 Must list; \r escape 0.113.0) (grammar,
+Status: **frozen since v1.0.0** (tagged Latest a28d8a3, 20 Dec 2026; current release v1.6.0 tagged Latest b3bee7a, 185 core tests by addition at v1.6.0; \r escape 0.113.0) (grammar,
 types, every word, every diagnostic code with an example).
 Comment spelling is locked by ADR 0027 (Jason, 20 Dec 2026):
 both `#` and `//`, with `#` taught first. Where
