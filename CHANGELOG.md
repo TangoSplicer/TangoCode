@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 — Allow-saves crash + speed fix
+
+- Consent restart drops old session before starting fresh (two meta-circular heaps peaked together on Android, 1.7.0 device crash); input quiesced across consent, consent taps deduped, consent breadcrumbs, Kotlin passes filesDir.
+- Particles step/draw skipped when none live.
+
 ## 1.7.0 — Shell save store + particles (local, not pushed/tagged)
 - Reusable save store for all future games: app-private
   root, per-game isolation, remembered/revocable consent
