@@ -1,10 +1,10 @@
 //! Aggregate live-heap budget (ADR 0032).
 //!
-//! Standalone on purpose: this module is not yet declared in
-//! `lib.rs`, so it does not change program behaviour until the
-//! parent wiring lands (exact hook in ADR 0032). It has no
-//! crate dependencies, so it can be unit-tested on its own
-//! with `rustc --test` before that wiring.
+//! Declared in `lib.rs` and wired into the bootstrap
+//! interpreter's store path; `tools/runtime.tc` mirrors the
+//! same accounting for user programs. It has no crate
+//! dependencies, so the accounting trigger can be unit-tested
+//! with synthetic sizes instead of allocating a real heap.
 //!
 //! Model: one budget per run (per session for the shell),
 //! shared by cloning it into every task/subscription thread.
@@ -40,6 +40,81 @@ pub const MAX_TOTAL_HEAP_BYTES: usize = 256 * 1024 * 1024;
 /// Diagnostic code reused for aggregate exhaustion, so a
 /// beginner sees one memory code, not two (ADR 0026/0032).
 pub const MEMORY_LIMIT_CODE: &str = "TC108";
+
+/// Cumulative charged bytes between exact retained-heap
+/// walks once the approximate total is over the limit. The
+/// exact walk is O(retained values), so it must not run on
+/// every store; but deferring it past this much new charge
+/// would let the true total overshoot the limit by more
+/// than this interval (plus the one store that crossed it).
+pub const EXACT_CHECK_INTERVAL_BYTES: usize = 1_000_000;
+
+/// What the caller should do after charging one store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeDecision {
+    /// Approximate total is within the limit (or over it by
+    /// less than one exact-check interval of new charge):
+    /// keep running, no exact walk yet.
+    Approx,
+    /// Approximate total is over the limit and more than
+    /// [`EXACT_CHECK_INTERVAL_BYTES`] has been charged since
+    /// the last exact walk: walk the retained values now,
+    /// reset the approximate total to the exact one, and
+    /// fail TC108 if the exact total is over the limit.
+    ExactCheck,
+}
+
+/// Approximate retained-heap accounting for the store path.
+///
+/// Every store charges its estimated size, however small:
+/// charging only single values over 1 MB let many retained
+/// values just under that size (e.g. 450 texts of 655,360
+/// bytes, ~295 MB) sail past the 256 MiB aggregate budget
+/// until some unrelated large store happened to trigger an
+/// exact walk. Freed or replaced values are not credited
+/// back, so the approximate total only over-counts; the
+/// exact walk it triggers is what decides TC108, and it
+/// resets the approximation, so churn that retains little
+/// never fails — it just pays one exact walk per limit's
+/// worth of cumulative charge. `tools/runtime.tc` mirrors
+/// this with `rt_retained_bytes` / `rt_since_exact_check`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HeapAccounting {
+    approx_bytes: usize,
+    since_exact_check: usize,
+}
+
+impl HeapAccounting {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Approximate retained bytes: exact total at the last
+    /// exact walk plus every charge since, never credited
+    /// for values freed or replaced since.
+    pub fn approx_bytes(&self) -> usize {
+        self.approx_bytes
+    }
+
+    /// Charge one store of `estimated_bytes` against a
+    /// budget of `limit` bytes.
+    pub fn charge(&mut self, estimated_bytes: usize, limit: usize) -> ChargeDecision {
+        self.approx_bytes = self.approx_bytes.saturating_add(estimated_bytes);
+        self.since_exact_check = self.since_exact_check.saturating_add(estimated_bytes);
+        if self.approx_bytes > limit && self.since_exact_check > EXACT_CHECK_INTERVAL_BYTES {
+            ChargeDecision::ExactCheck
+        } else {
+            ChargeDecision::Approx
+        }
+    }
+
+    /// Record an exact walk's total: it becomes the new
+    /// approximate total and the interval counter restarts.
+    pub fn reset_exact(&mut self, exact_bytes: usize) {
+        self.approx_bytes = exact_bytes;
+        self.since_exact_check = 0;
+    }
+}
 
 struct Inner {
     limit: usize,
@@ -450,6 +525,105 @@ mod tests {
         let total_kept: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
         assert_eq!(total_kept, 10);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn heap_accounting_charges_every_store_however_small() {
+        // Regression (review A4): only single stores over
+        // 1 MB used to trigger the aggregate check, so many
+        // retained values just under 1 MB bypassed the
+        // 256 MiB budget. Every store now charges; the
+        // exact walk runs when the approximate total crosses
+        // the limit with >1 MB charged since the last walk.
+        // (limit, charge per store, stores, first exact-check
+        // store index 1-based or 0 for never)
+        let cases: &[(usize, usize, usize, usize)] = &[
+            // The probe shape at full scale: 655,360-byte
+            // texts cross 256 MiB on the 410th store
+            // (409 * 655,360 = 268,042,240 fits).
+            (MAX_TOTAL_HEAP_BYTES, 655_360, 450, 410),
+            // 900 KB values: 298 fit, the 299th crosses.
+            (MAX_TOTAL_HEAP_BYTES, 900_000, 320, 299),
+            // Under budget in total: never exact-checks.
+            (MAX_TOTAL_HEAP_BYTES, 655_360, 100, 0),
+            // Small scale, same shape: 11 * 900,000 fits a
+            // 10,000,000 limit, the 12th crosses.
+            (10_000_000, 900_000, 20, 12),
+            // Scalars charged at slot size still accumulate:
+            // 40-byte stores cross a 2,000,000 limit only
+            // after >1 MB since the last walk, at 50,001.
+            (2_000_000, 40, 60_000, 50_001),
+            // One large store under the limit: charged, no
+            // exact walk needed yet.
+            (MAX_TOTAL_HEAP_BYTES, 10_000_000, 1, 0),
+            // Exactly at the limit fits; one more crosses.
+            (10_000_000, 5_000_000, 3, 3),
+        ];
+        let mut assertions = 0;
+        for &(limit, charge, stores, first_exact) in cases {
+            let mut accounting = HeapAccounting::new();
+            let mut seen_first_exact = 0;
+            for store in 1..=stores {
+                if accounting.charge(charge, limit) == ChargeDecision::ExactCheck {
+                    seen_first_exact = store;
+                    break;
+                }
+            }
+            assert_eq!(
+                seen_first_exact, first_exact,
+                "limit {limit}, charge {charge}, stores {stores}"
+            );
+            assertions += 1;
+            if first_exact == 0 {
+                assert_eq!(accounting.approx_bytes(), charge * stores);
+                assertions += 1;
+            }
+        }
+
+        // Exact walk resets: churn that retains little
+        // crosses the approximate limit repeatedly and is
+        // reset by each exact walk, never failing.
+        let mut accounting = HeapAccounting::new();
+        let mut exact_walks = 0;
+        for _ in 0..1_000 {
+            if accounting.charge(900_000, 10_000_000) == ChargeDecision::ExactCheck {
+                exact_walks += 1;
+                accounting.reset_exact(900_000);
+                assert_eq!(accounting.approx_bytes(), 900_000);
+                assertions += 1;
+            }
+        }
+        assert!(exact_walks > 50, "exact walks: {exact_walks}");
+        assertions += 1;
+
+        // Deferral bound: exact total just under the limit,
+        // then small charges defer the next walk until
+        // >1 MB has been charged since it, so a huge
+        // retained heap is not re-walked on every store.
+        let mut accounting = HeapAccounting::new();
+        accounting.reset_exact(10_000_000 - 100);
+        assert_eq!(
+            accounting.charge(600_000, 10_000_000),
+            ChargeDecision::Approx
+        );
+        assert_eq!(
+            accounting.charge(400_000, 10_000_000),
+            ChargeDecision::Approx
+        );
+        assert_eq!(accounting.charge(1, 10_000_000), ChargeDecision::ExactCheck);
+        assertions += 3;
+
+        // Saturating: a huge charge exact-checks at once
+        // and never wraps into a small approximation.
+        let mut accounting = HeapAccounting::new();
+        assert_eq!(
+            accounting.charge(usize::MAX, MAX_TOTAL_HEAP_BYTES),
+            ChargeDecision::ExactCheck
+        );
+        assert_eq!(accounting.approx_bytes(), usize::MAX);
+        assertions += 2;
+
+        assert_eq!(assertions, 7 + 2 + exact_walks + 1 + 3 + 2);
     }
 
     #[test]

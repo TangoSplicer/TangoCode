@@ -874,7 +874,11 @@ struct Interpreter<'s, 'e> {
     scope: &'s std::thread::Scope<'s, 'e>,
     scheduler: Arc<Scheduler<'e>>,
     budget: memory::MemoryBudget,
-    retained: Arc<Mutex<memory::Reservation>>,
+    /// Exact retained charge plus the approximate store
+    /// accounting that decides when to re-walk exactly
+    /// (see `memory::HeapAccounting`); shared with every
+    /// task/`when` thread so they spend one budget.
+    retained: Arc<Mutex<(memory::Reservation, memory::HeapAccounting)>>,
     /// Caps for this execution, carried into every task/`when`
     /// thread it spawns so thread-local caps match everywhere.
     limits: Limits,
@@ -960,9 +964,10 @@ fn execute_with_globals_scheduled<'a>(
     let host: SharedHost = Arc::new(Mutex::new(host));
     std::thread::scope(|scope| {
         let budget = memory::MemoryBudget::with_limit(caps.heap_bytes);
-        let retained = Arc::new(Mutex::new(
+        let retained = Arc::new(Mutex::new((
             budget.try_reserve(0, "program").expect("zero reservation"),
-        ));
+            memory::HeapAccounting::new(),
+        )));
         let mut interpreter = Interpreter {
             globals,
             functions,
@@ -1076,27 +1081,36 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             }
         }
         let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
+        retained.1.reset_exact(total);
         retained
+            .0
             .resize(total, "program")
             .map_err(|e| Diagnostic::new(codes::MEMORY_LIMIT, e.to_string(), span))
     }
+
+    /// Charge one store (define/change/assign, append-to-self
+    /// item, index/field assign) against the aggregate heap
+    /// budget. Every store is charged, however small: only
+    /// charging single values over 1 MB let many retained
+    /// values just under that size bypass the budget until
+    /// an unrelated large store triggered an exact walk.
+    /// The deep estimate already ran on every store before
+    /// this fix, so charging it is one lock and two adds;
+    /// the O(retained) exact walk runs only when the
+    /// approximate total crosses the limit with more than
+    /// `memory::EXACT_CHECK_INTERVAL_BYTES` charged since
+    /// the last walk (see `memory::HeapAccounting`).
     fn check_if_large(&self, value: &Value, scopes: &Scopes, span: Span) -> Result<(), Diagnostic> {
         let mut seen = std::collections::HashSet::new();
         let est = Self::estimate_value(value, &mut seen, self.budget.limit());
-        if est > 1_000_000 {
-            let current = self
-                .retained
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .bytes();
-            // Fast path: approximate charge; exact deep check
-            // only near the limit (avoids O(n^2) on appends).
-            if current.saturating_add(est) <= self.budget.limit() {
-                let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = retained.resize(current.saturating_add(est), "program");
-            } else {
-                self.check_retained(scopes, span)?;
-            }
+        let decision = self
+            .retained
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .charge(est, self.budget.limit());
+        if decision == memory::ChargeDecision::ExactCheck {
+            self.check_retained(scopes, span)?;
         }
         Ok(())
     }
@@ -1606,10 +1620,11 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     let mut globals = self.globals.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(Value::Record(_, fields)) = globals.get_mut(name) {
                         if let Some((_, slot)) = fields.iter_mut().find(|(n, _)| n == field) {
-                            *slot = new_value;
+                            *slot = new_value.clone();
                         }
                     }
                 }
+                self.check_if_large(&new_value, scopes, statement.span())?;
                 Ok(Flow::Normal)
             }
             Stmt::IndexAssign {
@@ -1648,9 +1663,10 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             return Err(Diagnostic::new(codes::INDEX_OUT_OF_BOUNDS,
                                 format!("index {at} is outside this list of {} item(s) — indexes start at 0", list.len()), *name_span));
                         }
-                        Arc::make_mut(list)[at as usize] = new_value;
+                        Arc::make_mut(list)[at as usize] = new_value.clone();
                     }
                 }
+                self.check_if_large(&new_value, scopes, *name_span)?;
                 Ok(Flow::Normal)
             }
             Stmt::Expression(expr) => match self.evaluate(expr, scopes, host) {
@@ -4611,6 +4627,122 @@ mod tests {
             "change s = \"0123456789\"\nchange i = 0\nwhile i < 18 { s = s + s\ni = i + 1 }\nchange xs: List<Text> = []\nchange j = 0\nwhile j < 120 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
         );
         assert_eq!(result.expect_err("aggregate cap").code, codes::MEMORY_LIMIT);
+    }
+
+    #[test]
+    fn aggregate_heap_many_small_values_is_tc108() {
+        // Regression (review A4): the aggregate check only
+        // triggered on a single store over 1 MB, so retaining
+        // many values just under that size bypassed the
+        // 256 MiB budget. `s` is 655,360 bytes; 450 retained
+        // copies are ~295 MB. Runs through tools/runtime.tc
+        // (embedded via include_str! in driver.rs), where the
+        // copies share one heap id, so this stays cheap.
+        const BUILD: &str =
+            "change s = \"0123456789\"\nchange i = 0\nwhile i < 16 { s = s + s\ni = i + 1 }\n";
+        // (case, source after BUILD, expected output or TC108)
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            (
+                "append many under 1 MB each",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 450 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
+                None,
+            ),
+            (
+                "append under budget in total",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 100 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
+                Some("100"),
+            ),
+            (
+                "append small lists holding large texts",
+                "change xs: List<List<Text>> = []\nchange j = 0\nwhile j < 220 { xs = append(xs, [s, s])\nj = j + 1 }\nshow(length(xs))",
+                None,
+            ),
+            (
+                "index-assign many under 1 MB each",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 450 { xs = append(xs, \"\")\nj = j + 1 }\nchange k = 0\nwhile k < 450 { xs[k] = s\nk = k + 1 }\nshow(length(xs))",
+                None,
+            ),
+            (
+                "churn retaining one copy never fails",
+                "change t = s\nchange j = 0\nwhile j < 600 { t = s\nj = j + 1 }\nshow(length(t))",
+                Some("655360"),
+            ),
+        ];
+        let mut assertions = 0;
+        for (name, body, expected) in cases {
+            let (result, lines) = run(&format!("{BUILD}{body}"));
+            match expected {
+                Some(output) => {
+                    assert!(result.is_ok(), "{name}: {result:?}");
+                    assert_eq!(lines, vec![output.to_string()], "{name}");
+                    assertions += 2;
+                }
+                None => {
+                    assert_eq!(result.expect_err(name).code, codes::MEMORY_LIMIT, "{name}");
+                    assertions += 1;
+                }
+            }
+        }
+        assert_eq!(assertions, 7);
+    }
+
+    #[test]
+    fn aggregate_heap_bootstrap_mirror_charges_small_stores() {
+        // The Rust bootstrap mirror of the same trigger, at a
+        // small explicit heap cap so the test allocates
+        // megabytes, not the full 256 MiB budget. `s` is
+        // 655,360 bytes; the cap is 10,000,000.
+        const BUILD: &str =
+            "change s = \"0123456789\"\nchange i = 0\nwhile i < 16 { s = s + s\ni = i + 1 }\n";
+        let run_capped = |body: &str| {
+            let program = load_program(&format!("{BUILD}{body}"), &|_| None).expect("load");
+            tango_semantics::check(&program).expect("check");
+            let mut host = RecordingHost::default();
+            let caps = Limits {
+                heap_bytes: 10_000_000,
+                ..Limits::BOOTSTRAP
+            };
+            let result = execute_with_limits(&program, &mut host, caps, false);
+            (result, host.lines)
+        };
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            (
+                "append many under 1 MB each",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 20 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
+                None,
+            ),
+            (
+                "append under cap in total",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 10 { xs = append(xs, s)\nj = j + 1 }\nshow(length(xs))",
+                Some("10"),
+            ),
+            (
+                "index-assign many under 1 MB each",
+                "change xs: List<Text> = []\nchange j = 0\nwhile j < 20 { xs = append(xs, \"\")\nj = j + 1 }\nchange k = 0\nwhile k < 20 { xs[k] = s\nk = k + 1 }\nshow(length(xs))",
+                None,
+            ),
+            (
+                "churn retaining one copy never fails",
+                "change t = s\nchange j = 0\nwhile j < 100 { t = s\nj = j + 1 }\nshow(length(t))",
+                Some("655360"),
+            ),
+        ];
+        let mut assertions = 0;
+        for (name, body, expected) in cases {
+            let (result, lines) = run_capped(body);
+            match expected {
+                Some(output) => {
+                    assert!(result.is_ok(), "{name}: {result:?}");
+                    assert_eq!(lines, vec![output.to_string()], "{name}");
+                    assertions += 2;
+                }
+                None => {
+                    assert_eq!(result.expect_err(name).code, codes::MEMORY_LIMIT, "{name}");
+                    assertions += 1;
+                }
+            }
+        }
+        assert_eq!(assertions, 6);
     }
 
     #[test]
