@@ -1,8 +1,14 @@
+allow files
 use stdlib game
-# Emberfall: Phase 5 slice 1 fantasy side-scroller proof.
-# Fixed 16ms simulation steps, held input, camera, sprites.
-# The shell sends start, down:/up: left/right/jump, drag:x,
-# up:drag, pause and frame:<elapsed-ms>. Legacy frame = 16ms.
+# Emberfall: fantasy side-scroller proof, built on the
+# reusable stdlib game words (scenes, entities, tilemap,
+# collision, sound, save). Fixed 16ms simulation steps,
+# held input, camera, sprites. The shell sends start,
+# down:/up: left/right/jump, drag:x, up:drag, pause and
+# frame:<elapsed-ms>. Legacy frame = 16ms.
+# Best score saves through `allow files` where the host
+# grants it; where the host says no (the shell today) the
+# save is ignored, never fatal.
 change hero_x = 40
 change hero_y = 364
 change hero_vy = 0
@@ -11,21 +17,43 @@ change grounded = true
 change camera = 0
 change score = 0
 change lives = 3
-change playing = false
-change won = false
+change scene = game.scene("title")
+change best = 0
 change tick = 0
 change accumulator = 0
-change pending_beep = 0
+change pending_sound = ""
 change left_held = false
 change right_held = false
 change jump_held = false
 change drag_dir = 0
-change goblin_x = 820
-change goblin_dir = 1
+change goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
 change hurt_cooldown = 0
-change gems: List<Int> = [1, 1, 1, 1, 1, 1]
-define gem_x: List<Int> = [300, 560, 700, 980, 1220, 1400]
-define gem_y: List<Int> = [356, 286, 356, 316, 246, 356]
+change gems: List<game.Entity> = fresh_gems()
+define platforms: List<game.Box> = [game.box(360, 330, 120, 12), game.box(620, 300, 120, 12), game.box(900, 330, 140, 12), game.box(1180, 290, 140, 12)]
+define ground_rows: List<Text> = ["####################"]
+
+function fresh_gems() -> List<game.Entity> {
+  [game.entity("gem", 300, 356, 16, 16, 0, 0, 1), game.entity("gem", 560, 286, 16, 16, 0, 0, 1), game.entity("gem", 700, 356, 16, 16, 0, 0, 1), game.entity("gem", 980, 316, 16, 16, 0, 0, 1), game.entity("gem", 1220, 246, 16, 16, 0, 0, 1), game.entity("gem", 1400, 356, 16, 16, 0, 0, 1)]
+}
+function load_best() -> Unit {
+  match game.load_game("emberfall-save.txt") {
+    success(saved) => {
+      match game.save_value(saved, "best") {
+        some(value) => { if value > best { best = value } }
+        none => { }
+      }
+    }
+    failure(problem) => { }
+  }
+}
+function save_best() -> Unit {
+  if score > best { best = score }
+  match game.save_game("emberfall-save.txt", ["best"], [best]) {
+    success(done) => { }
+    failure(problem) => { }
+  }
+}
+load_best()
 
 function reset_game() -> Unit {
   hero_x = 40
@@ -36,36 +64,24 @@ function reset_game() -> Unit {
   camera = 0
   score = 0
   lives = 3
-  won = false
+  scene = game.scene("title")
   tick = 0
   accumulator = 0
-  goblin_x = 820
-  goblin_dir = 1
+  goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
   hurt_cooldown = 0
-  gems = [1, 1, 1, 1, 1, 1]
-}
-function platform_top(x: Int, previous_feet: Int, feet: Int) -> Int {
-  # One-way wooden platforms: land only while falling onto top.
-  if x + 24 > 360 and x < 480 and previous_feet <= 330 and feet >= 330 { return 330 }
-  if x + 24 > 620 and x < 740 and previous_feet <= 300 and feet >= 300 { return 300 }
-  if x + 24 > 900 and x < 1040 and previous_feet <= 330 and feet >= 330 { return 330 }
-  if x + 24 > 1180 and x < 1320 and previous_feet <= 290 and feet >= 290 { return 290 }
-  0
+  gems = fresh_gems()
 }
 function step() -> Unit {
   tick = tick + 1
-  change move = drag_dir
-  if left_held { move = move - 1 }
-  if right_held { move = move + 1 }
+  scene = game.Scene { name: scene.name, tick: scene.tick + 1 }
+  define move = game.held_direction(left_held, right_held, drag_dir)
   if move < 0 { facing = 0 - 1 }
   if move > 0 { facing = 1 }
-  hero_x = hero_x + move * 4
-  if hero_x < 0 { hero_x = 0 }
-  if hero_x > 1540 { hero_x = 1540 }
+  hero_x = game.clamp_value(hero_x + move * 4, 0, 1540)
   if jump_held and grounded {
     hero_vy = 0 - 13
     grounded = false
-    pending_beep = 520
+    pending_sound = "jump"
   }
   define previous_feet = hero_y + 36
   hero_vy = hero_vy + 1
@@ -73,7 +89,7 @@ function step() -> Unit {
   hero_y = hero_y + hero_vy
   grounded = false
   if hero_vy >= 0 {
-    define top = platform_top(hero_x, previous_feet, hero_y + 36)
+    define top = game.landing_top(game.box(hero_x, hero_y, 24, 36), previous_feet, platforms)
     if top > 0 {
       hero_y = top - 36
       hero_vy = 0
@@ -85,31 +101,33 @@ function step() -> Unit {
     hero_vy = 0
     grounded = true
   }
-  goblin_x = goblin_x + goblin_dir * 2
-  if goblin_x > 940 { goblin_dir = 0 - 1 }
-  if goblin_x < 780 { goblin_dir = 1 }
+  goblin = game.patrol_entity(goblin, 780, 940)
   if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
   change i = 0
-  while i < 6 {
-    if gems[i] == 1 and hero_x + 24 > gem_x[i] and hero_x < gem_x[i] + 16 and hero_y + 36 > gem_y[i] and hero_y < gem_y[i] + 16 {
-      gems[i] = 0
+  while i < length(gems) {
+    if gems[i].active and hero_x + 24 > gems[i].x and hero_x < gems[i].x + 16 and game.overlaps(game.box(hero_x, hero_y, 24, 36), game.entity_box(gems[i])) {
+      gems[i] = game.hurt_entity(gems[i], 1)
       score = score + 10
-      pending_beep = 880
+      pending_sound = "coin"
     }
     i = i + 1
   }
-  if hurt_cooldown == 0 and hero_x + 24 > goblin_x and hero_x < goblin_x + 28 and hero_y + 36 > 368 and hero_y < 400 {
+  if hurt_cooldown == 0 and hero_x + 24 > goblin.x and hero_x < goblin.x + 28 and game.overlaps(game.box(hero_x, hero_y, 24, 36), game.entity_box(goblin)) {
     lives = lives - 1
     hurt_cooldown = 90
     hero_vy = 0 - 8
     grounded = false
-    pending_beep = 220
-    if lives <= 0 { playing = false }
+    pending_sound = "hurt"
+    if lives <= 0 {
+      scene = game.scene_go(scene, "over")
+      pending_sound = "lose"
+      save_best()
+    }
   }
   if hero_x >= 1480 {
-    won = true
-    playing = false
-    pending_beep = 990
+    scene = game.scene_go(scene, "won")
+    pending_sound = "win"
+    save_best()
   }
   camera = game.camera_x(hero_x + 12, 1600, 360)
 }
@@ -127,49 +145,51 @@ function draw() -> Unit {
     }
     tree_x = tree_x + 260
   }
-  commands = commands + ";" + "rect 0 400 360 80 green"
-  change tile = camera - camera % 80
-  while tile < camera + 440 {
-    commands = commands + ";" + "rect {tile - camera} 400 6 80 black"
-    tile = tile + 80
-  }
-  commands = commands + ";" + "rect {360 - camera} 330 120 12 orange"
-  commands = commands + ";" + "rect {620 - camera} 300 120 12 orange"
-  commands = commands + ";" + "rect {900 - camera} 330 140 12 orange"
-  commands = commands + ";" + "rect {1180 - camera} 290 140 12 orange"
-  change i = 0
-  while i < 6 {
-    if gems[i] == 1 and gem_x[i] > camera - 20 and gem_x[i] < camera + 380 {
-      commands = commands + ";" + game.sprite(game.screen_x(gem_x[i], camera), gem_y[i], "gem", Int((tick - tick % 10) / 10))
+  define ground = game.tilemap_draw(ground_rows, 80, camera, 0 - 400, 360, 480)
+  if ground != "" { commands = commands + ";" + ground }
+  for each platform in platforms {
+    if platform.x + platform.width > camera and platform.x < camera + 360 {
+      commands = commands + ";" + game.box_draw(platform, camera, "orange")
     }
-    i = i + 1
   }
-  commands = commands + ";" + game.sprite(game.screen_x(goblin_x, camera), 368, "goblin", Int((tick - tick % 8) / 8))
+  define gems_drawn = game.entities_draw(gems, camera, 360, Int((tick - tick % 10) / 10))
+  if gems_drawn != "" { commands = commands + ";" + gems_drawn }
+  commands = commands + ";" + game.entity_draw(goblin, camera, Int((tick - tick % 8) / 8))
   commands = commands + ";" + game.sprite(game.screen_x(1500, camera), 300, "banner", 0)
   change hero_frame = 0
   if not grounded { hero_frame = 2 } else if left_held or right_held or drag_dir != 0 { hero_frame = Int((tick - tick % 6) / 6) }
   commands = commands + ";" + game.sprite(game.screen_x(hero_x, camera), hero_y, "knight", hero_frame)
   commands = commands + ";" + "text 10 25 white Score {score} Lives {lives}"
-  if won {
+  if scene.name == "won" {
     commands = commands + ";" + "text 105 220 white Banner Reached"
-  } else if lives <= 0 {
+  } else if scene.name == "over" {
     commands = commands + ";" + "text 120 220 white Game Over"
-  } else if not playing {
+  } else if scene.name == "paused" {
+    commands = commands + ";" + "text 140 220 white Paused"
+  } else if scene.name != "playing" {
     commands = commands + ";" + "text 105 220 white Tap Start"
   }
-  if pending_beep > 0 {
-    commands = commands + ";" + "beep {pending_beep}"
-    pending_beep = 0
+  if best > 0 {
+    commands = commands + ";" + "text 10 48 white Best {best}"
+  }
+  if pending_sound != "" {
+    define effect = game.sound_effect(pending_sound)
+    if effect != "" { commands = commands + ";" + effect }
+    pending_sound = ""
   }
   show("draw:" + commands)
 }
 function on_tap(label: Text) -> Unit {
   if label == "start" {
-    if lives <= 0 or won { reset_game() }
-    playing = true
+    if scene.name == "over" or scene.name == "won" { reset_game() }
+    scene = game.scene_go(scene, "playing")
     draw()
   } else if label == "pause" {
-    playing = not playing
+    if scene.name == "playing" {
+      scene = game.scene_go(scene, "paused")
+    } else if scene.name == "paused" {
+      scene = game.scene_go(scene, "playing")
+    }
     draw()
   } else if label == "down:left" or label == "left" {
     left_held = true
@@ -200,19 +220,15 @@ function on_tap(label: Text) -> Unit {
         failure(problem) => { elapsed = 16 }
       }
     }
-    if elapsed < 0 { elapsed = 0 }
-    if elapsed > 100 { elapsed = 100 }
-    if playing {
-      accumulator = accumulator + elapsed
+    if scene.name == "playing" {
+      define plan = game.steps_for(elapsed, accumulator)
+      accumulator = plan.accumulator
       change steps = 0
-      while accumulator >= 16 and steps < 5 {
+      while steps < plan.steps {
         step()
-        accumulator = accumulator - 16
         steps = steps + 1
-        if not playing { accumulator = 0 }
+        if scene.name != "playing" { accumulator = 0; steps = plan.steps }
       }
-      # Drop excess after a stall: no spiral of death.
-      if accumulator >= 16 { accumulator = 0 }
     }
     draw()
   } else {
