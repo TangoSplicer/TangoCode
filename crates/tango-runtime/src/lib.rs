@@ -5242,6 +5242,80 @@ mod tests {
     }
 
     #[test]
+    fn emberfall_multitouch_buffered_jump() {
+        // 1.6.2 device report: hold Right, tap Jump — nothing;
+        // wait, tap Jump — works. A quick tap's down+up can
+        // both process between frames, so the press is latched.
+        let source = include_str!("../../../apps/emberfall/screen.tc");
+        for (hold, expect_x) in [("down:right", 49), ("down:left", 41)] {
+            let mut host = RecordingHost::default();
+            let mut game = Session::start(source, &mut host).expect("start");
+            game.tap("start", &mut host).unwrap();
+            game.tap(hold, &mut host).unwrap();
+            game.tap("down:jump", &mut host).unwrap();
+            game.tap("up:jump", &mut host).unwrap();
+            game.tap("frame:16", &mut host).unwrap();
+            let line = host.lines.last().unwrap();
+            // Moved one step in the held direction AND left the
+            // ground (sprite y above the grounded 376).
+            assert!(
+                line.contains(&format!("rect {expect_x} 364 14 16 blue")),
+                "{hold}: {line}"
+            );
+        }
+        // Drag steering plus a jump tap between frames.
+        let mut host = RecordingHost::default();
+        let mut game = Session::start(source, &mut host).expect("start");
+        game.tap("start", &mut host).unwrap();
+        game.tap("drag:300", &mut host).unwrap();
+        game.tap("down:jump", &mut host).unwrap();
+        game.tap("up:jump", &mut host).unwrap();
+        game.tap("frame:16", &mut host).unwrap();
+        assert!(
+            host.lines
+                .last()
+                .unwrap()
+                .contains("rect 49 364 14 16 blue"),
+            "{}",
+            host.lines.last().unwrap()
+        );
+        // Pointer-cancel arrives as up:<name>: held movement
+        // stops, and a stale buffered press expires airborne
+        // instead of jumping on landing much later.
+        game.tap("up:drag", &mut host).unwrap();
+        for _ in 0..40 {
+            game.tap("frame:16", &mut host).unwrap();
+        }
+        let landed = host.lines.last().unwrap().clone();
+        assert!(landed.contains(" 376 14 16 blue"), "{landed}");
+        game.tap("frame:16", &mut host).unwrap();
+        // Hero stays grounded (goblin patrol still moves).
+        assert!(
+            host.lines
+                .last()
+                .unwrap()
+                .contains("rect 49 376 14 16 blue"),
+            "{}",
+            host.lines.last().unwrap()
+        );
+        // Goblin head drawn every animation frame, outlined
+        // so it cannot vanish against green hills (1.6.2).
+        for frame in 0..4 {
+            let (result, lines) = run(&format!(
+                "use stdlib game\nshow(game.sprite(100, 368, \"goblin\", {frame}))"
+            ));
+            assert!(result.is_ok(), "{result:?}");
+            assert!(
+                lines[0].contains("circle 114 377 10 black")
+                    && lines[0].contains("circle 114 377 9 green")
+                    && lines[0].contains("rect 109 375 3 3 black"),
+                "frame {frame}: {}",
+                lines[0]
+            );
+        }
+    }
+
+    #[test]
     fn game_stdlib_reusable_scenes_entities_tilemap_save_sound() {
         // One program exercising the reusable words the way a
         // second genre would: scene flow, fixed-step plan,
