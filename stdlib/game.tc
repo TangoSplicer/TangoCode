@@ -38,7 +38,9 @@ public function sprite(x: Int, y: Int, kind: Text, frame: Int) -> Text {
   if kind == "goblin" {
     change leg = 0
     if frame % 2 == 1 { leg = 4 }
-    return circle(x + 14, y + 9, 9, "green") + ";" + rectangle(x + 5, y + 16, 18, 12, "red") + ";" + rectangle(x + 4 + leg, y + 28, 20 - leg, 8, "black")
+    # Black outline + eyes (1.6.2): a plain green head
+    # vanished against green hills/trees on device.
+    return circle(x + 14, y + 9, 10, "black") + ";" + circle(x + 14, y + 9, 9, "green") + ";" + rectangle(x + 9, y + 7, 3, 3, "black") + ";" + rectangle(x + 16, y + 7, 3, 3, "black") + ";" + rectangle(x + 5, y + 16, 18, 12, "red") + ";" + rectangle(x + 4 + leg, y + 28, 20 - leg, 8, "black")
   }
   if kind == "tree" {
     return rectangle(x + 16, y + 42, 10, 42, "orange") + ";" + circle(x + 21, y + 30, 30, "green")
