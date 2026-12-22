@@ -1,6 +1,25 @@
 # Changelog
 
-## 1.6.1 — in progress (A1-A4 fix batch; CI #603 APK fix local, not tagged)
+## 1.6.2 — Emberfall multi-touch + goblin head (local, not pushed/tagged)
+- Jason device report on 1.6.1 (CI #608 green, head
+  e6833df, Termux + APK/buttons verified, score 30 lives 1):
+  hold Right then tap Jump did nothing; waiting ~1s then
+  Jump worked. Cause: a quick tap's down+up can both process
+  between frames, so a held-only jump check never sees it.
+  Fix: jump press latched 12 steps in Emberfall, consumed on
+  next grounded step. Page input is now per-pointer:
+  setPointerCapture + pointerId tracking per button and for
+  canvas drag, matching-pointer up/cancel only, no
+  pointerleave release, Start/Pause on pointerdown not
+  click (click can be suppressed during multi-touch).
+- Goblin head vanished against green hills (green-on-green):
+  black outline + eyes added to the goblin sprite.
+- Permanent tests: buffered jump held-left/right/drag,
+  goblin head every animation frame, page multi-touch
+  assertions; Node simulation of the page script with
+  simultaneous pointers.
+
+## 1.6.1 — A1-A4 fix batch (pushed e6833df, CI #608 green, Jason verified; not tagged)
 - CI #603 Android APK failure (head 692da86, all other jobs
   green, signing consistent): pushed workflow called Gradle
   release task, exit 2. Local ci.yml already said
