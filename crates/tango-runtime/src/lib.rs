@@ -5448,6 +5448,85 @@ mod tests {
     }
 
     #[test]
+    fn game_particles_and_save_slots_v2() {
+        // 1.7.0: deterministic capped particles; v2 saves with
+        // checksum, v1 upgrade read, slots 1..8, backup fallback
+        // on corruption, denied host = failure value.
+        let (result, lines) = run(
+            "use stdlib game\ndefine sparks = game.burst(100, 50, 100, \"yellow\")\nshow(length(sparks))\ndefine stepped = game.particles_step(sparks, 1)\nshow(stepped[0].x)\nshow(stepped[0].life)\nshow(length(game.particles_add(sparks, sparks)))\nshow(game.particles_draw([game.particle(10, 20, 0, 0, 20, \"pink\")], 3))\nshow(game.particles_draw([game.particle(10, 20, 0, 0, 0, \"red\")], 0))\nmatch game.save_text([\"score\"], [40]) { success(saved) => { show(game.save_ok(saved))\nshow(game.save_ok(replace(saved, \"score=40\", \"score=41\"))) } failure(problem) => show(problem) }\nshow(game.save_ok(\"tango-save-1\\nbest=7\"))\nmatch game.save_value(\"tango-save-1\\nbest=7\", \"best\") { some(value) => show(value) none => show(\"missing\") }\nmatch game.save_slot_file(9) { success(file) => show(file) failure(problem) => show(problem) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            [
+                "64",
+                "95",
+                "13",
+                "128",
+                "circle 7 20 4 white",
+                "",
+                "true",
+                "false",
+                "true",
+                "7",
+                "save slots are 1 to 8"
+            ]
+        );
+        struct SlotHost {
+            root: std::path::PathBuf,
+            lines: Vec<String>,
+            granted: bool,
+        }
+        impl Host for SlotHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn allow_files(&self) -> bool {
+                self.granted
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        let root = std::env::temp_dir().join(format!("tango-slot-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "allow files\nuse stdlib game\nmatch game.save_to_slot(1, [\"best\"], [10]) { success(done) => show(\"saved1\") failure(problem) => show(problem) }\nmatch game.save_to_slot(1, [\"best\"], [20]) { success(done) => show(\"saved2\") failure(problem) => show(problem) }\nmatch game.load_from_slot(1) { success(saved) => { match game.save_value(saved, \"best\") { some(value) => show(value) none => show(\"missing\") } } failure(problem) => show(problem) }\nmatch game.load_from_slot(8) { success(saved) => show(\"found\") failure(problem) => show(problem) }";
+        let mut granted = SlotHost {
+            root: root.clone(),
+            lines: Vec::new(),
+            granted: true,
+        };
+        assert!(run_source(source, &mut granted).is_ok());
+        assert_eq!(
+            granted.lines,
+            ["saved1", "saved2", "20", "no valid save in slot 8"]
+        );
+        // Corrupt the slot: backup (best=10) must answer.
+        std::fs::write(root.join("slot1.save"), "torn").unwrap();
+        let mut again = SlotHost {
+            root: root.clone(),
+            lines: Vec::new(),
+            granted: true,
+        };
+        let load_only = "allow files\nuse stdlib game\nmatch game.load_from_slot(1) { success(saved) => { match game.save_value(saved, \"best\") { some(value) => show(value) none => show(\"missing\") } } failure(problem) => show(problem) }";
+        assert!(run_source(load_only, &mut again).is_ok());
+        assert_eq!(again.lines, ["10"]);
+        let mut denied = SlotHost {
+            root: root.clone(),
+            lines: Vec::new(),
+            granted: false,
+        };
+        assert!(run_source(source, &mut denied).is_ok());
+        assert!(
+            denied.lines.iter().all(|line| line.contains("not allowed")),
+            "{:?}",
+            denied.lines
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn screen_words_escape_html() {
         let (result, lines) = run(
             "use stdlib screen\nshow(screen.heading(\"<script>alert(1)</script>\"))\nshow(screen.paragraph(\"Fish & \\\"chips\\\" <b>\"))\nshow(screen.button(\"<script>\"))\nshow(screen.button(\"it's\"))\nshow(screen.page(\"<script>\", screen.paragraph(\"hi\")))",
@@ -5897,7 +5976,22 @@ mod tests {
                     "true",
                     "rect 40 40 40 40 gray;rect 80 40 40 40 gray;rect 120 40 40 40 orange;rect 0 80 40 40 green;rect 40 80 40 40 green;rect 80 80 40 40 green;rect 120 80 40 40 green",
                     "beep 880;beep 1320",
+                    "64",
+                    "64",
+                    "95",
+                    "43",
+                    "-6",
+                    "13",
+                    "128",
+                    "circle 7 20 4 white",
+                    "tango-save-2\nversion=2\nscore=40\nlives=2\nchecksum=466572",
+                    "true",
+                    "false",
                     "40",
+                    "true",
+                    "40",
+                    "slot2.save",
+                    "save slots are 1 to 8",
                 ],
             ),
             (
