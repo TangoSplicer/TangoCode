@@ -5405,6 +5405,7 @@ change rt_work_pending = false
 change rt_pumping = false
 change rt_pumping_when = false
 change rt_retained_bytes = 0
+change rt_since_exact_check = 0
 
 function rt_fail(code: Text, message: Text, line: Int, col: Int) -> Int {
   define ignored = fail_at(code, message, line, col)
@@ -8528,10 +8529,19 @@ function rt_cancel_all() -> Unit {
 }
 
 # Aggregate retained-memory guard, mirroring the Rust
-# 256 MiB budget approximately: only a large value being
-# stored triggers an estimate, append-to-self skips the
-# whole-list estimate as Rust does, and the estimate
-# stops as soon as it passes the budget.
+# 256 MiB budget approximately (memory::HeapAccounting):
+# every store charges its size to rt_retained_bytes,
+# however small -- charging only single values over
+# 1 MB let many retained values just under that size
+# bypass the budget until an unrelated large store.
+# Freed or replaced values are not credited back, so
+# the charge only over-counts; when it crosses the
+# budget with more than 1 MB charged since the last
+# exact walk, the exact walk below decides TC108 and
+# resets the charge, so churn that retains little
+# never fails. Append-to-self charges the appended
+# item, not the whole list, as Rust does. The exact
+# estimate stops as soon as it passes the budget.
 function rt_estimate(id: Int, cap: Int) -> Int {
   change total = 0
   change stack: List<Int> = [id]
@@ -8556,46 +8566,50 @@ function rt_estimate(id: Int, cap: Int) -> Int {
 }
 
 function rt_check_retained(id: Int, line: Int, col: Int, skip: Bool) -> Bool {
+  define budget = 268435456
+  change charge = 0
+  change item = -1
   if skip {
     # Append-to-self: the whole list is not re-estimated,
     # but the appended item is charged each time, as in
-    # Rust, so appending one large value in a loop still
-    # meets the aggregate budget.
+    # Rust, so appending many values under 1 MB each
+    # still meets the aggregate budget. A list or map
+    # item is deep-estimated so a small list holding
+    # large texts cannot hide behind its length.
     if rt_kind(id) != "list" or rt_list_len(id) == 0 {
       return true
     }
-    define item = rt_list_get(id, rt_list_len(id) - 1)
-    change item_quick = 0
+    item = rt_list_get(id, rt_list_len(id) - 1)
     if rt_kind(item) == "text" {
-      item_quick = length(rt_payload(item))
-    } else if rt_kind(item) == "list" {
-      item_quick = rt_list_len(item) * 24
-    } else if rt_kind(item) == "map" {
-      item_quick = rt_count(item) * 12
+      charge = length(rt_payload(item))
+    } else if rt_kind(item) == "list" or rt_kind(item) == "map" {
+      charge = rt_estimate(item, budget)
+    } else {
+      charge = 40
     }
-    if item_quick <= 1000000 and rt_retained_bytes == 0 {
-      return true
-    }
-    rt_retained_bytes = rt_retained_bytes + rt_estimate(item, 268435456)
-    if rt_retained_bytes > 268435456 {
-      define ignored = rt_fail("TC108", "this program kept too much in memory at once and was stopped to protect memory — the program it just tried to keep would take it past the 268435456 byte total limit", line, col)
-      return false
-    }
-    return true
-  }
-  change quick = 0
-  if rt_kind(id) == "text" {
-    quick = length(rt_payload(id))
+  } else if rt_kind(id) == "text" {
+    charge = length(rt_payload(id))
   } else if rt_kind(id) == "list" {
-    quick = rt_list_len(id) * 24
+    charge = rt_list_len(id) * 24
   } else if rt_kind(id) == "map" {
-    quick = rt_count(id) * 12
+    charge = rt_count(id) * 12
   }
-  if quick <= 1000000 {
+  rt_retained_bytes = rt_retained_bytes + charge
+  rt_since_exact_check = rt_since_exact_check + charge
+  if rt_retained_bytes <= budget or rt_since_exact_check <= 1000000 {
     return true
   }
-  define budget = 268435456
-  change retained = rt_estimate(id, budget)
+  # Exact walk. This runs before the store lands, so the
+  # value being stored is added on top of the globals
+  # and environment (which still hold the binding it
+  # replaces); append-to-self adds only the item, as the
+  # old list is already in the globals/environment.
+  change retained = 0
+  if skip {
+    retained = rt_estimate(item, budget)
+  } else {
+    retained = rt_estimate(id, budget)
+  }
   change i = 0
   while i < length(rt_global_values) and retained <= budget {
     retained = retained + rt_estimate(rt_global_values[i], budget - retained)
@@ -8607,6 +8621,7 @@ function rt_check_retained(id: Int, line: Int, col: Int, skip: Bool) -> Bool {
     j = j + 1
   }
   rt_retained_bytes = retained
+  rt_since_exact_check = 0
   if retained > budget {
     define ignored = rt_fail("TC108", "this program kept too much in memory at once and was stopped to protect memory — the program it just tried to keep would take it past the 268435456 byte total limit", line, col)
     return false
@@ -9618,6 +9633,9 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
         if not rt_depth_ok(children_values, line, col) {
           return
         }
+        if not rt_check_retained(value, line, col, false) {
+          return
+        }
         define aux: List<Int> = []
         rt_rebind_kind(name, "record", rt_new("record", rt_payload(target), children_values, rt_names_of(target), aux))
       }
@@ -9646,6 +9664,9 @@ function rt_exec_stmt(at: Int, top_level: Bool) -> Unit {
         return
       }
       if not rt_depth_ok([value], line, col) {
+        return
+      }
+      if not rt_check_retained(value, line, col, false) {
         return
       }
       rt_rebind_kind(name, "list", rt_list_replace(target, rt_host_index(rt_payload(index)), value))
