@@ -228,7 +228,19 @@ A user definition shadows a built-in of the same name.
 `cube`, `is_even`, `is_odd`, `clamp`, `factorial`, `sign`.
 `use stdlib screen`: `page`, `heading`, `paragraph`, `button`
 (HTML-escaped). `use stdlib game`: `canvas`, `clear`,
-`rectangle`, `circle`, `text`, `beep`, `frame`. Every stdlib
+`rectangle`, `circle`, `text`, `beep`, `frame`, `camera_x`,
+`screen_x`, `sprite`, plus reusable game words: `clamp_value`,
+`steps_for`/`StepPlan`, `held_direction`, scenes
+(`Scene`/`scene`/`scene_go`/`scene_tick`/`scene_is`/
+`scene_after`), collision (`Box`/`box`/`overlaps`/
+`contains_point`/`clamp_box`/`landing_top`/`box_draw`),
+entities (`Entity`/`entity`/`entity_box`/`move_entity`/
+`patrol_entity`/`hurt_entity`/`heal_entity`/
+`entities_overlap`/`entity_draw`/`entities_draw`), tilemaps
+(`tile_at`/`tile_solid`/`tile_colour`/`tilemap_solid_at`/
+`tilemap_draw`), sound (`note`/`tune`/`sound_effect`) and
+save games (`save_text`/`save_value`/`save_game`/`load_game`,
+key=value whole numbers through `allow files`). Every stdlib
 module is example-tested in CI.
 
 ## Bounds (tested, ADR 0026)
