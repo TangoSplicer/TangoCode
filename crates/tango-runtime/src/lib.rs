@@ -5110,6 +5110,138 @@ mod tests {
     }
 
     #[test]
+    fn game_stdlib_reusable_scenes_entities_tilemap_save_sound() {
+        // One program exercising the reusable words the way a
+        // second genre would: scene flow, fixed-step plan,
+        // patrol/hurt entities, collision, tilemap, sound,
+        // save text round-trip and its refusals.
+        let (result, lines) = run(
+            "use stdlib game\n\
+             change scene = game.scene(\"title\")\n\
+             show(game.scene_is(scene, \"title\"))\n\
+             scene = game.scene_go(scene, \"playing\")\n\
+             scene = game.scene_tick(scene)\n\
+             scene = game.scene_tick(scene)\n\
+             show(scene.tick)\n\
+             show(game.scene_after(scene, 2))\n\
+             show(game.steps_for(8, 0).steps)\n\
+             show(game.steps_for(8, 8).steps)\n\
+             show(game.steps_for(1000, 0).steps)\n\
+             show(game.steps_for(0 - 50, 0).accumulator)\n\
+             show(game.held_direction(true, true, 0))\n\
+             show(game.held_direction(false, true, 1))\n\
+             show(game.clamp_value(9, 5, 1))\n\
+             change goblin = game.entity(\"goblin\", 100, 368, 28, 32, 2, 0, 3)\n\
+             goblin = game.patrol_entity(goblin, 80, 101)\n\
+             show(goblin.x)\n\
+             show(goblin.vx)\n\
+             goblin = game.hurt_entity(goblin, 3)\n\
+             show(goblin.active)\n\
+             show(game.entity_draw(goblin, 0, 0))\n\
+             goblin = game.heal_entity(goblin, 1)\n\
+             show(goblin.active)\n\
+             show(game.overlaps(game.box(0, 0, 10, 10), game.box(10, 0, 10, 10)))\n\
+             show(game.overlaps(game.box(0, 0, 10, 10), game.box(9, 0, 10, 10)))\n\
+             show(game.contains_point(game.box(0, 0, 10, 10), 10, 5))\n\
+             show(game.clamp_box(game.box(0 - 5, 999, 10, 10), 100, 100).y)\n\
+             show(game.landing_top(game.box(380, 300, 24, 36), 330, [game.box(360, 330, 120, 12)]))\n\
+             show(game.landing_top(game.box(380, 200, 24, 36), 230, [game.box(360, 330, 120, 12)]))\n\
+             define level: List<Text> = [\"....\", \".##=\", \"GGGG\"]\n\
+             show(game.tilemap_solid_at(level, 40, 50, 50))\n\
+             show(game.tilemap_solid_at(level, 40, 10, 10))\n\
+             show(game.tilemap_solid_at(level, 0, 50, 50))\n\
+             show(game.tilemap_solid_at(level, 40, 0 - 1, 50))\n\
+             show(game.tilemap_draw(level, 40, 40, 0, 80, 120))\n\
+             show(game.note(99999))\n\
+             show(game.tune([440, 99999]))\n\
+             show(game.sound_effect(\"coin\"))\n\
+             show(game.sound_effect(\"mystery\"))\n\
+             match game.save_text([\"score\", \"lives\"], [40, 2]) {\n\
+               success(saved) => {\n\
+                 match game.save_value(saved, \"lives\") {\n\
+                   some(value) => show(value)\n\
+                   none => show(\"missing\")\n\
+                 }\n\
+                 match game.save_value(saved, \"level\") {\n\
+                   some(value) => show(value)\n\
+                   none => show(\"missing\")\n\
+                 }\n\
+               }\n\
+               failure(problem) => show(problem)\n\
+             }\n\
+             match game.save_text([\"bad key\"], [1]) {\n\
+               success(saved) => show(\"accepted\")\n\
+               failure(problem) => show(problem)\n\
+             }\n\
+             match game.save_text([\"score\"], [1, 2]) {\n\
+               success(saved) => show(\"accepted\")\n\
+               failure(problem) => show(problem)\n\
+             }\n\
+             match game.save_value(\"not a save\", \"score\") {\n\
+               some(value) => show(value)\n\
+               none => show(\"refused\")\n\
+             }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            [
+                "true", "2", "true", "0", "1", "5", "0", "0", "1", "5", "102", "-2",
+                "false", "", "true", "false", "true", "false", "90", "330", "0", "true",
+                "false", "false", "false",
+                "rect 0 40 40 40 gray;rect 40 40 40 40 gray;rect 0 80 40 40 green;rect 40 80 40 40 green",
+                "beep 2000", "beep 440;beep 2000", "beep 880;beep 1320", "", "2",
+                "missing", "save keys use letters, digits and underscores",
+                "save_text needs one value for every key", "refused",
+            ]
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+        );
+
+        // Save/load through the file sandbox: granted host
+        // round-trips, denied host is a failure value.
+        struct SaveHost {
+            root: std::path::PathBuf,
+            lines: Vec<String>,
+            granted: bool,
+        }
+        impl Host for SaveHost {
+            fn print_line(&mut self, text: &str) {
+                self.lines.push(text.to_string());
+            }
+            fn allow_files(&self) -> bool {
+                self.granted
+            }
+            fn file_root(&self) -> std::path::PathBuf {
+                self.root.clone()
+            }
+        }
+        let root = std::env::temp_dir().join(format!("tango-game-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "allow files\nuse stdlib game\nmatch game.save_game(\"save.txt\", [\"best\"], [60]) { success(done) => show(\"saved\") failure(problem) => show(problem) }\nmatch game.load_game(\"save.txt\") { success(saved) => { match game.save_value(saved, \"best\") { some(value) => show(value) none => show(\"missing\") } } failure(problem) => show(problem) }";
+        let mut granted = SaveHost {
+            root: root.clone(),
+            lines: Vec::new(),
+            granted: true,
+        };
+        let result = run_source(source, &mut granted);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(granted.lines, ["saved", "60"]);
+        let mut denied = SaveHost {
+            root: root.clone(),
+            lines: Vec::new(),
+            granted: false,
+        };
+        let result = run_source(source, &mut denied);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(denied.lines.len(), 2, "{:?}", denied.lines);
+        assert!(!denied.lines.contains(&"saved".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn screen_words_escape_html() {
         let (result, lines) = run(
             "use stdlib screen\nshow(screen.heading(\"<script>alert(1)</script>\"))\nshow(screen.paragraph(\"Fish & \\\"chips\\\" <b>\"))\nshow(screen.button(\"<script>\"))\nshow(screen.button(\"it's\"))\nshow(screen.page(\"<script>\", screen.paragraph(\"hi\")))",
@@ -5545,6 +5677,23 @@ mod tests {
                 &["42", "30", "[2, 4, 6]", "[3, 4]", "true", "after fired"],
             ),
             ("stdlib-namespaces.tc", &["HELLO!", "mine", "120", "2"]),
+            (
+                "game.tc",
+                &[
+                    "playing",
+                    "true",
+                    "3",
+                    "2",
+                    "102",
+                    "-2",
+                    "true",
+                    "330",
+                    "true",
+                    "rect 40 40 40 40 gray;rect 80 40 40 40 gray;rect 120 40 40 40 orange;rect 0 80 40 40 green;rect 40 80 40 40 green;rect 80 80 40 40 green;rect 120 80 40 40 green",
+                    "beep 880;beep 1320",
+                    "40",
+                ],
+            ),
             (
                 "everyday.tc",
                 &[
