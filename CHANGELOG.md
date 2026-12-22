@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.0 — Shell save store + particles (local, not pushed/tagged)
+- Reusable save store for all future games: app-private
+  root, per-game isolation, remembered/revocable consent
+  (Allow saves / No saves, applies immediately via session
+  restart), 1 MiB per-game quota, denied = failure value.
+- Save format v2 in stdlib/game.tc: slots 1..8, version +
+  checksum, v1 upgrade read, .bak corruption fallback.
+  Emberfall best+score persist in slot 1 (APK proof owed).
+- Particles in stdlib/game.tc: burst/step/add/draw, capped,
+  deterministic; Emberfall bursts on gem/hurt/win.
+- ADR 0036. Permanent tests: particles/slots/checksum/
+  backup/denied in runtime; consent/root/isolation/quota
+  in shell (probe-verified, GTK absent locally).
+
 ## 1.6.2 — Emberfall multi-touch + goblin head (local, not pushed/tagged)
 - Jason device report on 1.6.1 (CI #608 green, head
   e6833df, Termux + APK/buttons verified, score 30 lives 1):
