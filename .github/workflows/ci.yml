@@ -6,6 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Least privilege (A2, 1.6.1): no job writes to the repo, so the
+# token is read-only everywhere. Supply chain (A3, 1.6.1): every
+# action is pinned to a full commit SHA (version in the comment),
+# the Rust toolchain is pinned to 1.100.1, and cargo builds use
+# --locked so the committed lockfiles are what actually builds.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.os }}
@@ -19,22 +27,25 @@ jobs:
         # does not replace that.
         os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Check
-        run: cargo check --all-targets
+        run: cargo check --all-targets --locked
       - name: Test
-        run: cargo test --all-targets
+        run: cargo test --all-targets --locked
       - name: Run the example
         shell: bash
         run: |
-          output="$(cargo run --quiet -- run examples/add.tc)"
+          output="$(cargo run --quiet --locked -- run examples/add.tc)"
           echo "examples/add.tc printed: $output"
           test "$output" = "9"
 
@@ -42,9 +53,12 @@ jobs:
     name: Coverage gate
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: "1.100.1"
           components: llvm-tools-preview
       # Ratchet, not a snapshot: line/region coverage per
       # crate file and in total must not drop below the
@@ -58,23 +72,29 @@ jobs:
     name: Android target (aarch64-linux-android)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: "1.100.1"
           targets: aarch64-linux-android
       # Foundation rule (ADR 0006): the core must always build
       # for Android, caught here rather than on Jason's phone.
       # Compile check only; APK packaging comes with proof apps.
       - name: Check Android target
-        run: cargo check --all-targets --target aarch64-linux-android
+        run: cargo check --all-targets --locked --target aarch64-linux-android
 
   shell-check:
     name: Shell tests (wry+tao, Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: "1.100.1"
           components: rustfmt
       # Compile proof (0.94.0): the shell cannot build on the
       # Linux dev VM (no GTK/WebKitGTK), so CI must not just
@@ -86,9 +106,14 @@ jobs:
       - name: Format check shell
         run: cargo fmt --manifest-path shell/Cargo.toml --check
       - name: Test shell
-        run: cargo test --manifest-path shell/Cargo.toml --lib
+        run: cargo test --manifest-path shell/Cargo.toml --lib --locked
   android-apk:
     name: Android APK
+    # A2 (1.6.1): this job holds the TANGO_* signing secrets and
+    # executes repo code, so it must never run for pull_request
+    # (PR code + secrets). PRs still get test/coverage/android/
+    # shell CI; the APK builds on push to main and manual dispatch.
+    if: github.event_name != 'pull_request'
     # Signing (0.94.0): if all four TANGO_* secrets are set, the
     # keystore is decoded to a runner temp file and Gradle signs
     # with that one certificate, so builds update over each
@@ -105,12 +130,15 @@ jobs:
     # signed by Gradle exactly as above.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: "1.100.1"
           targets: aarch64-linux-android
       - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
+        run: cargo install cargo-apk --version 0.10.0 --locked
       - name: Prepare signing
         env:
           TANGO_KEYSTORE_BASE64: ${{ secrets.TANGO_KEYSTORE_BASE64 }}
@@ -125,10 +153,11 @@ jobs:
           if [ "$present" -eq 4 ]; then
             printf '%s' "$TANGO_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tango.keystore"
             chmod 600 "$RUNNER_TEMP/tango.keystore"
+            # Only the keystore path (not a secret) crosses into
+            # later steps via GITHUB_ENV; passwords/alias reach
+            # the Build APK step through its own env: from secrets,
+            # never through GITHUB_ENV (A2, 1.6.1).
             echo "TANGO_KEYSTORE_FILE=$RUNNER_TEMP/tango.keystore" >> "$GITHUB_ENV"
-            echo "TANGO_KEYSTORE_PASSWORD=$TANGO_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "TANGO_KEY_ALIAS=$TANGO_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "TANGO_KEY_PASSWORD=$TANGO_KEY_PASSWORD" >> "$GITHUB_ENV"
             echo "SIGNING: consistent keystore from secrets — this APK will update over previous consistently-signed builds."
           elif [ "$present" -eq 0 ]; then
             echo "::warning::SIGNING: no TANGO_* secrets set — falling back to ephemeral debug keystore. This APK will NOT update over previous installs; uninstall first. See shell/android/README.md."
@@ -166,7 +195,7 @@ jobs:
           export CARGO_APK_RELEASE_KEYSTORE="$RUNNER_TEMP/cargo-apk-throwaway.keystore"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
           echo "SIGNING: cargo-apk intermediate APK uses a throwaway runner keystore (discarded); shipped APK signing is Gradle's, unchanged."
-          cargo apk build --lib --release --manifest-path shell/Cargo.toml
+          cargo apk build --lib --release --locked --manifest-path shell/Cargo.toml
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
           echo "== own Android host (no wry/tao) =="
@@ -177,7 +206,17 @@ jobs:
           if grep -rq "WryActivity" shell/android/app/src/main/java/; then echo "WryActivity must be gone"; exit 1; fi
           nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "Java_uk_tangocode_shell_MainActivity_nativeTap"
           nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "Java_uk_tangocode_shell_MainActivity_nativeStart"
-          gradle wrapper --gradle-version 8.7 -p shell/android && shell/android/gradlew -p shell/android assembleDebug --stacktrace
+          # Gradle wrapper is generated here (not committed: no
+          # java/gradle on the dev VM to generate the wrapper jar).
+          # Pin the exact distribution: 8.7 bin zip + its SHA-256
+          # (544c...961d is gradle-8.7-bin.zip; 1947...05c0 is the
+          # -all zip — do not swap them). The wrapper then verifies
+          # the download against distributionSha256Sum. Assert the
+          # generated properties carry both pins, hard-fail if not.
+          gradle wrapper --gradle-version 8.7 --distribution-type bin --gradle-distribution-sha256-sum 544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d -p shell/android
+          grep -q 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip' shell/android/gradle/wrapper/gradle-wrapper.properties
+          grep -q 'distributionSha256Sum=544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d' shell/android/gradle/wrapper/gradle-wrapper.properties
+          shell/android/gradlew -p shell/android assembleDebug --stacktrace
           echo "== APK contents =="
           APK=$(ls shell/android/app/build/outputs/apk/debug/*.apk)
           unzip -l "$APK"
@@ -196,7 +235,7 @@ jobs:
           if [ -n "$TANGO_KEYSTORE_FILE" ]; then echo "SIGNING: consistent certificate (above) — updates over previous consistently-signed builds."; else echo "::warning::SIGNING: ephemeral debug certificate (above) — uninstall before installing over an old build."; fi
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and Emberfall page"
       - name: Upload APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: tangocode-shell-debug-apk
           path: shell/android/app/build/outputs/apk/debug/*.apk
