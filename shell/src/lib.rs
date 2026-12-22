@@ -65,18 +65,18 @@ pub fn emberfall_html_with_status(status: &str) -> String {
          <style>body{{font-family:sans-serif;margin:0;text-align:center;background:purple;color:white}}h1{{margin:.4rem;font-size:1.4rem}}canvas{{background:purple;width:100vw;max-width:480px;touch-action:none;display:block;margin:auto}}.status{{color:lightgray;margin:.2rem}}button{{font-size:1.2rem;padding:.9rem 0;border-radius:.6rem;touch-action:none;user-select:none;-webkit-user-select:none}}.top{{display:flex;gap:.5rem;justify-content:center;padding:.4rem}}.top button{{width:42vw;max-width:200px}}.pad{{display:flex;justify-content:space-between;align-items:center;padding:.5rem}}.move{{display:flex;gap:.5rem}}.move button{{width:22vw;max-width:110px;height:4.5rem}}.jump{{width:30vw;max-width:150px;height:4.5rem}}h2{{margin:.2rem;font-size:1.1rem}}</style>\
          <h1>Emberfall</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
-         <div class=top><button onclick=\"startGame()\">Start</button><button onclick=\"sendTap('pause')\">Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div>\
+         <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div>\
          <p class=status id=status>{status}</p>\
          <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;var pendingButtons=[];function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}if(busy&&l.indexOf('frame:')!=0){{pendingButtons.push(l);return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
          window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
-         function hold(id,name){{var b=document.getElementById(id);b.addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('down:'+name)}});['pointerup','pointerleave','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(){{sendTap('up:'+name)}})}})}}\
-         hold('left','left');hold('right','right');hold('jump','jump');\
+         function hold(id,name){{var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){{e.preventDefault();if(pid!==null){{return}}pid=e.pointerId;try{{b.setPointerCapture(pid)}}catch(err){{}}sendTap('down:'+name)}});['pointerup','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(e){{if(e.pointerId!==pid){{return}}pid=null;sendTap('up:'+name)}})}})}}\
+         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
          document.addEventListener('keyup',function(e){{if(e.key=='ArrowLeft'){{sendTap('up:left')}}else if(e.key=='ArrowRight'){{sendTap('up:right')}}else if(e.key=='ArrowUp'||e.key==' '){{sendTap('up:jump')}}}});\
-         var cv=document.getElementById('game');function drag(e){{var r=cv.getBoundingClientRect();var cx=(e.touches?e.touches[0].clientX:e.clientX);var x=Math.round((cx-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
-         cv.addEventListener('touchmove',function(e){{e.preventDefault();drag(e)}},{{passive:false}});cv.addEventListener('mousemove',function(e){{if(e.buttons){{drag(e)}}}});cv.addEventListener('touchstart',drag);cv.addEventListener('mousedown',drag);\
-         cv.addEventListener('touchend',function(){{sendTap('up:drag')}});cv.addEventListener('mouseup',function(){{sendTap('up:drag')}});</script>"
+         var cv=document.getElementById('game');var dragPid=null;function drag(e){{var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
+         cv.addEventListener('pointerdown',function(e){{e.preventDefault();if(dragPid!==null){{return}}dragPid=e.pointerId;try{{cv.setPointerCapture(dragPid)}}catch(err){{}}drag(e)}});cv.addEventListener('pointermove',function(e){{if(e.pointerId===dragPid){{e.preventDefault();drag(e)}}}});\
+         ['pointerup','pointercancel'].forEach(function(ev){{cv.addEventListener(ev,function(e){{if(e.pointerId!==dragPid){{return}}dragPid=null;sendTap('up:drag')}})}});</script>"
     )
 }
 pub fn emberfall_html() -> String {
@@ -730,7 +730,22 @@ mod tests {
         };
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         assert!(tap_script(&mut session, "frame:16").contains("fillRect(45,376,14,16)"));
-        assert!(html.contains("touchmove") && html.contains("drag:"));
+        assert!(html.contains("pointermove") && html.contains("drag:"));
+        // 1.6.2 multi-touch: per-button pointer capture/id,
+        // matching-pointer release only, no pointerleave up,
+        // Start/Pause on pointerdown not click.
+        assert!(
+            html.contains("setPointerCapture") && html.contains("e.pointerId!==pid"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("pointerleave") && !html.contains("onclick"),
+            "{html}"
+        );
+        assert!(
+            html.contains("dragPid") && html.contains("pointercancel"),
+            "{html}"
+        );
         assert!(draw_script("draw:beep 880")
             .unwrap()
             .contains("frequency.value=880"));
