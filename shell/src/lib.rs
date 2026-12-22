@@ -56,22 +56,26 @@ pub fn calculator_html_with_status(status: &str) -> String {
 /// timer sends real elapsed ms; the TangoCode program turns
 /// that into fixed 16ms steps. Frame time accumulates while
 /// busy (capped) and wins the ack over drag (1.4.2 lesson).
+/// Allow saves / No saves send consent:allow / consent:deny,
+/// which tap_script intercepts (never the program): consent
+/// is remembered per game and the session restarts so the
+/// choice applies at once (see the save store below).
 /// No '#' or '%' (page rule). Colours are names, never hex.
 pub fn emberfall_html_with_status(status: &str) -> String {
     let status = sanitise_breadcrumb_limit(status, 240);
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
          <title>Emberfall</title>\
-         <style>body{{font-family:sans-serif;margin:0;text-align:center;background:purple;color:white}}h1{{margin:.4rem;font-size:1.4rem}}canvas{{background:purple;width:100vw;max-width:480px;touch-action:none;display:block;margin:auto}}.status{{color:lightgray;margin:.2rem}}button{{font-size:1.2rem;padding:.9rem 0;border-radius:.6rem;touch-action:none;user-select:none;-webkit-user-select:none}}.top{{display:flex;gap:.5rem;justify-content:center;padding:.4rem}}.top button{{width:42vw;max-width:200px}}.pad{{display:flex;justify-content:space-between;align-items:center;padding:.5rem}}.move{{display:flex;gap:.5rem}}.move button{{width:22vw;max-width:110px;height:4.5rem}}.jump{{width:30vw;max-width:150px;height:4.5rem}}h2{{margin:.2rem;font-size:1.1rem}}</style>\
+         <style>body{{font-family:sans-serif;margin:0;text-align:center;background:purple;color:white}}h1{{margin:.4rem;font-size:1.4rem}}canvas{{background:purple;width:100vw;max-width:480px;touch-action:none;display:block;margin:auto}}.status{{color:lightgray;margin:.2rem}}button{{font-size:1.2rem;padding:.9rem 0;border-radius:.6rem;touch-action:none;user-select:none;-webkit-user-select:none}}.top{{display:flex;gap:.5rem;justify-content:center;padding:.4rem}}.top button{{width:42vw;max-width:200px}}.pad{{display:flex;justify-content:space-between;align-items:center;padding:.5rem}}.move{{display:flex;gap:.5rem}}.move button{{width:22vw;max-width:110px;height:4.5rem}}.jump{{width:30vw;max-width:150px;height:4.5rem}}.saves{{display:flex;gap:.5rem;justify-content:center;padding:.2rem}}.saves button{{font-size:1rem;padding:.5rem 1rem}}h2{{margin:.2rem;font-size:1.1rem}}</style>\
          <h1>Emberfall</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
-         <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div>\
+         <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div><div class=saves><button id=allow-saves>Allow saves</button><button id=no-saves>No saves</button></div>\
          <p class=status id=status>{status}</p>\
          <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;var pendingButtons=[];function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}if(busy&&l.indexOf('frame:')!=0){{pendingButtons.push(l);return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
          window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
          function hold(id,name){{var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){{e.preventDefault();if(pid!==null){{return}}pid=e.pointerId;try{{b.setPointerCapture(pid)}}catch(err){{}}sendTap('down:'+name)}});['pointerup','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(e){{if(e.pointerId!==pid){{return}}pid=null;sendTap('up:'+name)}})}})}}\
-         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});hold('left','left');hold('right','right');hold('jump','jump');\
+         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
          document.addEventListener('keyup',function(e){{if(e.key=='ArrowLeft'){{sendTap('up:left')}}else if(e.key=='ArrowRight'){{sendTap('up:right')}}else if(e.key=='ArrowUp'||e.key==' '){{sendTap('up:jump')}}}});\
          var cv=document.getElementById('game');var dragPid=null;function drag(e){{var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
@@ -211,13 +215,28 @@ pub fn display_script(text: &str) -> String {
     display_and_status_script(text, "tap received")
 }
 
+/// Host that captures `show` lines for the page. File access
+/// is denied by default (empty root: the driver sandbox can
+/// never resolve a path inside it); only the save store's
+/// game_host grants it, per game, after remembered consent.
+/// The driver captures allow_files/file_root when a Session
+/// starts (and on reset), so a consent change needs a fresh
+/// start or reset to apply — see consent_tap_script.
 #[derive(Default)]
 struct CaptureHost {
     lines: Vec<String>,
+    allow_files: bool,
+    file_root: std::path::PathBuf,
 }
 impl tango_runtime::Host for CaptureHost {
     fn print_line(&mut self, text: &str) {
         self.lines.push(text.to_string());
+    }
+    fn allow_files(&self) -> bool {
+        self.allow_files
+    }
+    fn file_root(&self) -> std::path::PathBuf {
+        self.file_root.clone()
     }
 }
 
@@ -241,12 +260,345 @@ fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     })
 }
 
+// ---- Reusable shell save store ----
+// One folder per game under a save root, with consent
+// remembered beside (never inside) that folder:
+//
+//   <root>/<game>/          the game's sandboxed file root
+//   <root>/<game>.consent   "allowed" or "denied"
+//
+// The consent file sits outside the game folder, so a game
+// running with file access cannot forge or revoke its own
+// consent: the driver sandbox rejects `..` and links out.
+// Consent defaults to denied (missing, unreadable or garbled
+// consent is denied), is revocable from the page at any
+// time, and revoking keeps the save files — re-allowing
+// restores access to them. The game folder is created only
+// when consent is allowed. A 1 MiB per-game quota is checked
+// before consent is granted and again at every session
+// start; writes inside a session go through the driver
+// sandbox (which caps each file), so the aggregate quota is
+// a grant/start gate, not a per-write gate.
+
+/// The bundled game's save-store id. A future bundled game
+/// gets its own id, folder and consent file.
+pub const EMBERFALL_GAME_ID: &str = "emberfall";
+
+/// Per-game save quota: 1 MiB of files under the game folder.
+pub const SAVE_QUOTA_BYTES: u64 = 1024 * 1024;
+
+/// Where saves live, if anywhere is known. Pure given the env
+/// values, so it is unit-testable (same shape as
+/// breadcrumb_path_from). The TANGO_SAVE_ROOT override wins
+/// (desktop/tests); Android uses the app-private files folder
+/// for our fixed package id; desktop uses $HOME/.tangocode.
+pub fn save_root_from(
+    override_root: Option<&str>,
+    home: Option<&str>,
+    android: bool,
+) -> Option<std::path::PathBuf> {
+    if let Some(root) = override_root.filter(|r| !r.is_empty()) {
+        return Some(std::path::PathBuf::from(root));
+    }
+    if android {
+        return Some(std::path::PathBuf::from(
+            "/data/data/uk.tangocode.shell/files/saves",
+        ));
+    }
+    home.filter(|h| !h.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".tangocode").join("saves"))
+}
+
+/// The save root for this run (TANGO_SAVE_ROOT overrides).
+pub fn save_root() -> Option<std::path::PathBuf> {
+    save_root_from(
+        std::env::var("TANGO_SAVE_ROOT").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        cfg!(target_os = "android"),
+    )
+}
+
+/// A game id is 1-32 of [a-z0-9_-]: a plain folder name, so
+/// it can never traverse out of the root, collide with a
+/// consent file (those carry a dot, ids cannot), or hide a
+/// path separator.
+pub fn valid_game_id(game: &str) -> bool {
+    !game.is_empty()
+        && game.len() <= 32
+        && game
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// The game's own save folder under the root, or None for an
+/// invalid id. Each game is isolated in its own folder: one
+/// game's host root never contains another game's saves.
+pub fn game_save_dir(root: &std::path::Path, game: &str) -> Option<std::path::PathBuf> {
+    valid_game_id(game).then(|| root.join(game))
+}
+
+/// The remembered-consent file: beside the game folder, not
+/// inside it, so the game cannot reach it through its
+/// sandboxed file root.
+pub fn consent_path(root: &std::path::Path, game: &str) -> Option<std::path::PathBuf> {
+    valid_game_id(game).then(|| root.join(format!("{game}.consent")))
+}
+
+/// Remembered consent for a game. Only the exact word
+/// "allowed" grants; missing, unreadable, "denied" or garbled
+/// consent is denied.
+pub fn read_consent(root: &std::path::Path, game: &str) -> bool {
+    consent_path(root, game)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| text.trim() == "allowed")
+}
+
+/// Remember consent for a game ("allowed"/"denied", flushed
+/// to disk). Creates the root, never the game folder: the
+/// folder appears only when an allowed session starts.
+pub fn write_consent(root: &std::path::Path, game: &str, allowed: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(path) = consent_path(root, game) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid game id",
+        ));
+    };
+    std::fs::create_dir_all(root)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)?;
+    file.write_all(if allowed { b"allowed\n" } else { b"denied\n" })?;
+    file.sync_all()
+}
+
+/// True when the game folder's total file bytes fit the
+/// quota. A missing folder is empty (fits); a folder that
+/// cannot be measured, is not a folder, or is a link does
+/// not fit, so a grant fails closed. Links inside are
+/// counted by their own length and never followed, so a
+/// link out cannot inflate or escape the measurement.
+pub fn save_quota_ok(dir: &std::path::Path, limit: u64) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return false,
+        Ok(_) => {}
+    }
+    let mut total: u64 = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                return false;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+                if total > limit {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The host a game session starts with: file access only
+/// when consent is remembered allowed, the folder fits the
+/// quota, and the folder can be created (created only then).
+/// A game folder replaced by a link is refused, so isolation
+/// cannot be redirected. Denied hosts still name the game
+/// folder as their root, but allow_files stays false and the
+/// driver refuses every file word before the sandbox.
+fn game_host(root: Option<&std::path::Path>, game: &str) -> CaptureHost {
+    let mut host = CaptureHost::default();
+    let Some(root) = root else {
+        return host;
+    };
+    let Some(dir) = game_save_dir(root, game) else {
+        return host;
+    };
+    host.file_root = dir.clone();
+    if !read_consent(root, game) {
+        return host;
+    }
+    if std::fs::symlink_metadata(&dir)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return host;
+    }
+    if !save_quota_ok(&dir, SAVE_QUOTA_BYTES) {
+        return host;
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        host.allow_files = true;
+    }
+    host
+}
+
+/// Start a game session with its save-store host. Every
+/// Emberfall start (Android, desktop, consent restart, tests)
+/// goes through a game_host, so consent and isolation cannot
+/// be bypassed by a new call site forgetting them.
+fn start_game_session(
+    root: Option<&std::path::Path>,
+    game: &str,
+    source: &str,
+) -> Option<tango_runtime::Session> {
+    on_big_stack(|| {
+        let mut host = game_host(root, game);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tango_runtime::Session::start(source, &mut host).ok()
+        }))
+        .unwrap_or(None)
+    })
+    .flatten()
+}
+
+/// Restart the session so a consent change applies at once:
+/// reset recaptures consent/root from the new host (and keeps
+/// the old session if the fresh start fails); with no session
+/// yet, start one. True when the restarted session is live.
+fn restart_game_session(
+    session: &mut Option<tango_runtime::Session>,
+    root: Option<&std::path::Path>,
+    game: &str,
+    source: &str,
+) -> bool {
+    let mut host = game_host(root, game);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_big_stack(|| match session.as_mut() {
+            Some(session) => session.reset(&mut host).is_ok(),
+            None => match tango_runtime::Session::start(source, &mut host) {
+                Ok(started) => {
+                    *session = Some(started);
+                    true
+                }
+                Err(_) => false,
+            },
+        })
+    }));
+    matches!(outcome, Ok(Some(true)))
+}
+
+/// A consent button tap, start to finish, as a status script.
+/// Allow: the quota is checked before granting — over quota
+/// is a denied status and consent is not remembered as
+/// allowed. Deny: revocation applies immediately even if
+/// remembering it fails, and if the denied restart fails the
+/// session is dropped rather than left running with the old
+/// grant. Either way a successful restart means the choice
+/// applies now, not on the next launch.
+fn consent_tap_script(
+    session: &mut Option<tango_runtime::Session>,
+    game: &str,
+    source: &str,
+    root: Option<&std::path::Path>,
+    allowed: bool,
+) -> String {
+    if allowed {
+        let Some(root) = root else {
+            return status_script("saves unavailable - no save folder found");
+        };
+        let Some(dir) = game_save_dir(root, game) else {
+            return status_script("saves unavailable - no save folder found");
+        };
+        if std::fs::symlink_metadata(&dir)
+            .map(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+            .unwrap_or(false)
+        {
+            return status_script("saves unavailable - save folder is not a folder");
+        }
+        if !save_quota_ok(&dir, SAVE_QUOTA_BYTES) {
+            return status_script("saves denied - save folder is over its 1 MiB limit");
+        }
+        if write_consent(root, game, true).is_err() {
+            return status_script("saves unavailable - consent could not be saved");
+        }
+        if restart_game_session(session, Some(root), game, source) {
+            status_script("saves allowed - game restarted")
+        } else {
+            status_script("saves allowed - restart the app to apply")
+        }
+    } else {
+        let remembered = root.is_some_and(|root| write_consent(root, game, false).is_ok());
+        if restart_game_session(session, root, game, source) {
+            if remembered {
+                status_script("saves denied - game restarted")
+            } else {
+                status_script("saves denied for this run - consent could not be saved")
+            }
+        } else {
+            // Reset keeps the old session on failure, and the
+            // old session may still hold the grant. Dropping
+            // it is the only way revocation is guaranteed.
+            *session = None;
+            status_script("saves denied - restart the app to play")
+        }
+    }
+}
+
 /// One tap, start to finish, as a page script. Pure apart from
 /// the session: unit-tested without a webview. A panic or a
 /// diagnostic becomes the plain error line; the session is kept.
+/// This is the bundled Emberfall tap path: consent buttons are
+/// intercepted here and never reach the program.
 pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> String {
+    tap_script_for_game(session, label, Some(EMBERFALL_GAME_ID))
+}
+
+/// tap_script for a known game (or None for a non-game
+/// program, whose consent taps are refused and whose resets
+/// stay file-denied). The save root is resolved only for the
+/// labels that need it, so frame/drag taps do no env or file
+/// work.
+fn tap_script_for_game(
+    session: &mut Option<tango_runtime::Session>,
+    label: &str,
+    game: Option<&str>,
+) -> String {
+    let needs_root =
+        game.is_some() && (label == "consent:allow" || label == "consent:deny" || label == "C");
+    let root = needs_root.then(save_root).flatten();
+    tap_script_with_root(session, label, game, root.as_deref())
+}
+
+fn tap_script_with_root(
+    session: &mut Option<tango_runtime::Session>,
+    label: &str,
+    game: Option<&str>,
+    root: Option<&std::path::Path>,
+) -> String {
     if label.is_empty() || label.chars().count() > 64 {
         return status_script("tap ignored");
+    }
+    // Consent buttons are shell UI, not program input: the
+    // program never sees these labels, so it cannot spoof a
+    // grant or be confused by one.
+    if label == "consent:allow" || label == "consent:deny" {
+        return match game {
+            // The bundled game is Emberfall; a second bundled
+            // game must carry its source alongside its id here.
+            Some(game) => consent_tap_script(
+                session,
+                game,
+                EMBERFALL_SOURCE,
+                root,
+                label == "consent:allow",
+            ),
+            None => status_script("saves not available for this program"),
+        };
     }
     let mut host = CaptureHost::default();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -258,7 +610,17 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
                 // line tells the user to press resets it
                 // first, so that instruction actually works.
                 if label == "C" && session.is_poisoned() {
-                    session.reset(&mut host).map_err(|d| format!("{d:?}"))?;
+                    // Reset recaptures file consent from its
+                    // host: a game reset keeps its remembered
+                    // consent and folder, a non-game reset
+                    // stays file-denied.
+                    let mut reset_host = match game {
+                        Some(game) => game_host(root, game),
+                        None => CaptureHost::default(),
+                    };
+                    session
+                        .reset(&mut reset_host)
+                        .map_err(|d| format!("{d:?}"))?;
                     host.lines.clear();
                 }
                 session.tap(label, &mut host).map_err(|d| format!("{d:?}"))
@@ -462,14 +824,22 @@ pub fn run(html: String, program_source: String) {
     // so EventLoopBuilder::with_user_event is safe to use now.
     let status = begin_breadcrumbs();
     let html = html.replacen(">shell ready<", &format!(">{status}<"), 1);
-    let mut session = on_big_stack(|| {
-        let mut host = CaptureHost::default();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tango_runtime::Session::start(&program_source, &mut host).ok()
-        }))
-        .unwrap_or(None)
-    })
-    .flatten();
+    // Only the bundled Emberfall program gets the save store:
+    // an arbitrary desktop program source starts file-denied
+    // and its consent taps are refused, so remembered game
+    // consent can never be borrowed by another program.
+    let game_id = (program_source == EMBERFALL_SOURCE).then_some(EMBERFALL_GAME_ID);
+    let mut session = match game_id {
+        Some(game) => start_game_session(save_root().as_deref(), game, &program_source),
+        None => on_big_stack(|| {
+            let mut host = CaptureHost::default();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tango_runtime::Session::start(&program_source, &mut host).ok()
+            }))
+            .unwrap_or(None)
+        })
+        .flatten(),
+    };
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
@@ -493,7 +863,7 @@ pub fn run(html: String, program_source: String) {
         match event {
             Event::UserEvent(label) => {
                 breadcrumb(&format!("stage 2 event loop received {label}"));
-                let script = tap_script(&mut session, &label);
+                let script = tap_script_for_game(&mut session, &label, game_id);
                 breadcrumb("stage 3 tap done");
                 let _ = webview.evaluate_script(&script);
                 breadcrumb("stage 4 evaluate_script returned");
@@ -521,14 +891,7 @@ static ANDROID_SESSION: std::sync::Mutex<Option<tango_runtime::Session>> =
 #[cfg(target_os = "android")]
 fn android_start() -> String {
     let status = begin_breadcrumbs();
-    let session = on_big_stack(|| {
-        let mut host = CaptureHost::default();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tango_runtime::Session::start(EMBERFALL_SOURCE, &mut host).ok()
-        }))
-        .unwrap_or(None)
-    })
-    .flatten();
+    let session = start_game_session(save_root().as_deref(), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
     if let Ok(mut guard) = ANDROID_SESSION.lock() {
         *guard = session;
     }
@@ -545,8 +908,10 @@ fn android_tap(label: &str) -> String {
         breadcrumb(&format!("stage 1 native tap {label}"));
     }
     let script = match ANDROID_SESSION.lock() {
-        Ok(mut guard) => tap_script(&mut guard, label),
-        Err(poisoned) => tap_script(&mut poisoned.into_inner(), label),
+        Ok(mut guard) => tap_script_for_game(&mut guard, label, Some(EMBERFALL_GAME_ID)),
+        Err(poisoned) => {
+            tap_script_for_game(&mut poisoned.into_inner(), label, Some(EMBERFALL_GAME_ID))
+        }
     };
     if !quiet {
         breadcrumb("stage 2 native tap done");
@@ -606,6 +971,14 @@ mod tests {
         fn print_line(&mut self, text: &str) {
             self.lines.push(text.to_string());
         }
+    }
+
+    /// A fresh save root under the temp dir, unique per test
+    /// name so parallel tests cannot share consent or saves.
+    fn save_test_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("tango-save-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
     }
 
     #[test]
@@ -724,10 +1097,13 @@ mod tests {
         assert!(draw_script("draw:text 1 2 white </script>")
             .unwrap()
             .contains("\\u003c"));
-        let mut session = {
-            let mut host = RecordingHost::default();
-            tango_runtime::Session::start(EMBERFALL_SOURCE, &mut host).ok()
-        };
+        // Through the save-store host with a fresh root:
+        // consent defaults denied, so no game folder is
+        // created and the test never touches real saves.
+        let root = save_test_root("emberfall-session");
+        let mut session = start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
+        assert!(session.is_some());
+        assert!(!root.join(EMBERFALL_GAME_ID).exists());
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         assert!(tap_script(&mut session, "frame:16").contains("fillRect(45,376,14,16)"));
         assert!(html.contains("pointermove") && html.contains("drag:"));
@@ -778,6 +1154,8 @@ mod tests {
         );
         assert!(tap_script(&mut session, "up:drag").contains("no output"));
         assert!(tap_script(&mut session, "drag:evil").contains("no output"));
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
     fn breadcrumb_path_prefers_override_then_android_then_home() {
@@ -882,5 +1260,319 @@ mod tests {
             Some("something old")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_root_prefers_override_then_android_then_home() {
+        assert_eq!(
+            save_root_from(Some("/tmp/saves"), Some("/home/j"), true),
+            Some(std::path::PathBuf::from("/tmp/saves"))
+        );
+        assert_eq!(
+            save_root_from(Some(""), Some("/home/j"), true),
+            Some(std::path::PathBuf::from(
+                "/data/data/uk.tangocode.shell/files/saves"
+            ))
+        );
+        assert_eq!(
+            save_root_from(None, None, true),
+            Some(std::path::PathBuf::from(
+                "/data/data/uk.tangocode.shell/files/saves"
+            ))
+        );
+        assert_eq!(
+            save_root_from(None, Some("/home/j"), false),
+            Some(
+                std::path::PathBuf::from("/home/j")
+                    .join(".tangocode")
+                    .join("saves")
+            )
+        );
+        assert_eq!(save_root_from(None, None, false), None);
+        assert_eq!(save_root_from(Some(""), Some(""), false), None);
+    }
+
+    #[test]
+    fn game_ids_and_save_dirs_are_isolated() {
+        let longest = "x".repeat(32);
+        let too_long = "x".repeat(33);
+        for valid in ["emberfall", "a", "a-1_b", "0", longest.as_str()] {
+            assert!(valid_game_id(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "Emberfall",
+            "../emberfall",
+            "a/b",
+            "a.b",
+            "a b",
+            "emberfall.consent",
+            "caf\u{e9}",
+            too_long.as_str(),
+        ] {
+            assert!(!valid_game_id(invalid), "{invalid}");
+        }
+        let root = std::path::PathBuf::from("/saves");
+        let emberfall = game_save_dir(&root, "emberfall").expect("valid id");
+        let other = game_save_dir(&root, "other-game").expect("valid id");
+        assert_eq!(emberfall, root.join("emberfall"));
+        assert_ne!(emberfall, other);
+        assert_eq!(game_save_dir(&root, "../emberfall"), None);
+        // Consent sits beside the game folder, never inside
+        // it, so the sandboxed game cannot forge it.
+        let consent = consent_path(&root, "emberfall").expect("valid id");
+        assert_eq!(consent, root.join("emberfall.consent"));
+        assert_eq!(consent.parent(), Some(root.as_path()));
+        assert!(!consent.starts_with(&emberfall));
+        assert_eq!(consent_path(&root, "a/b"), None);
+    }
+
+    #[test]
+    fn consent_defaults_denied_and_roundtrips_and_revokes() {
+        let root = save_test_root("consent");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID), "missing is denied");
+        write_consent(&root, EMBERFALL_GAME_ID, true).expect("write allowed");
+        assert!(read_consent(&root, EMBERFALL_GAME_ID));
+        assert_eq!(
+            std::fs::read_to_string(root.join("emberfall.consent"))
+                .expect("consent file")
+                .trim(),
+            "allowed"
+        );
+        // Remembering consent never creates the game folder.
+        assert!(!root.join(EMBERFALL_GAME_ID).exists());
+        write_consent(&root, EMBERFALL_GAME_ID, false).expect("write denied");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID), "revoked");
+        assert_eq!(
+            std::fs::read_to_string(root.join("emberfall.consent"))
+                .expect("consent file")
+                .trim(),
+            "denied"
+        );
+        // Only the exact word grants; anything else is denied.
+        std::fs::write(root.join("emberfall.consent"), "yes\n").expect("garble consent");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID));
+        std::fs::write(root.join("emberfall.consent"), "allowed extra\n").expect("garble consent");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID));
+        // Invalid ids can neither read nor write consent.
+        assert!(!read_consent(&root, "../emberfall"));
+        assert!(write_consent(&root, "../emberfall", true).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_quota_counts_recursively_and_caps_at_one_mib() {
+        let root = save_test_root("quota");
+        let dir = root.join("emberfall");
+        assert!(save_quota_ok(&dir, 0), "missing folder is empty");
+        std::fs::create_dir_all(dir.join("sub")).expect("create folders");
+        std::fs::write(dir.join("a.txt"), "abc").expect("write a");
+        std::fs::write(dir.join("sub/b.txt"), "defg").expect("write b");
+        assert!(save_quota_ok(&dir, 7));
+        assert!(!save_quota_ok(&dir, 6));
+        // Exactly 1 MiB fits; one byte over does not. Sparse,
+        // so the test does not write a megabyte.
+        let big = std::fs::File::create(dir.join("big.bin")).expect("create big");
+        big.set_len(SAVE_QUOTA_BYTES - 7).expect("size big");
+        drop(big);
+        assert!(save_quota_ok(&dir, SAVE_QUOTA_BYTES));
+        let big = std::fs::File::create(dir.join("big.bin")).expect("recreate big");
+        big.set_len(SAVE_QUOTA_BYTES - 6).expect("grow big");
+        drop(big);
+        assert!(!save_quota_ok(&dir, SAVE_QUOTA_BYTES));
+        // A file where the folder should be never fits.
+        assert!(!save_quota_ok(&dir.join("a.txt"), SAVE_QUOTA_BYTES));
+        #[cfg(unix)]
+        {
+            // A link inside is never followed: the large file
+            // outside does not count against the game.
+            let outside = root.join("outside.bin");
+            let file = std::fs::File::create(&outside).expect("create outside");
+            file.set_len(SAVE_QUOTA_BYTES * 2).expect("size outside");
+            drop(file);
+            std::fs::remove_file(dir.join("big.bin")).expect("remove big");
+            std::os::unix::fs::symlink(&outside, dir.join("link.bin")).expect("link in");
+            assert!(save_quota_ok(&dir, 4096));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn game_host_creates_the_folder_only_when_allowed() {
+        use tango_runtime::Host as _;
+        let root = save_test_root("host");
+        let dir = root.join(EMBERFALL_GAME_ID);
+        // Default denied: no grant, no folder, root named.
+        let host = game_host(Some(&root), EMBERFALL_GAME_ID);
+        assert!(!host.allow_files());
+        assert_eq!(host.file_root(), dir);
+        assert!(!dir.exists());
+        // No root at all is denied with an empty file root.
+        let host = game_host(None, EMBERFALL_GAME_ID);
+        assert!(!host.allow_files());
+        assert_eq!(host.file_root(), std::path::PathBuf::new());
+        // Remembered consent grants and creates the folder.
+        write_consent(&root, EMBERFALL_GAME_ID, true).expect("allow");
+        assert!(!dir.exists(), "consent alone creates nothing");
+        let host = game_host(Some(&root), EMBERFALL_GAME_ID);
+        assert!(host.allow_files());
+        assert_eq!(host.file_root(), dir);
+        assert!(dir.is_dir());
+        // Another game stays denied and folderless: consent
+        // and saves are per game.
+        let other = game_host(Some(&root), "other-game");
+        assert!(!other.allow_files());
+        assert_eq!(other.file_root(), root.join("other-game"));
+        assert!(!root.join("other-game").exists());
+        // Revoking denies again but keeps the save files.
+        std::fs::write(dir.join("slot1.save"), "best=7").expect("write save");
+        write_consent(&root, EMBERFALL_GAME_ID, false).expect("revoke");
+        let host = game_host(Some(&root), EMBERFALL_GAME_ID);
+        assert!(!host.allow_files());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("slot1.save")).expect("save kept"),
+            "best=7"
+        );
+        // Allowed but over quota is denied at start too.
+        write_consent(&root, EMBERFALL_GAME_ID, true).expect("re-allow");
+        let big = std::fs::File::create(dir.join("big.bin")).expect("create big");
+        big.set_len(SAVE_QUOTA_BYTES + 1).expect("size big");
+        drop(big);
+        assert!(!game_host(Some(&root), EMBERFALL_GAME_ID).allow_files());
+        let _ = std::fs::remove_dir_all(&root);
+        #[cfg(unix)]
+        {
+            // A game folder replaced by a link is refused, so
+            // isolation cannot be redirected elsewhere.
+            let root = save_test_root("host-link");
+            std::fs::create_dir_all(root.join("elsewhere")).expect("create target");
+            std::os::unix::fs::symlink(root.join("elsewhere"), root.join(EMBERFALL_GAME_ID))
+                .expect("link game folder");
+            write_consent(&root, EMBERFALL_GAME_ID, true).expect("allow");
+            assert!(!game_host(Some(&root), EMBERFALL_GAME_ID).allow_files());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn game_host_sandboxes_saves_to_the_game_folder() {
+        let source = "allow files\nmatch write_file(\"slot-1.txt\", \"best=7\") { success(done) => show(done) failure(problem) => show(problem) }\n";
+        // Allowed: the write lands in the game folder only.
+        let root = save_test_root("sandbox-allowed");
+        write_consent(&root, EMBERFALL_GAME_ID, true).expect("allow");
+        let mut host = game_host(Some(&root), EMBERFALL_GAME_ID);
+        let session = tango_runtime::Session::start(source, &mut host).expect("start");
+        assert_eq!(host.lines.last().map(String::as_str), Some("saved"));
+        assert_eq!(
+            std::fs::read_to_string(root.join(EMBERFALL_GAME_ID).join("slot-1.txt"))
+                .expect("save in game folder"),
+            "best=7"
+        );
+        assert!(!root.join("slot-1.txt").exists(), "not in the root");
+        assert!(read_consent(&root, EMBERFALL_GAME_ID), "consent untouched");
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
+        // Denied: the same program is told plainly, and no
+        // folder or file appears.
+        let root = save_test_root("sandbox-denied");
+        let mut host = game_host(Some(&root), EMBERFALL_GAME_ID);
+        let session = tango_runtime::Session::start(source, &mut host).expect("start");
+        assert!(
+            host.lines
+                .last()
+                .is_some_and(|line| line.contains("files are not allowed")),
+            "{:?}",
+            host.lines
+        );
+        assert!(!root.join(EMBERFALL_GAME_ID).exists());
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn emberfall_page_has_consent_buttons_and_no_page_breakers() {
+        let html = emberfall_html();
+        assert!(
+            html.contains("<button id=allow-saves>Allow saves</button>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<button id=no-saves>No saves</button>"),
+            "{html}"
+        );
+        assert!(html.contains("sendTap('consent:allow')"), "{html}");
+        assert!(html.contains("sendTap('consent:deny')"), "{html}");
+        assert!(!html.contains('#'), "loadData truncates at #");
+        assert!(!html.contains('%'), "loadData URL-decodes %");
+    }
+
+    #[test]
+    fn consent_taps_restart_the_session_and_are_remembered() {
+        let root = save_test_root("consent-tap");
+        let mut session = start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
+        assert!(session.is_some());
+        assert!(!root.join(EMBERFALL_GAME_ID).exists(), "denied by default");
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        // Allow: remembered, folder created, session restarted
+        // (back to a fresh game that still answers taps).
+        let script = tap_script_with_root(
+            &mut session,
+            "consent:allow",
+            Some(EMBERFALL_GAME_ID),
+            Some(&root),
+        );
+        assert!(
+            script.contains("saves allowed - game restarted"),
+            "{script}"
+        );
+        assert!(!script.contains('#') && !script.contains('%'));
+        assert!(read_consent(&root, EMBERFALL_GAME_ID));
+        assert!(root.join(EMBERFALL_GAME_ID).is_dir());
+        assert!(session.is_some());
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        // No saves: revocation remembered and applied at once.
+        let script = tap_script_with_root(
+            &mut session,
+            "consent:deny",
+            Some(EMBERFALL_GAME_ID),
+            Some(&root),
+        );
+        assert!(script.contains("saves denied - game restarted"), "{script}");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID));
+        assert!(session.is_some());
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn consent_allow_over_quota_is_denied_and_not_remembered() {
+        let root = save_test_root("consent-quota");
+        let dir = root.join(EMBERFALL_GAME_ID);
+        std::fs::create_dir_all(&dir).expect("create game folder");
+        let big = std::fs::File::create(dir.join("big.bin")).expect("create big");
+        big.set_len(SAVE_QUOTA_BYTES + 1).expect("size big");
+        drop(big);
+        let mut session: Option<tango_runtime::Session> = None;
+        let script = tap_script_with_root(
+            &mut session,
+            "consent:allow",
+            Some(EMBERFALL_GAME_ID),
+            Some(&root),
+        );
+        assert!(
+            script.contains("saves denied - save folder is over its 1 MiB limit"),
+            "{script}"
+        );
+        assert!(
+            !read_consent(&root, EMBERFALL_GAME_ID),
+            "grant not remembered"
+        );
+        assert!(session.is_none(), "no restart for a denied grant");
+        // A non-game program cannot borrow consent at all.
+        let script = tap_script_with_root(&mut session, "consent:allow", None, Some(&root));
+        assert!(script.contains("saves not available"), "{script}");
+        assert!(!read_consent(&root, EMBERFALL_GAME_ID));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
