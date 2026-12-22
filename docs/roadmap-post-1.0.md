@@ -276,12 +276,23 @@ everything *above* that thin host is TangoCode.
 
 ## Phase 5 — 2D games, widened (in progress; was Phase 4)
 
-Status 22 Dec 2026: slice 1 Emberfall v1.5.1 tagged Latest 1a7af3c (CI #584, Jason Termux+APK verified; 1.5.0 untagged), slice 2 reusable game stdlib v1.6.0 tagged Latest b3bee7a (CI #594, Jason Termux game.tc golden + emberfall-ok, APK opens/works). APK save denied until shell consent/root; phone fps unverified. 1.6.1 A1-A4 fix batch in progress before further Phase 5 slices.
+Status 22 Dec 2026 evening: v1.6.2 tagged Latest 0c9dc5f (CI #615, Jason Termux+APK multi-touch verified; 1.6.1 A1-A4 verified untagged). 1.7.0 shell save store + particles built/pushing, Jason APK persistence test owed. Phone fps unverified. Roadmap expansion merged 22 Dec (Jason decisions below); full proposal: reference roadmap-expansion-proposal-2026-12-22.md.
 
 Breakout proved the canvas boundary; this phase makes 2D a real
 scope, not one proof. Game logic stays in TangoCode; the shell
 keeps validating every draw/input command (no script injection),
 and each slice that touches the shell gets Jason's APK check.
+
+**Jason decisions 22 Dec 2026 21:35 (expansion merge):** Phase 9
+connected/distribution approved as its own phase. Second genre is
+a **word game**, preceded/accompanied by a **physics
+super-enhancement slice** — physics fully tested and extremely
+enhanced, not just proven. Playground only after sandboxing is
+super-hardened against outside threats (see Phase 7). Major
+versioning: stability promise is key — engine-complete/second
+genre is the **2.0 gate**, connected is the **3.0 gate**, minor
+increments until a stability promise changes. Simple CLA adopted 22 Dec 2026 (CLA.md + CONTRIBUTING.md,
+Jason decision) — settled.
 
 - [~] **Loop and timing**: fixed 16ms timestep landed in
   Emberfall slice 1 (elapsed-ms accumulator, stall clamp);
@@ -300,14 +311,42 @@ and each slice that touches the shell gets Jason's APK check.
 - [~] **Sound**: tone sequences/effects with validated
   parameters landed (1.6.0, shell spaces notes); sampled
   audio waits for assets (Phase 8).
-- [~] **Proof games**: Emberfall side-scroller slice 1 built;
-  Jason Android proof + frame-time numbers owed, then a second
-  genre (e.g. puzzle). A game that only runs in tests does
-  not count.
+- [ ] **Physics super-enhancement (Jason, 22 Dec)**: slopes,
+  moving platforms, triggers, raycasts, rigid-body motion,
+  friction/restitution, joints/springs if measured demand,
+  units checked like Angle/Duration (own ADR), spatial
+  broad-phase, deterministic step + replay checksum. Fully
+  tested: table/property cases, Emberfall level using slope +
+  moving platform + trigger, phone frame budget measured.
+  Lands before/with the word-game proof so the word game can
+  use physics (falling letters/tiles) as a real stress test.
+- [ ] **Sprites/animation/camera/UI/audio/input/levels**:
+  shape-sprite sheets, frame animation, flip, tint; camera
+  shake/zoom/follow-smoothing/transitions; scene stack;
+  menus/HUD/dialogs in-canvas; music tones, volume/mute
+  persisted via save store; remappable input, swipe/pinch,
+  gamepad-if-present (absent = failure value); tilemap level
+  from text, spawns, checkpoints; entity-component-lite
+  (records + plain functions, no macro ECS); pathfinding,
+  procedural-generation kit, dialogue/quest checked data;
+  game accessibility (remap, colour-blind palette checker,
+  text scaling, reduced motion, sound-cue subtitles);
+  performance overlay + measured phone fps; deterministic
+  replay/input recording.
+- [ ] **Save-store layers**: settings/high-score tables,
+  profiles, export/import save file, delete-my-data on the
+  1.7.0 store. No cloud/account.
+- [~] **Proof games**: Emberfall side-scroller built and
+  Jason-verified; second genre **word game** (Jason, 22 Dec)
+  built only on reusable words, using enhanced physics,
+  UI/save/input. Engine gaps fixed in `game.tc`, not the game.
+  A game that only runs in tests does not count.
 
-Exit gate: a new 2D game can be written in TangoCode alone —
-loop, input, drawing, physics, sound, save — and runs on the
-phone at a measured, stated frame rate.
+Exit gate (= **2.0 gate**, Jason 22 Dec): a new 2D game can be
+written in TangoCode alone — loop, input, drawing, enhanced
+physics, sound, save — word-game proof included, runs on the
+phone at a measured, stated frame rate, stability promise
+stated. Major version only when that promise changes.
 
 ## Phase 6 — complete self-hosting: compiler, tests, CLI (Jason, 21 Dec 2026)
 
@@ -353,6 +392,17 @@ compiler — each parity-gated (ADR 0013), fixes first.
   counts, and add `.gitattributes` so GitHub language stats stop
   hiding `.tc` (linguist mapping is presentation, not proof).
 
+- [ ] **Tooling/stdlib depth riding Phase 6**: syntax
+  highlighting packs generated from spec; profiler (time/fuel
+  by function/line, plain words); error fix suggestions +
+  `tango fix` diffs; stdlib completion — nested JSON, dates/
+  timezones, Unicode grapheme text, collections depth
+  (sets/queues/sort/group), CSV/plain config, host crypto
+  (hash/secure random, capability-gated); ranges/slicing,
+  text formatting words, structured-concurrency hardening
+  (task groups, timeouts/cancellation as values); startup/
+  incremental-check caching; coverage-guided fuzzing in CI.
+
 Exit gate: `tango test` runs a TangoCode test suite that covers
 the language corpus; CLI logic is TangoCode behind the host
 protocol; user programs can be compiled to bytecode by a
@@ -387,6 +437,18 @@ by role and line count. CI green + Jason device-verified.
   ADR 0029 harness.
 - [ ] **Guide refresh**: guide v0.4 from the frozen spec + whatever
   Phases 1–6 changed; examples all CI-run as now.
+- [ ] **Sandbox super-hardening before playground (Jason,
+  22 Dec)**: threat model for untrusted code from outside —
+  resource exhaustion, sandbox escape, host-boundary injection,
+  consent forgery, supply-chain; fuzz/property/mutation gates,
+  precise Do-Not-Claim wording. No playground until this passes
+  its own audit; playground then runs real runtime, zero
+  install, no account, gallery examples CI-executed.
+- [ ] **DX depth**: linter with formatter, doc generator with
+  doctest rule (docs examples CI-run), project templates,
+  REPL depth (multi-line, history, `:help <word>`), error
+  wording snapshot corpus, `explain` worked examples,
+  accessibility/contrast checker in screen/game words.
 
 Exit gate: a GUI app can be written in TangoCode alone and runs
 on phone + desktop; LSP/debugger/formatter work on the
@@ -429,6 +491,91 @@ asset system serves real games instead of guessing:
   not symmetry for its own sake.
 - [ ] **Native compilation/JIT, hot reload, AI-native compilation**:
   explicitly parked; revisit only with evidence.
+- [ ] **Distribution**: one-command signed install
+  Windows/Linux/Android (Termux first-class), checksums,
+  provenance/SBOM, opt-in signed update channel with rollback,
+  reproducible bundles, app-store privacy label generated from
+  declared capabilities.
+- [ ] **Packages (local-first)**: folder+manifest (name, version,
+  capabilities, licence), offline zip/folder first, lockfile +
+  vendoring, breaking-change checker, capability declarations
+  in contracts checked by checker. No install scripts, ever.
+  Registry itself is Phase 9.
+- [ ] **i18n/accessibility**: message catalogues, plural rules,
+  locale number/date formats, RTL GUI layout; diagnostic/guide
+  translations later, error codes stable, keywords never
+  localised. Unicode identifiers own ADR with homoglyph analysis.
+
+
+## Phase 9 — connected / distribution (Jason approved 22 Dec 2026)
+
+**3.0 gate**: connected capability changes the stability/security
+promise, so it is a major version, minors until then. Security
+ADR before any code in this phase; no silent network, telemetry,
+or accounts-by-default, ever.
+
+- [ ] **HTTP client**: capability + consent + per-program domain
+  allow-list, bounded responses, `Result` failures, no silent
+  redirect to new domains.
+- [ ] **Embedded database**: file-backed, plain-words queries
+  over records, versioned migrations, no string-built queries
+  (injection-proof by construction).
+- [ ] **Registry + showcase**: signed, versioned,
+  capability-labelled packages; publish/install round-trip;
+  install shows exactly what a package may touch; no install
+  scripts. CLA adopted 22 Dec 2026 (CLA.md); outside
+  contributions merge only with CLA sign-off in the PR.
+- [ ] **Multiplayer/host capabilities**: deterministic lockstep
+  (replay-based) before client-server; camera/sensors/
+  notifications/share as validated consent words, own ADR each.
+  Interop is capability words, never raw FFI/`unsafe`.
+- [ ] **Community/money**: contributing guide (landed with CLA 22 Dec 2026) + code of
+  conduct; showcase/gallery; MIT core, money around
+  language (paid tooling/hosting/support/dual licensing later),
+  beginner features never paywalled; trademark when uptake
+  makes it matter.
+
+Exit gate (= **3.0 gate**): connected programs run only with
+declared capabilities + consent, registry round-trip proven,
+stability promise restated. CI green + Jason device-verified.
+
+## Pain points of other languages — TangoCode answer (22 Dec merge)
+
+Full table in proposal §3. Standing answers, existing vs
+proposed marked there: Python dynamic/`None`/packaging →
+checked inference, `Option`, one install+lockfile; JS/TS
+coercion/npm scripts/config maze → strict equality, no install
+scripts, one `tango` tool, sandboxed playground; Rust cliff/
+`unsafe` → copy-on-write + heap budget, no user `unsafe`, plain
+errors; Java/C# verbosity/null → `show` is a program, `Result`
+values, namespaces; Go error repetition/nil → `try`+exhaustive
+`match`; Lua tables/globals/fragmentation → distinct checked
+types, scoped, versioned spec; Scratch cliff → no dialect,
+block view only as round-trip view of same source; GDScript
+engine coupling/string paths → general-purpose, checked values;
+Dart/Flutter nesting/channels → shallow layout values,
+capability words; Kotlin/Swift toolchain/platform gravity →
+`tango build`, cross-platform ADR, no force-unwrap; PHP loose
+comparisons/injection → strict, injection-proof boundaries;
+Ruby magic/style wars → no metaprogramming, one obvious way,
+formatter-enforced. Cross-cutting: cryptic errors, dependency
+hell, works-on-my-machine, security-afterthought, silent perf
+cliffs, lying docs, version churn, tooling maze, beginner
+cliff, bolted-on accessibility — each has a named roadmap item
+above; none is claimed solved until its proof gate passes.
+
+## Do-not-build list (22 Dec merge)
+
+Beginner dialect/simple mode; block editor as separate language;
+raw FFI/`unsafe`; silent network/telemetry/accounts-by-default;
+package install scripts; metaprogramming/macros hiding behaviour;
+implicit conversions/truthiness/null; multiple ways to do same
+thing (comment exception ADR 0027 stands, no third spelling);
+localised keywords; cloud saves/accounts in save store; hot
+reload in release builds; 3D before 2D genuinely good+measured;
+native/JIT on speculation; user generics/overloads/dynamic
+objects on symmetry; paywalled beginner features; AI-required
+anything; framework-style mega-stdlib modules.
 
 ## Open-items register (everything open, and where it lands)
 
@@ -457,10 +604,14 @@ or a named trigger. New opens get a row here the day they appear.
 | Native/JIT/hot reload/AI-native compilation | Phase 8, measured demand only (bytecode compiler itself is Phase 6) |
 | User generics/overloads/dynamic objects (`?.`) | Phase 8, own ADR + real-code demand |
 | Keystore/password backup unconfirmed (Jason; never in chat) | Standing — losing it ends update-over installs |
-| CLA parked (Jason, 13 Dec); MIT now, money later | Standing — flag before any outside contribution |
+| ~~CLA parked (Jason, 13 Dec)~~ — simple CLA adopted 22 Dec 2026 (CLA.md/CONTRIBUTING.md); MIT now, money later | Settled — PR sign-off required before merge |
 | Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |
 | CI #365 `BadPaddingException` cause unverified | Standing — signing works; do not claim the `GITHUB_ENV` export as proven fix |
-| Memory Room through v1.4.2 (130 nodes/43 edges); v1.5.0/v1.5.1/v1.6.0 nodes owed; Jason phone overlap check unverified | Standing — A1 report lists exact nodes |
+| ~~Memory Room through v1.4.2~~ (138 nodes/51 edges through 1.6.2, 22 Dec); Jason phone overlap check unverified | Standing |
+| Second genre word game + physics super-enhancement (Jason 22 Dec) | Phase 5, 2.0 gate |
+| Playground sandbox super-hardening vs outside threats (Jason 22 Dec) | Phase 7, before playground |
+| Phase 9 connected/distribution; 3.0 gate (Jason 22 Dec) | Phase 9 |
+| ~~CLA explanation/decision pending~~ — explained and adopted 22 Dec 2026 | Settled |
 
 ## What "done" means per phase
 
