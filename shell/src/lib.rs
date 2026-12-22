@@ -287,6 +287,23 @@ pub const EMBERFALL_GAME_ID: &str = "emberfall";
 /// Per-game save quota: 1 MiB of files under the game folder.
 pub const SAVE_QUOTA_BYTES: u64 = 1024 * 1024;
 
+/// Home folder from env values: HOME (Linux/macOS/Android),
+/// else USERPROFILE (Windows sets no HOME by default, so a
+/// HOME-only lookup left Windows desktop with no save root
+/// and no breadcrumb). Pure, so it is unit-testable.
+pub fn home_from_env<'a>(home: Option<&'a str>, userprofile: Option<&'a str>) -> Option<&'a str> {
+    home.filter(|h| !h.is_empty())
+        .or_else(|| userprofile.filter(|h| !h.is_empty()))
+}
+
+fn home_env() -> Option<String> {
+    home_from_env(
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
+    )
+    .map(str::to_string)
+}
+
 /// Where saves live, if anywhere is known. Pure given the env
 /// values, so it is unit-testable (same shape as
 /// breadcrumb_path_from). The TANGO_SAVE_ROOT override wins
@@ -322,7 +339,7 @@ pub fn save_root() -> Option<std::path::PathBuf> {
     }
     save_root_from(
         std::env::var("TANGO_SAVE_ROOT").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
+        home_env().as_deref(),
         cfg!(target_os = "android"),
     )
 }
@@ -702,7 +719,7 @@ fn breadcrumb_path() -> Option<std::path::PathBuf> {
     }
     breadcrumb_path_from(
         std::env::var("TANGO_BREADCRUMB_FILE").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
+        home_env().as_deref(),
         cfg!(target_os = "android"),
     )
 }
@@ -956,7 +973,10 @@ pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeStart(
     files_dir: jni::objects::JString,
 ) -> jni::sys::jstring {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let files_dir: String = env.get_string(&files_dir).map(|s| s.into()).unwrap_or_default();
+        let files_dir: String = env
+            .get_string(&files_dir)
+            .map(|s| s.into())
+            .unwrap_or_default();
         let html = android_start(&files_dir);
         jni_string(&mut env, &html)
     }))
@@ -1286,6 +1306,34 @@ mod tests {
     }
 
     #[test]
+    fn home_falls_back_to_userprofile_on_windows() {
+        // Windows sets USERPROFILE, not HOME: save root and
+        // breadcrumb must still resolve there (CI #632 audit).
+        assert_eq!(
+            home_from_env(Some("/home/j"), Some("C:\\Users\\j")),
+            Some("/home/j")
+        );
+        assert_eq!(
+            home_from_env(None, Some("C:\\Users\\j")),
+            Some("C:\\Users\\j")
+        );
+        assert_eq!(
+            home_from_env(Some(""), Some("C:\\Users\\j")),
+            Some("C:\\Users\\j")
+        );
+        assert_eq!(home_from_env(None, None), None);
+        assert_eq!(home_from_env(Some(""), Some("")), None);
+        assert_eq!(
+            save_root_from(None, home_from_env(None, Some("C:\\Users\\j")), false),
+            Some(
+                std::path::PathBuf::from("C:\\Users\\j")
+                    .join(".tangocode")
+                    .join("saves")
+            )
+        );
+    }
+
+    #[test]
     fn save_root_prefers_override_then_android_then_home() {
         assert_eq!(
             save_root_from(Some("/tmp/saves"), Some("/home/j"), true),
@@ -1578,8 +1626,16 @@ mod tests {
             let _ = tap_script(&mut session, "frame:100");
         }
         for _ in 0..2 {
-            let script = tap_script_with_root(&mut session, "consent:allow", Some(EMBERFALL_GAME_ID), Some(&root));
-            assert!(script.contains("saves allowed - game restarted"), "{script}");
+            let script = tap_script_with_root(
+                &mut session,
+                "consent:allow",
+                Some(EMBERFALL_GAME_ID),
+                Some(&root),
+            );
+            assert!(
+                script.contains("saves allowed - game restarted"),
+                "{script}"
+            );
             assert!(session.is_some());
         }
         assert!(tap_script(&mut session, "start").contains("fillRect"));
