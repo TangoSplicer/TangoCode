@@ -37,6 +37,13 @@ android {
                 signingConfig signingConfigs.tango
             }
         }
+        // Release build type carries the same signing config so
+        // a future release slice starts from consistent signing,
+        // but CI does NOT build it: the shipped APK is
+        // assembleDebug containing the release .so (proven route;
+        // CI #603 exit 2 on the release task, 22 Dec 2026).
+        // Building/shipping release needs its own slice and
+        // device proof (lintVital, signing, update-over).
         release {
             if (System.getenv('TANGO_KEYSTORE_FILE')) {
                 signingConfig signingConfigs.tango
