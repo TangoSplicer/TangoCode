@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.6.1 — in progress (A1-A4 fix batch, local, not pushed/tagged)
+- A1 records: CURRENT-STATE/reference/REVIEW-PROTOCOL,
+  README, roadmap register/Phase 5 status, ADR 0030/0031/
+  0033 accepted/verified, new ADR 0035 (Phase 5 game stdlib;
+  APK save denied until shell consent), guide/spec brought
+  to v1.6.0 / 185 core at v1.6.0.
+- A2 CI security: android-apk/signing job no longer runs
+  on pull_request, passwords removed from GITHUB_ENV,
+  permissions contents:read, persist-credentials false.
+- A3 supply chain: actions pinned to SHAs, Rust 1.100.1
+  pinned, --locked on cargo build/test/check/clippy,
+  cargo-apk 0.10.0, Gradle 8.7 bin distribution checksum
+  asserted in CI.
+- A4 aggregate heap: every store charged (runtime.tc +
+  Rust mirror); many-small-values bypass reproduced
+  (450x655360 bytes, exit 0) then fixed to TC108.
+  3 new tests, 118 assertions. Core 188 by addition.
+
 ## 1.6.0 — Reusable game stdlib (Phase 5 slice 2)
 - `stdlib/game.tc` grows from draw words into reusable game
   words any genre can use: scenes (title/playing/paused/won/

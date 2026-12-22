@@ -8,16 +8,17 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: v1.4.2 switch-over complete** (tagged Latest at
-> 550255b, CI #564 green, Jason Termux + APK device-verified
-> 21 Dec 2026; 1.4.1 responsiveness and 1.4.2 drag/frame fixes
-> included, 1.4.0/1.4.1 untagged). The language is specified in
+> **Status: v1.6.0 reusable game stdlib** (tagged Latest at
+> b3bee7a, CI #594 green, Jason Termux game.tc golden +
+> emberfall-ok and APK opens/works 22 Dec 2026; switch-over
+> complete since v1.4.2, 1.5.0/1.4.0/1.4.1 untagged;
+> 1.6.1 A1-A4 fix batch in progress). The language is specified in
 > `docs/spec/language.md` and frozen for 1.0: define/change,
 > functions and closures, records, lists/maps, Result/Option/match/try,
 > exact Decimal + explicit Float64, modules, async
 > prepare/start/stop/await, `allow files` with a symlink-safe sandbox,
 > and a plain-words CLI. Proofs: scientific calculator, notes app,
-> Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller on reusable game stdlib words (scenes/entities/tilemap/collision/sound/save, 1.6.0 local, device proof owed).
+> Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller on reusable game stdlib words (scenes/entities/tilemap/collision/sound/save, v1.6.0 tagged Latest; APK save denied until shell file consent).
 > Known limits are named in `docs/decisions/0034-complete-switch-over.md`.
 
 ## Try it
