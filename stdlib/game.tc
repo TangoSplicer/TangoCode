@@ -322,6 +322,92 @@ public function sound_effect(name: Text) -> Text {
   ""
 }
 
+# ---- Particles ----
+# Pure values, like entities: a game holds the list, steps
+# it each fixed tick, and draws it. A burst is deterministic
+# (the same burst every time, no hidden random state), so a
+# replay or a test sees exactly the same sparks. Caps keep
+# a runaway effect from flooding the draw line: one burst
+# makes at most 64, a held list at most 128.
+public record Particle {
+  x: Int
+  y: Int
+  vx: Int
+  vy: Int
+  life: Int
+  colour: Text
+}
+public function particle(x: Int, y: Int, vx: Int, vy: Int, life: Int, colour: Text) -> Particle {
+  Particle { x: x, y: y, vx: vx, vy: vy, life: life, colour: colour }
+}
+public function burst(x: Int, y: Int, count: Int, colour: Text) -> List<Particle> {
+  change out: List<Particle> = []
+  define total = clamp_value(count, 0, 64)
+  change i = 0
+  while i < total {
+    out = append(out, particle(x, y, (i * 37) % 11 - 5, (i * 53) % 9 - 7, 14 + (i * 7) % 16, colour))
+    i = i + 1
+  }
+  out
+}
+# Join two lists (existing sparks plus a fresh burst),
+# keeping at most 128, oldest first.
+public function particles_add(existing: List<Particle>, added: List<Particle>) -> List<Particle> {
+  change out: List<Particle> = []
+  change i = 0
+  while i < length(existing) and length(out) < 128 {
+    out = append(out, existing[i])
+    i = i + 1
+  }
+  change j = 0
+  while j < length(added) and length(out) < 128 {
+    out = append(out, added[j])
+    j = j + 1
+  }
+  out
+}
+# One fixed step: move by the current velocity, then gravity
+# pulls vy down, life ticks down and dead particles drop
+# out. At most 128 survive.
+public function particles_step(particles: List<Particle>, gravity: Int) -> List<Particle> {
+  change out: List<Particle> = []
+  change i = 0
+  while i < length(particles) and length(out) < 128 {
+    define spark = particles[i]
+    if spark.life - 1 > 0 {
+      out = append(out, particle(spark.x + spark.vx, spark.y + spark.vy, spark.vx, spark.vy + gravity, spark.life - 1, spark.colour))
+    }
+    i = i + 1
+  }
+  out
+}
+function particle_colour(colour: Text) -> Text {
+  if colour == "black" or colour == "white" or colour == "red" or colour == "orange" or colour == "yellow" or colour == "green" or colour == "blue" or colour == "purple" or colour == "gray" {
+    return colour
+  }
+  "white"
+}
+# Circle commands at screen x, shrinking as life runs out.
+# Colour names are the shell's validated list; anything
+# else falls back to white rather than reaching the page.
+public function particles_draw(particles: List<Particle>, camera: Int) -> Text {
+  change out = ""
+  change drawn = 0
+  change i = 0
+  while i < length(particles) and drawn < 128 {
+    define spark = particles[i]
+    if spark.life > 0 {
+      change radius = 1
+      if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
+      if out != "" { out = out + ";" }
+      out = out + circle(spark.x - camera, spark.y, radius, particle_colour(spark.colour))
+      drawn = drawn + 1
+    }
+    i = i + 1
+  }
+  out
+}
+
 # ---- Save games ----
 # Plain key=value lines under a version header. Keys are
 # letters, digits and underscores; values are whole numbers,
@@ -329,6 +415,18 @@ public function sound_effect(name: Text) -> Text {
 # declares `allow files`; where the host says no (the shell
 # today), load and save are failures the game ignores, never
 # a crash. Text values wait for a later slice.
+#
+# Version 2 (what save_text writes now):
+#   tango-save-2
+#   version=2
+#   score=40
+#   checksum=123456
+# The checksum is a rolling hash of every line above it, so
+# a torn or edited file is spotted instead of trusted.
+# Version 1 files (tango-save-1, no checksum) still read:
+# save_value and load_game accept both, and save_ok treats
+# a v1 header as good legacy. The next save upgrades it.
+# `version` and `checksum` are reserved keys in v2.
 function save_key_ok(key: Text) -> Bool {
   if key == "" or length(key) > 32 { return false }
   for each letter in split(key, "") {
@@ -338,24 +436,87 @@ function save_key_ok(key: Text) -> Bool {
   }
   true
 }
+# Rolling checksum over the body (every line above the
+# checksum line): hash = hash * 31 + letter value, kept
+# under the prime 1000003, so hash * 31 stays near 31
+# million and never strains Int. Letter values are places
+# in this alphabet; anything outside it counts as 97, so
+# an edited-in stray character still moves the checksum.
+function save_checksum(body: Text) -> Int {
+  define alphabet = split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_=- \n\r!#$%^&*()[]:;,.?/<>+~", "")
+  change hash = 7
+  for each letter in split(body, "") {
+    change value = 97
+    change i = 0
+    while i < length(alphabet) {
+      if alphabet[i] == letter { value = i + 1 }
+      i = i + 1
+    }
+    hash = (hash * 31 + value) % 1000003
+  }
+  hash
+}
+# The first `count` lines, trimmed and rejoined: the exact
+# body the checksum was taken over, so a trailing newline
+# or stray spaces in the file do not break a good save.
+function save_body(lines: List<Text>, count: Int) -> Text {
+  change out = ""
+  change i = 0
+  while i < count {
+    if i > 0 { out = out + "\n" }
+    out = out + trim(lines[i])
+    i = i + 1
+  }
+  out
+}
 public function save_text(keys: List<Text>, values: List<Int>) -> Result<Text, Text> {
   if length(keys) != length(values) {
     return failure("save_text needs one value for every key")
   }
-  change out = "tango-save-1"
+  change body = "tango-save-2\nversion=2"
   change i = 0
   while i < length(keys) {
     if not save_key_ok(keys[i]) {
       return failure("save keys use letters, digits and underscores")
     }
-    out = out + "\n{keys[i]}={values[i]}"
+    if keys[i] == "version" or keys[i] == "checksum" {
+      return failure("version and checksum are reserved save keys")
+    }
+    body = body + "\n{keys[i]}={values[i]}"
     i = i + 1
   }
-  success(out)
+  define checksum = save_checksum(body)
+  success(body + "\nchecksum={checksum}")
+}
+# Is this save text trustworthy? A v1 header is good legacy
+# (there is no checksum to check). A v2 save needs its
+# version line and a checksum line, last, that matches the
+# body above it. Anything else is not a save we wrote.
+public function save_ok(saved: Text) -> Bool {
+  define lines = split(saved, "\n")
+  change last = length(lines) - 1
+  while last >= 0 and trim(lines[last]) == "" { last = last - 1 }
+  if last < 0 { return false }
+  define header = trim(lines[0])
+  if header == "tango-save-1" { return true }
+  if header != "tango-save-2" or last < 2 { return false }
+  if trim(lines[1]) != "version=2" { return false }
+  define parts = split(trim(lines[last]), "=")
+  if length(parts) != 2 or trim(parts[0]) != "checksum" { return false }
+  match parse_int(trim(parts[1])) {
+    success(value) => value == save_checksum(save_body(lines, last))
+    failure(problem) => false
+  }
 }
 public function save_value(saved: Text, key: Text) -> Option<Int> {
+  if not save_ok(saved) { return none }
   define lines = split(saved, "\n")
-  if length(lines) == 0 or trim(lines[0]) != "tango-save-1" { return none }
+  # In v2, version and checksum are the format's own lines,
+  # never the game's values. A v1 file may still hold a
+  # game key called version, so only v2 reserves them.
+  if trim(lines[0]) == "tango-save-2" and (key == "version" or key == "checksum") {
+    return none
+  }
   for each line in lines {
     define parts = split(line, "=")
     if length(parts) == 2 and trim(parts[0]) == key {
@@ -378,14 +539,89 @@ public function save_game(file: Text, keys: List<Text>, values: List<Int>) -> Re
 public function load_game(file: Text) -> Result<Text, Text> {
   match read_file(file) {
     success(saved) => {
-      define lines = split(saved, "\n")
-      if length(lines) == 0 or trim(lines[0]) != "tango-save-1" {
+      if not save_ok(saved) {
         return failure("that file is not a tango save game")
       }
       return success(saved)
     }
     failure(problem) => {
       return failure(problem)
+    }
+  }
+}
+
+# ---- Save slots ----
+# Eight named slots, slot1.save to slot8.save, each with a
+# slotN.save.bak holding the previous good save. Saving
+# backs the current slot up first (only if it is still
+# valid, so a corrupt slot never overwrites a good backup),
+# then writes the new save. Loading falls back to the
+# backup when the slot itself is missing or damaged. A
+# host that denies files is a failure the caller sees,
+# never a silent empty save.
+public function save_slot_file(slot: Int) -> Result<Text, Text> {
+  if slot < 1 or slot > 8 {
+    return failure("save slots are 1 to 8")
+  }
+  success("slot{slot}.save")
+}
+function save_backup(file: Text) -> Result<Text, Text> {
+  match read_file(file) {
+    success(existing) => {
+      if save_ok(existing) {
+        return write_file(file + ".bak", existing)
+      }
+      return success("no valid save to back up")
+    }
+    failure(problem) => {
+      if contains(problem, "not allowed") {
+        return failure(problem)
+      }
+      # No slot file yet: the first save has nothing to
+      # back up. A real write problem still surfaces when
+      # the slot itself is written below.
+      return success("no valid save to back up")
+    }
+  }
+}
+public function save_to_slot(slot: Int, keys: List<Text>, values: List<Int>) -> Result<Text, Text> {
+  if length(keys) > 64 {
+    return failure("a save slot holds at most 64 values")
+  }
+  define file = try save_slot_file(slot)
+  define saved = try save_text(keys, values)
+  if length(saved) > 16384 {
+    return failure("a save slot holds at most 16384 characters")
+  }
+  define backed_up = try save_backup(file)
+  write_file(file, saved)
+}
+function save_read_valid(file: Text) -> Result<Text, Text> {
+  match read_file(file) {
+    success(saved) => {
+      if save_ok(saved) { return success(saved) }
+      return failure("that save is damaged")
+    }
+    failure(problem) => failure(problem)
+  }
+}
+public function load_from_slot(slot: Int) -> Result<Text, Text> {
+  define file = try save_slot_file(slot)
+  match save_read_valid(file) {
+    success(saved) => { return success(saved) }
+    failure(problem) => {
+      if contains(problem, "not allowed") {
+        return failure(problem)
+      }
+      match save_read_valid(file + ".bak") {
+        success(saved) => { return success(saved) }
+        failure(backup_problem) => {
+          if contains(backup_problem, "not allowed") {
+            return failure(backup_problem)
+          }
+          return failure("no valid save in slot {slot}")
+        }
+      }
     }
   }
 }
