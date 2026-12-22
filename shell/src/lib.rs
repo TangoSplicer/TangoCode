@@ -1571,8 +1571,13 @@ mod tests {
             html.contains("<button id=no-saves>No saves</button>"),
             "{html}"
         );
-        assert!(html.contains("sendTap('consent:allow')"), "{html}");
-        assert!(html.contains("sendTap('consent:deny')"), "{html}");
+        // 1.7.1: consent goes through consentTap, which
+        // quiesces frame/drag/button queues and the timer
+        // before sendTap, so no stale input crosses restart.
+        assert!(html.contains("consentTap('consent:allow')"), "{html}");
+        assert!(html.contains("consentTap('consent:deny')"), "{html}");
+        assert!(html.contains("pendingButtons=[]"), "{html}");
+        assert!(html.contains("clearInterval(timer)"), "{html}");
         assert!(!html.contains('#'), "loadData truncates at #");
         assert!(!html.contains('%'), "loadData URL-decodes %");
     }
