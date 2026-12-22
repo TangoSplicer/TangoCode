@@ -108,6 +108,10 @@ fn int_token(s: &str) -> Option<i64> {
 pub fn draw_script(line: &str) -> Option<String> {
     let body = line.strip_prefix("draw:")?;
     let mut js = String::from("var c=document.getElementById('game');if(c){var x=c.getContext('2d');x.font='18px sans-serif';");
+    // Tone sequences (game.tune/sound_effect): each beep in
+    // one draw line starts after the previous, not all at
+    // once. Frequencies stay validated ints either way.
+    let mut beep_index = 0;
     for command in body.split(';') {
         let parts: Vec<&str> = command.split_whitespace().collect();
         match parts.as_slice() {
@@ -148,7 +152,9 @@ pub fn draw_script(line: &str) -> Option<String> {
                 if !(50..=2000).contains(&freq) {
                     return None;
                 }
-                js.push_str(&format!("try{{var A=window.AudioContext||window.webkitAudioContext;if(A){{window._ac=window._ac||new A();var o=window._ac.createOscillator();var g=window._ac.createGain();o.frequency.value={freq};g.gain.value=0.05;o.connect(g);g.connect(window._ac.destination);o.start();o.stop(window._ac.currentTime+0.07)}}}}catch(e){{}}"));
+                let delay = beep_index as f64 * 0.09;
+                beep_index += 1;
+                js.push_str(&format!("try{{var A=window.AudioContext||window.webkitAudioContext;if(A){{window._ac=window._ac||new A();var o=window._ac.createOscillator();var g=window._ac.createGain();o.frequency.value={freq};g.gain.value=0.05;o.connect(g);g.connect(window._ac.destination);var at=window._ac.currentTime+{delay:.2};o.start(at);o.stop(at+0.07)}}}}catch(e){{}}"));
             }
             _ => return None,
         }
@@ -728,6 +734,10 @@ mod tests {
         assert!(draw_script("draw:beep 880")
             .unwrap()
             .contains("frequency.value=880"));
+        // A tune spaces its notes: second beep starts later.
+        let tune = draw_script("draw:beep 880;beep 1320").unwrap();
+        assert!(tune.contains("currentTime+0.00"), "{tune}");
+        assert!(tune.contains("currentTime+0.09"), "{tune}");
         assert!(draw_script("draw:beep 99999").is_none());
         assert!(draw_script("draw:beep evil").is_none());
         assert!(draw_script("draw:rect 99999 0 1 1 red").is_none());
