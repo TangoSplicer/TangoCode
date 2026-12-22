@@ -75,7 +75,7 @@ pub fn emberfall_html_with_status(status: &str) -> String {
          window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
          function hold(id,name){{var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){{e.preventDefault();if(pid!==null){{return}}pid=e.pointerId;try{{b.setPointerCapture(pid)}}catch(err){{}}sendTap('down:'+name)}});['pointerup','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(e){{if(e.pointerId!==pid){{return}}pid=null;sendTap('up:'+name)}})}})}}\
-         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
+         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});function consentTap(l){{pendingFrameMs=0;pendingDrag=null;pendingButtons=[];if(timer){{clearInterval(timer);timer=null}}sendTap(l)}}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
          document.addEventListener('keyup',function(e){{if(e.key=='ArrowLeft'){{sendTap('up:left')}}else if(e.key=='ArrowRight'){{sendTap('up:right')}}else if(e.key=='ArrowUp'||e.key==' '){{sendTap('up:jump')}}}});\
          var cv=document.getElementById('game');var dragPid=null;function drag(e){{var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
@@ -310,7 +310,16 @@ pub fn save_root_from(
 }
 
 /// The save root for this run (TANGO_SAVE_ROOT overrides).
+#[cfg(target_os = "android")]
+static ANDROID_FILES_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 pub fn save_root() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "android")]
+    if std::env::var("TANGO_SAVE_ROOT").is_err() {
+        if let Some(dir) = ANDROID_FILES_DIR.get() {
+            return Some(dir.join("saves"));
+        }
+    }
     save_root_from(
         std::env::var("TANGO_SAVE_ROOT").ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),
@@ -476,20 +485,21 @@ fn restart_game_session(
     game: &str,
     source: &str,
 ) -> bool {
-    let mut host = game_host(root, game);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        on_big_stack(|| match session.as_mut() {
-            Some(session) => session.reset(&mut host).is_ok(),
-            None => match tango_runtime::Session::start(source, &mut host) {
-                Ok(started) => {
-                    *session = Some(started);
-                    true
-                }
-                Err(_) => false,
-            },
-        })
-    }));
-    matches!(outcome, Ok(Some(true)))
+    // 1.7.1 device crash: Session::reset spawns the fresh
+    // driver before stopping the old, so two meta-circular
+    // heaps/stacks peak together on Android. Drop old first
+    // (Stop + ack + join frees it), then start fresh. If the
+    // fresh start fails the old session is gone; consent
+    // status already tells the user to restart the app.
+    breadcrumb("stage consent restart begin");
+    drop(session.take());
+    breadcrumb("stage consent old session dropped");
+    *session = start_game_session(root, game, source);
+    if session.is_none() {
+        *session = start_game_session(root, game, source);
+    }
+    breadcrumb("stage consent restart done");
+    session.is_some()
 }
 
 /// A consent button tap, start to finish, as a status script.
@@ -523,9 +533,11 @@ fn consent_tap_script(
         if !save_quota_ok(&dir, SAVE_QUOTA_BYTES) {
             return status_script("saves denied - save folder is over its 1 MiB limit");
         }
+        breadcrumb("stage consent quota ok");
         if write_consent(root, game, true).is_err() {
             return status_script("saves unavailable - consent could not be saved");
         }
+        breadcrumb("stage consent written");
         if restart_game_session(session, Some(root), game, source) {
             status_script("saves allowed - game restarted")
         } else {
@@ -682,6 +694,12 @@ pub fn breadcrumb_path_from(
 }
 
 fn breadcrumb_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "android")]
+    if std::env::var("TANGO_BREADCRUMB_FILE").is_err() {
+        if let Some(dir) = ANDROID_FILES_DIR.get() {
+            return Some(dir.join("breadcrumb.txt"));
+        }
+    }
     breadcrumb_path_from(
         std::env::var("TANGO_BREADCRUMB_FILE").ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),
@@ -889,7 +907,10 @@ static ANDROID_SESSION: std::sync::Mutex<Option<tango_runtime::Session>> =
     std::sync::Mutex::new(None);
 
 #[cfg(target_os = "android")]
-fn android_start() -> String {
+fn android_start(files_dir: &str) -> String {
+    if !files_dir.is_empty() {
+        let _ = ANDROID_FILES_DIR.set(std::path::PathBuf::from(files_dir));
+    }
     let status = begin_breadcrumbs();
     let session = start_game_session(save_root().as_deref(), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
     if let Ok(mut guard) = ANDROID_SESSION.lock() {
@@ -932,9 +953,11 @@ fn jni_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
 pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativeStart(
     mut env: jni::JNIEnv,
     _class: jni::objects::JClass,
+    files_dir: jni::objects::JString,
 ) -> jni::sys::jstring {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let html = android_start();
+        let files_dir: String = env.get_string(&files_dir).map(|s| s.into()).unwrap_or_default();
+        let html = android_start(&files_dir);
         jni_string(&mut env, &html)
     }))
     .unwrap_or_else(|_| {
@@ -1541,6 +1564,28 @@ mod tests {
         assert!(!read_consent(&root, EMBERFALL_GAME_ID));
         assert!(session.is_some());
         assert!(tap_script(&mut session, "start").contains("fillRect"));
+        drop(session);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn consent_allow_after_playing_and_double_allow() {
+        let root = save_test_root("consent-after-play");
+        let mut session = start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        let _ = tap_script(&mut session, "down:right");
+        for _ in 0..5 {
+            let _ = tap_script(&mut session, "frame:100");
+        }
+        for _ in 0..2 {
+            let script = tap_script_with_root(&mut session, "consent:allow", Some(EMBERFALL_GAME_ID), Some(&root));
+            assert!(script.contains("saves allowed - game restarted"), "{script}");
+            assert!(session.is_some());
+        }
+        assert!(tap_script(&mut session, "start").contains("fillRect"));
+        let html = emberfall_html();
+        assert!(html.contains("consentTap"), "{html}");
+        assert!(html.contains("clearInterval(timer)"), "{html}");
         drop(session);
         let _ = std::fs::remove_dir_all(&root);
     }
