@@ -10,6 +10,12 @@ use stdlib game
 # save store (1.7.0) where consent is allowed; denied is a
 # failure value the game ignores, never fatal. Particles
 # burst on gems/hurt/win through stdlib game words.
+# 1.8.0 level: a slope hill (x 180..420), a moving
+# platform patrolling x 600..680, and a one-shot
+# checkpoint trigger at x 500, all through the reusable
+# game slope/platform/trigger words. Each is only
+# consulted near its x range, so most frames pay nothing
+# for them (Jason reported low fps; do not worsen it).
 change hero_x = 40
 change hero_y = 364
 change hero_vy = 0
@@ -32,11 +38,16 @@ change goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
 change hurt_cooldown = 0
 change gems: List<game.Entity> = fresh_gems()
 change particles: List<game.Particle> = []
-define platforms: List<game.Box> = [game.box(360, 330, 120, 12), game.box(620, 300, 120, 12), game.box(900, 330, 140, 12), game.box(1180, 290, 140, 12)]
+change checkpoint = false
+change checkpoint_trigger = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
+define platforms: List<game.Box> = [game.box(360, 330, 120, 12), game.box(900, 330, 140, 12), game.box(1180, 290, 140, 12)]
+define hill_up = game.slope(180, 400, 300, 376)
+define hill_down = game.slope(300, 376, 420, 400)
+define lift = game.moving_platform(120, 12, 600, 300, 680, 300, 1)
 define ground_rows: List<Text> = ["####################"]
 
 function fresh_gems() -> List<game.Entity> {
-  [game.entity("gem", 300, 356, 16, 16, 0, 0, 1), game.entity("gem", 560, 286, 16, 16, 0, 0, 1), game.entity("gem", 700, 356, 16, 16, 0, 0, 1), game.entity("gem", 980, 316, 16, 16, 0, 0, 1), game.entity("gem", 1220, 246, 16, 16, 0, 0, 1), game.entity("gem", 1400, 356, 16, 16, 0, 0, 1)]
+  [game.entity("gem", 292, 340, 16, 16, 0, 0, 1), game.entity("gem", 560, 286, 16, 16, 0, 0, 1), game.entity("gem", 700, 356, 16, 16, 0, 0, 1), game.entity("gem", 980, 316, 16, 16, 0, 0, 1), game.entity("gem", 1220, 246, 16, 16, 0, 0, 1), game.entity("gem", 1400, 356, 16, 16, 0, 0, 1)]
 }
 function load_best() -> Unit {
   match game.load_from_slot(1) {
@@ -86,14 +97,22 @@ function reset_game() -> Unit {
   hurt_cooldown = 0
   gems = fresh_gems()
   particles = []
+  checkpoint = false
+  checkpoint_trigger = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
 }
 function step() -> Unit {
   tick = tick + 1
   if length(particles) > 0 { particles = game.particles_step(particles, 1) }
   scene = game.Scene { name: scene.name, tick: scene.tick + 1 }
+  define previous_x = hero_x
+  define previous_y = hero_y
   define move = game.held_direction(left_held, right_held, drag_dir)
   if move < 0 { facing = 0 - 1 }
   if move > 0 { facing = 1 }
+  # Riding the moving platform carries the hero with it.
+  if grounded and hero_x > 560 and hero_x < 840 and game.platform_riding(game.box(hero_x, hero_y, 24, 36), lift, tick - 1) {
+    hero_x = hero_x + game.platform_delta(lift, tick).x
+  }
   hero_x = game.clamp_value(hero_x + move * 4, 0, 1540)
   # Buffered jump (1.6.2): a quick Jump tap can be pressed
   # and released between two frames while another finger
@@ -121,10 +140,49 @@ function step() -> Unit {
       grounded = true
     }
   }
+  # Slope hill: snap onto the surface when falling or
+  # walking into it, only while over the hill.
+  if hero_vy >= 0 and hero_x + 12 >= 180 and hero_x + 12 <= 420 {
+    change hill_top = 0
+    if hero_x + 12 <= 300 {
+      match game.slope_top_at(hill_up, hero_x + 12) {
+        some(top) => { hill_top = top }
+        none => { }
+      }
+    } else {
+      match game.slope_top_at(hill_down, hero_x + 12) {
+        some(top) => { hill_top = top }
+        none => { }
+      }
+    }
+    if hill_top > 0 and hero_y + 36 >= hill_top and hero_y + 36 <= hill_top + 16 {
+      hero_y = hill_top - 36
+      hero_vy = 0
+      grounded = true
+    }
+  }
+  # Moving platform landing, only near the lift.
+  if hero_vy >= 0 and not grounded and hero_x > 560 and hero_x < 840 {
+    define lift_top = game.landing_top(game.box(hero_x, hero_y, 24, 36), previous_feet, [game.platform_at(lift, tick)])
+    if lift_top > 0 {
+      hero_y = lift_top - 36
+      hero_vy = 0
+      grounded = true
+    }
+  }
   if hero_y >= 364 {
     hero_y = 364
     hero_vy = 0
     grounded = true
+  }
+  # Checkpoint trigger: one-shot, only checked near it.
+  if not checkpoint and hero_x > 440 and hero_x < 580 {
+    if game.trigger_entered(checkpoint_trigger, game.box(previous_x, previous_y, 24, 36), game.box(hero_x, hero_y, 24, 36)) {
+      checkpoint = true
+      checkpoint_trigger = game.trigger_step(checkpoint_trigger, game.box(previous_x, previous_y, 24, 36), game.box(hero_x, hero_y, 24, 36))
+      pending_sound = "coin"
+      particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y, 12, "green"))
+    }
   }
   goblin = game.patrol_entity(goblin, 780, 940)
   if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
@@ -175,6 +233,21 @@ function draw() -> Unit {
   }
   define ground = game.tilemap_draw(ground_rows, 80, camera, 0 - 400, 360, 480)
   if ground != "" { commands = commands + ";" + ground }
+  if camera < 420 {
+    define hill_drawn = game.slope_draw(hill_up, camera, 360, "gray")
+    if hill_drawn != "" { commands = commands + ";" + hill_drawn }
+    define hill_down_drawn = game.slope_draw(hill_down, camera, 360, "gray")
+    if hill_down_drawn != "" { commands = commands + ";" + hill_down_drawn }
+  }
+  # Lift drawn inline (frame budget): same ping-pong
+  # arithmetic as game.platform_at, no call per frame.
+  # The reusable word still drives landing and riding.
+  change lift_phase = tick % 160
+  if lift_phase > 80 { lift_phase = 160 - lift_phase }
+  define lift_x = 600 + lift_phase
+  if lift_x + 120 > camera and lift_x < camera + 360 {
+    commands = commands + ";" + "rect {lift_x - camera} 300 120 12 orange"
+  }
   for each platform in platforms {
     if platform.x + platform.width > camera and platform.x < camera + 360 {
       commands = commands + ";" + game.box_draw(platform, camera, "orange")
@@ -200,6 +273,9 @@ function draw() -> Unit {
     commands = commands + ";" + "text 140 220 white Paused"
   } else if scene.name != "playing" {
     commands = commands + ";" + "text 105 220 white Tap Start"
+  }
+  if checkpoint {
+    commands = commands + ";" + "text 10 71 white Checkpoint"
   }
   if best > 0 {
     commands = commands + ";" + "text 10 48 white Best {best}"
