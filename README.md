@@ -20,6 +20,9 @@ shell boundaries (ADR 0034).
 > and a plain-words CLI. Proofs: scientific calculator, notes app,
 > Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller on reusable game stdlib words (scenes/entities/tilemap/collision/sound/save, v1.6.0 tagged Latest; APK save denied until shell file consent).
 > Known limits are named in `docs/decisions/0034-complete-switch-over.md`.
+> Local 1.9.0 (not pushed/tagged) adds opt-in `stdlib/engine.tc`,
+> the reusable game engine layer over `stdlib/game.tc` (ADR 0038);
+> Emberfall does not import it.
 
 ## Try it
 

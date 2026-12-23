@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.9.0 — Reusable game engine (local, not pushed/tagged)
+
+- New opt-in `stdlib/engine.tc` (all TangoCode, over
+  stdlib game; ADR 0038): shape-sprite sheets, frame
+  animation (loop/one-shot/ping-pong), flip and tint;
+  camera follow-smoothing/zoom/shake and fade/wipe
+  transitions; scene stack; menus/HUD/dialogs with
+  draw-separator-cleaned text; music tone loops with
+  volume/mute persisted via the save store (graded shell
+  gain not claimed); remappable bindings, swipe, pinch,
+  gamepad-absent as a failure value; tilemap levels from
+  text with spawns/checkpoints/respawn; entity-component-
+  lite World/Actor; breadth-first pathfinding; seeded
+  procedural levels (corridor-carved, always solvable)
+  and scatter; dialogue/quest checked data; accessibility
+  settings persisted via the save store, reduced motion,
+  subtitles, colour-blind palette checker; performance
+  overlay arithmetic; deterministic input replay with
+  text round-trip and checksum.
+- Separate module on purpose: Emberfall does not import
+  it, so its startup, frame loop and save path are
+  unchanged (deferred Allow-saves crash/speed not
+  worsened, not fixed here). No shell/Android change.
+- Proof: examples/engine.tc golden + game_engine_table
+  (failures/caps/cleaning/denied-save, 12 seeded levels
+  solvable with contiguous paths). Core +1 test.
+
 ## 1.8.0 — Physics super-enhancement (local, not pushed/tagged)
 
 - `stdlib/physics.tc` (Float64, all TangoCode): unit types
