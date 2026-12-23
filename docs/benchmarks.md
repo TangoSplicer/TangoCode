@@ -1,16 +1,41 @@
 # Benchmarks
 
-Release build, median-style single runs, 2026-12-14 (build VM x86-64).
-Termux/Pixel numbers are the ones that count — record them here.
+Release build, median-style single runs, 2026-12-14.
+Pixel 8 / Termux numbers are the ones that count.
 
-| Program | Before | After append fix |
+| Program | Build VM x86-64 | Pixel 8 / Termux |
 |---|---|---|
-| fib(25) | 0.46s | — |
-| loop 1,000,000 | 1.13s | — |
-| text 20,000 | 0.05s | — |
-| append 10,000 | 2.20s | 0.012s |
-| startup hello | 0.004s | — |
+| fib(25) | 0.46s | 0.692s |
+| loop 1,000,000 | 1.13s | 1.467s |
+| text 20,000 | 0.05s | 0.090s |
+| append 10,000 | 0.012s (was 2.20s before fix) | 0.035s |
+| startup hello | 0.004s | 0.004s |
 
 Append fix: lists are shared (Arc) with copy-on-write, and
 `items = append(items, x)` grows in place when unshared; aliases
 still never change. Run: `tango benchmark`.
+
+## Physics and frame budget (1.8.0, build VM, release)
+
+Jason reported low fps in Emberfall, so 1.8.0 measured
+before claiming anything. Frame budget at 60fps is
+16.7ms; these are VM numbers, phone fps is unverified.
+
+| Workload | Measured |
+|---|---|
+| `use stdlib game` import + show(1) | 5.6s (module parse/check in the TangoCode runtime) |
+| `use stdlib physics` import + show(1) | 9.9s |
+| benchmarks/physics.tc: 8 bodies, 60 fixed steps | 17.7s total, ~9.4s stepping (~157ms/step) |
+| Same, 1 body, 60 steps | ~3.1s stepping (~52ms/step) |
+| Emberfall fixed-step test (~720 frames + startup) | 71.9s at 1.7.1; 91-93s with the 1.8.0 level; 81-83s after Map-indexing global/function lookup in tools/runtime.tc |
+
+Honest reading: Float64 multi-body physics is
+simulation/replay grade on this meta-circular
+interpreter, not a 60fps phone frame path yet. The
+whole-pixel Int words in stdlib/game.tc are the frame
+path (Emberfall hill/lift/checkpoint are x-range
+guarded), and the Phase 6 bytecode work is the speed
+gate for heavier physics. A spatial-hash broad-phase
+over Map values was measured far slower than
+sweep-and-prune here (map copies on insert), so the
+sweep is what shipped.

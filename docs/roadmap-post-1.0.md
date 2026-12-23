@@ -311,15 +311,18 @@ Jason decision) — settled.
 - [~] **Sound**: tone sequences/effects with validated
   parameters landed (1.6.0, shell spaces notes); sampled
   audio waits for assets (Phase 8).
-- [ ] **Physics super-enhancement (Jason, 22 Dec)**: slopes,
-  moving platforms, triggers, raycasts, rigid-body motion,
-  friction/restitution, joints/springs if measured demand,
-  units checked like Angle/Duration (own ADR), spatial
-  broad-phase, deterministic step + replay checksum. Fully
-  tested: table/property cases, Emberfall level using slope +
-  moving platform + trigger, phone frame budget measured.
-  Lands before/with the word-game proof so the word game can
-  use physics (falling letters/tiles) as a real stress test.
+- [~] **Physics super-enhancement (Jason, 22 Dec)**: built
+  locally 1.8.0 (not pushed/tagged, Jason Termux+APK proof
+  owed): slopes, moving platforms, triggers, raycasts,
+  rigid-body motion, friction/restitution, units checked
+  like Angle/Duration (ADR 0037), sweep broad-phase,
+  deterministic step + replay checksum, table/property
+  tests, Emberfall slope + moving platform + trigger
+  level. Springs already existed; joints wait for measured
+  demand. VM frame budget measured (docs/benchmarks.md);
+  phone fps unverified, Float64 multi-body is simulation
+  grade on this interpreter, Int game words are the frame
+  path for the word game (falling letters/tiles).
 - [ ] **Sprites/animation/camera/UI/audio/input/levels**:
   shape-sprite sheets, frame animation, flip, tint; camera
   shake/zoom/follow-smoothing/transitions; scene stack;
