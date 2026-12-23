@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.8.0 — Physics super-enhancement (local, not pushed/tagged)
+
+- `stdlib/physics.tc` (Float64, all TangoCode): unit types
+  Length/Mass/Speed/Acceleration/Force/Energy with plain
+  constructors and no silent mixing (ADR 0037), materials
+  (friction/restitution combined on contact), slopes
+  (height/gradient/normal/slide/rest), raycasts (rect,
+  segment/slope, nearest rects/circles), triggers,
+  moving platforms (position a pure function of tick,
+  rider carry), rigid disc bodies (force/torque, impulse
+  spin, momentum/energy, disc collision with clamped
+  friction, settling floor contact), sweep-and-prune
+  broad-phase, deterministic world step + replay checksum.
+- `stdlib/game.tc` whole-pixel versions for the frame
+  loop: slope top/draw, moving platform, triggers, pixel
+  ray box, slide/bounce, broad-phase pairs, state
+  checksum. Emberfall level gains a slope hill, a
+  patrolling platform and a one-shot checkpoint trigger,
+  each consulted only near its x range.
+- Frame budget measured (docs/benchmarks.md): global and
+  function lookup in tools/runtime.tc are now Map-indexed
+  (linear scans taxed every later global); Emberfall
+  fixed-step VM test 71.9s baseline, 91-93s with the new
+  level before the index, 81-83s after. Phone fps still
+  unverified; Float64 multi-body steps are simulation
+  grade on this interpreter, Int game words are the
+  frame path.
+- Permanent tests: physics table (58 lines), seeded
+  broad-phase/replay/conservation property, game table
+  (35 lines), Emberfall slope/platform/trigger session.
+  Core 195 by addition. Examples: physics.tc new,
+  game.tc extended. ADR 0037.
+
 ## 1.7.1 — Allow-saves crash + speed fix
 
 - Consent restart drops old session before starting fresh (two meta-circular heaps peaked together on Android, 1.7.0 device crash); input quiesced across consent, consent taps deduped, consent breadcrumbs, Kotlin passes filesDir.
