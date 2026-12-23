@@ -1,0 +1,245 @@
+allow files
+use stdlib game
+use stdlib engine
+use stdlib text
+# Wordfall (1.10.0): second genre proof, VISIBLE in the
+# bundled APK beside Emberfall (shell switch buttons).
+# Falling letters use gravity/bounce physics words; catch
+# the next needed letter in the basket to spell the word.
+# Engine menu/HUD/dialog/scene-stack words draw the UI.
+# Best score saves slot 1 in wordfall's own save folder;
+# denied consent is a failure value, never fatal.
+change scene = "title"
+change score = 0
+change lives = 3
+change best = 0
+change tick = 0
+change accumulator = 0
+change basket_x = 150
+change left_held = false
+change right_held = false
+change drag_x = 0 - 1
+change word_index = 0
+change letter_index = 0
+change spawn_count = 0
+change letter = "C"
+change letter_x = 160
+change letter_y = 70
+change letter_vy = 1
+change message = "Catch the next letter"
+change pending_sound = ""
+change particles: List<game.Particle> = []
+define words: List<Text> = ["CAT", "GEM", "KNIGHT", "BANNER", "EMBER", "QUEST"]
+define decoys: List<Text> = ["X", "Z", "Q", "J", "V", "Y"]
+
+function target_word() -> Text { words[word_index % length(words)] }
+function needed_letter() -> Text {
+  define letters = text.characters(target_word())
+  if letter_index < length(letters) { letters[letter_index] } else { "?" }
+}
+function spelled() -> Text {
+  change out = ""
+  define letters = text.characters(target_word())
+  change i = 0
+  while i < letter_index and i < length(letters) {
+    out = out + letters[i]
+    i = i + 1
+  }
+  if out == "" { "_" } else { out }
+}
+function load_best() -> Unit {
+  match game.load_from_slot(1) {
+    success(saved) => {
+      match game.save_value(saved, "best") {
+        some(value) => { if value > best { best = value } }
+        none => { }
+      }
+    }
+    failure(problem) => { }
+  }
+}
+function save_best() -> Unit {
+  if score > best { best = score }
+  match game.save_to_slot(1, ["best", "score"], [best, score]) {
+    success(done) => { }
+    failure(problem) => { }
+  }
+}
+load_best()
+function spawn_letter() -> Unit {
+  spawn_count = spawn_count + 1
+  # Deterministic: two needed, then a decoy, repeat. The
+  # x lane cycles so the basket must move.
+  if spawn_count % 3 == 0 {
+    letter = decoys[(spawn_count + word_index) % length(decoys)]
+    if letter == needed_letter() { letter = "X" }
+  } else {
+    letter = needed_letter()
+  }
+  letter_x = 30 + (spawn_count * 67) % 290
+  letter_y = 64
+  letter_vy = 1
+}
+function reset_game() -> Unit {
+  score = 0
+  lives = 3
+  tick = 0
+  accumulator = 0
+  basket_x = 150
+  word_index = 0
+  letter_index = 0
+  spawn_count = 0
+  particles = []
+  message = "Catch the next letter"
+  spawn_letter()
+}
+function lose_life(why: Text) -> Unit {
+  lives = lives - 1
+  message = why
+  pending_sound = "hurt"
+  particles = game.particles_add(particles, game.burst(basket_x + 30, 420, 10, "red"))
+  if lives <= 0 {
+    scene = "over"
+    pending_sound = "lose"
+    save_best()
+  } else {
+    spawn_letter()
+  }
+}
+function catch_letter() -> Unit {
+  if letter == needed_letter() {
+    score = score + 10
+    letter_index = letter_index + 1
+    pending_sound = "coin"
+    particles = game.particles_add(particles, game.burst(basket_x + 30, 410, 12, "yellow"))
+    if letter_index >= length(text.characters(target_word())) {
+      score = score + 25
+      message = "Word complete {target_word()}"
+      pending_sound = "win"
+      word_index = word_index + 1
+      letter_index = 0
+      save_best()
+    } else {
+      message = "Good catch"
+    }
+    spawn_letter()
+  } else {
+    lose_life("Wrong letter {letter}")
+  }
+}
+function step() -> Unit {
+  tick = tick + 1
+  if length(particles) > 0 { particles = game.particles_step(particles, 1) }
+  define move = game.held_direction(left_held, right_held, 0)
+  basket_x = game.clamp_value(basket_x + move * 6, 0, 300)
+  if drag_x >= 0 { basket_x = game.clamp_value(drag_x - 30, 0, 300) }
+  # Falling-letter physics: gravity accelerates, capped.
+  letter_vy = letter_vy + 1
+  if letter_vy > 7 { letter_vy = 7 }
+  letter_y = letter_y + letter_vy
+  if letter_y >= 408 {
+    if letter_x + 14 > basket_x and letter_x < basket_x + 60 {
+      catch_letter()
+    } else if letter == needed_letter() {
+      lose_life("Missed {letter}")
+    } else {
+      message = "Decoy dodged"
+      score = score + 2
+      spawn_letter()
+    }
+  }
+}
+function draw() -> Unit {
+  change commands = "clear blue"
+  commands = commands + ";circle 316 52 22 yellow"
+  commands = commands + ";" + engine.hud_draw(score, lives, best, lives, 3)
+  commands = commands + ";" + "text 10 92 white Word {target_word()}"
+  commands = commands + ";" + "text 10 118 yellow Spelled {spelled()}"
+  commands = commands + ";" + "text 170 92 white Next {needed_letter()}"
+  if scene == "title" {
+    match engine.menu_new("Wordfall", ["Start", "Catch letters", "Spell words"]) {
+      success(menu) => { commands = commands + ";" + engine.menu_draw(menu, 60, 150, 240) }
+      failure(problem) => { }
+    }
+    match engine.dialog_new("Elder", "Move the basket. Catch only the next letter.", ["Go"]) {
+      success(dialog) => { commands = commands + ";" + engine.dialog_draw(dialog, 20, 300, 320) }
+      failure(problem) => { }
+    }
+  } else {
+    # Falling letter tile, basket, ground.
+    commands = commands + ";" + "rect {letter_x} {letter_y} 28 28 orange"
+    commands = commands + ";" + "text {letter_x + 8} {letter_y + 20} black {letter}"
+    commands = commands + ";" + "rect {basket_x} 428 60 12 gray"
+    commands = commands + ";" + "rect {basket_x + 6} 416 8 14 gray"
+    commands = commands + ";" + "rect {basket_x + 46} 416 8 14 gray"
+    commands = commands + ";" + "rect 0 444 360 36 green"
+    commands = commands + ";" + "text 10 470 white {message}"
+    if scene == "paused" {
+      commands = commands + ";" + "text 140 240 white Paused"
+    } else if scene == "over" {
+      commands = commands + ";" + "text 105 240 white Game Over"
+      commands = commands + ";" + "text 90 268 white Tap Start again"
+    }
+  }
+  if length(particles) > 0 {
+    define drawn = game.particles_draw(particles, 0)
+    if drawn != "" { commands = commands + ";" + drawn }
+  }
+  if pending_sound != "" {
+    define effect = game.sound_effect(pending_sound)
+    if effect != "" { commands = commands + ";" + effect }
+    pending_sound = ""
+  }
+  show("draw:" + commands)
+}
+function on_tap(label: Text) -> Unit {
+  if label == "start" {
+    if scene == "over" or scene == "title" { reset_game() }
+    scene = "playing"
+    draw()
+  } else if label == "pause" {
+    if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
+    draw()
+  } else if label == "down:left" or label == "left" {
+    left_held = true
+  } else if label == "up:left" {
+    left_held = false
+  } else if label == "down:right" or label == "right" {
+    right_held = true
+  } else if label == "up:right" {
+    right_held = false
+  } else if label == "down:jump" or label == "jump" {
+    # Jump button = dash basket to the falling letter lane
+    # is too easy; instead it nudges basket toward letter.
+    if letter_x + 14 < basket_x + 30 { basket_x = game.clamp_value(basket_x - 24, 0, 300) } else { basket_x = game.clamp_value(basket_x + 24, 0, 300) }
+    draw()
+  } else if starts_with(label, "drag:") {
+    match parse_int(replace(label, "drag:", "")) {
+      success(x) => { drag_x = x }
+      failure(problem) => { }
+    }
+  } else if label == "up:drag" {
+    drag_x = 0 - 1
+  } else if label == "frame" or starts_with(label, "frame:") {
+    change elapsed = 16
+    if starts_with(label, "frame:") {
+      match parse_int(replace(label, "frame:", "")) {
+        success(ms) => { elapsed = ms }
+        failure(problem) => { elapsed = 16 }
+      }
+    }
+    if scene == "playing" {
+      define plan = game.steps_for(elapsed, accumulator)
+      accumulator = plan.accumulator
+      change steps = 0
+      while steps < plan.steps {
+        step()
+        steps = steps + 1
+        if scene != "playing" { accumulator = 0; steps = plan.steps }
+      }
+    }
+    draw()
+  } else {
+    draw()
+  }
+}
