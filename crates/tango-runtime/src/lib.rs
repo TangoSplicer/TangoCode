@@ -5890,6 +5890,373 @@ mod tests {
     }
 
     #[test]
+    fn physics_super_enhancement_table() {
+        // 1.8.0: units, materials, slopes, raycasts, triggers,
+        // moving platforms, rigid bodies, broad-phase refusals.
+        // One program, every line checked (table by output).
+        let (result, lines) = run(
+            "use stdlib physics\n\
+             show(physics.in_metres(physics.centimetres(Float64(250))))\n\
+             show(physics.in_metres_per_second(physics.kilometres_per_hour(Float64(36))))\n\
+             show(physics.in_centimetres(physics.add_length(physics.metres(Float64(1)), physics.centimetres(Float64(50)))))\n\
+             show(physics.in_kilograms(physics.grams(Float64(2500))))\n\
+             match physics.speed_from(physics.metres(Float64(100)), Float64(8)) { success(s) => show(physics.in_metres_per_second(s)) failure(p) => show(p) }\n\
+             match physics.speed_from(physics.metres(Float64(100)), Float64(0)) { success(s) => show(physics.in_metres_per_second(s)) failure(p) => show(p) }\n\
+             match physics.distance_from(physics.metres_per_second(Float64(3)), Float64(2)) { success(d) => show(physics.in_metres(d)) failure(p) => show(p) }\n\
+             show(physics.in_newtons(physics.weight(physics.kilograms(Float64(2)))))\n\
+             match physics.kinetic_energy(physics.kilograms(Float64(2)), physics.metres_per_second(Float64(3))) { success(e) => show(physics.in_joules(e)) failure(p) => show(p) }\n\
+             match physics.potential_energy(physics.kilograms(Float64(1)), physics.metres(Float64(10))) { success(e) => show(physics.in_joules(e)) failure(p) => show(p) }\n\
+             match physics.kinetic_energy(physics.kilograms(Float64(0) - Float64(1)), physics.metres_per_second(Float64(3))) { success(e) => show(physics.in_joules(e)) failure(p) => show(p) }\n\
+             show(physics.material(Float64(2), Float64(0) - Float64(1)).friction)\n\
+             show(physics.material(Float64(2), Float64(0) - Float64(1)).restitution)\n\
+             show(physics.combine_materials(physics.material_ice(), physics.material_rubber()).friction)\n\
+             show(physics.combine_materials(physics.material_ice(), physics.material_rubber()).restitution)\n\
+             match physics.contact_velocity(physics.vec2(Float64(2), Float64(0) - Float64(4)), physics.vec2(Float64(0), Float64(1)), physics.material(Float64(1) / Float64(2), Float64(1) / Float64(2))) { success(v) => show(v.x * Float64(10) + v.y) failure(p) => show(p) }\n\
+             match physics.contact_velocity(physics.vec2(Float64(0), Float64(4)), physics.vec2(Float64(0), Float64(1)), physics.material_rubber()) { success(v) => show(v.y) failure(p) => show(p) }\n\
+             define hill = physics.slope(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(10), Float64(5)))\n\
+             match physics.slope_height_at(hill, Float64(4)) { some(h) => show(h) none => show(\"none\") }\n\
+             match physics.slope_height_at(hill, Float64(11)) { some(h) => show(h) none => show(\"none\") }\n\
+             match physics.slope_height_at(physics.slope(physics.vec2(Float64(3), Float64(0)), physics.vec2(Float64(3), Float64(9))), Float64(3)) { some(h) => show(h) none => show(\"none\") }\n\
+             match physics.slope_gradient(hill) { some(g) => show(g) none => show(\"none\") }\n\
+             match physics.slope_normal(physics.slope(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(10), Float64(0)))) { success(n) => show(n.y) failure(p) => show(p) }\n\
+             match physics.slope_slide_acceleration(hill, physics.earth_gravity()) { success(pull) => show(pull.x) failure(p) => show(p) }\n\
+             define rested = physics.slope_rest(physics.Projectile { position: physics.vec2(Float64(5), Float64(1) / Float64(2)), velocity: physics.vec2(Float64(0), Float64(0) - Float64(2)) }, Float64(1), physics.slope(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(10), Float64(0))), physics.material(Float64(0), Float64(1) / Float64(2)))\n\
+             show(rested.position.y)\n\
+             show(rested.velocity.y)\n\
+             match physics.ray_rect(physics.vec2(Float64(0), Float64(5)), physics.vec2(Float64(1), Float64(0)), physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }) { some(hit) => show(hit.distance * Float64(10) + hit.normal.x) none => show(\"miss\") }\n\
+             match physics.ray_rect(physics.vec2(Float64(0), Float64(9)), physics.vec2(Float64(1), Float64(0)), physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             match physics.ray_rect(physics.vec2(Float64(4), Float64(5)), physics.vec2(Float64(1), Float64(0)), physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             match physics.ray_rect(physics.vec2(Float64(0), Float64(5)), physics.zero(), physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             match physics.ray_segment(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(1), Float64(1)), physics.vec2(Float64(4), Float64(0)), physics.vec2(Float64(4), Float64(8))) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             match physics.ray_slope(physics.vec2(Float64(5), Float64(10)), physics.vec2(Float64(0), Float64(0) - Float64(1)), hill) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             define walls: List<physics.Rect> = [physics.Rect { x: Float64(8), y: Float64(4), width: Float64(2), height: Float64(2) }, physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }]\n\
+             match physics.raycast_rects(physics.vec2(Float64(0), Float64(5)), physics.vec2(Float64(1), Float64(0)), walls, Float64(100)) { some(hit) => show(hit.index * 10 + Int(hit.distance)) none => show(\"miss\") }\n\
+             match physics.raycast_rects(physics.vec2(Float64(0), Float64(5)), physics.vec2(Float64(1), Float64(0)), walls, Float64(2)) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             match physics.raycast_circles(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(1), Float64(0)), [physics.Circle { centre: physics.vec2(Float64(5), Float64(0)), radius: Float64(1) }], Float64(100)) { some(hit) => show(hit.distance) none => show(\"miss\") }\n\
+             define gate = physics.trigger(\"checkpoint\", physics.Rect { x: Float64(5), y: Float64(0), width: Float64(2), height: Float64(3) }, true)\n\
+             show(physics.trigger_entered(gate, physics.vec2(Float64(4), Float64(1)), physics.vec2(Float64(6), Float64(1))))\n\
+             show(physics.trigger_entered(gate, physics.vec2(Float64(6), Float64(1)), physics.vec2(Float64(6), Float64(2))))\n\
+             define fired = physics.trigger_step(gate, physics.vec2(Float64(4), Float64(1)), physics.vec2(Float64(6), Float64(1)))\n\
+             show(physics.trigger_entered(fired, physics.vec2(Float64(4), Float64(1)), physics.vec2(Float64(6), Float64(1))))\n\
+             show(join(physics.triggers_entered([gate, physics.trigger(\"gem\", physics.Rect { x: Float64(5), y: Float64(0), width: Float64(2), height: Float64(3) }, false)], physics.vec2(Float64(4), Float64(1)), physics.vec2(Float64(6), Float64(1))), \",\"))\n\
+             define lift = physics.moving_platform(Float64(4), Float64(1), physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(8), Float64(0)), Float64(1))\n\
+             show(physics.platform_at(lift, 0).x)\n\
+             show(physics.platform_at(lift, 8).x)\n\
+             show(physics.platform_at(lift, 10).x)\n\
+             show(physics.platform_at(lift, 16).x)\n\
+             show(physics.platform_delta(lift, 10).x)\n\
+             show(physics.platform_carry(physics.vec2(Float64(2), Float64(1)), lift, 1).x)\n\
+             show(physics.platform_riding(physics.vec2(Float64(2), Float64(1)), lift, 0))\n\
+             match physics.body(physics.zero(), physics.zero(), Float64(0), Float64(1), physics.material_wood()) { success(b) => show(\"accepted\") failure(p) => show(p) }\n\
+             match physics.body(physics.zero(), physics.zero(), Float64(1), Float64(0) - Float64(1), physics.material_wood()) { success(b) => show(\"accepted\") failure(p) => show(p) }\n\
+             match physics.body(physics.zero(), physics.zero(), Float64(2), Float64(1), physics.material_wood()) { success(b) => { match physics.step_body(b, physics.vec2(Float64(4), Float64(0)), Float64(0), Float64(1) / Float64(2)) { success(moved) => show(moved.position.x * Float64(10) + moved.velocity.x) failure(p) => show(p) } } failure(p) => show(p) }\n\
+             match physics.body(physics.zero(), physics.zero(), Float64(2), Float64(1), physics.material_wood()) { success(b) => { match physics.apply_impulse(b, physics.vec2(Float64(0), Float64(2)), physics.vec2(Float64(1), Float64(0))) { success(pushed) => show(pushed.spin * Float64(10) + pushed.velocity.y) failure(p) => show(p) } } failure(p) => show(p) }\n\
+             match physics.body(physics.zero(), physics.vec2(Float64(3), Float64(0)), Float64(2), Float64(0), physics.material_wood()) { success(b) => show(physics.body_energy(b)) failure(p) => show(p) }\n\
+             match physics.step_body(physics.Body { position: physics.zero(), velocity: physics.zero(), angle: degrees(Float64(0)), spin: Float64(0), mass: Float64(1), radius: Float64(1), surface: physics.material_wood() }, physics.zero(), Float64(0), Float64(2)) { success(b) => show(\"accepted\") failure(p) => show(p) }\n\
+             define elastic = physics.material(Float64(0), Float64(1))\n\
+             match physics.body(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(2), Float64(0)), Float64(1), Float64(1), elastic) { success(a) => { match physics.body(physics.vec2(Float64(19) / Float64(10), Float64(0)), physics.vec2(Float64(0) - Float64(2), Float64(0)), Float64(1), Float64(1), elastic) { success(b) => { match physics.collide_bodies(a, b) { success(pair) => show(pair.first.velocity.x * Float64(10) + pair.second.velocity.x) failure(p) => show(p) } } failure(p) => show(p) } } failure(p) => show(p) }\n\
+             match physics.body(physics.zero(), physics.zero(), Float64(1), Float64(1), elastic) { success(a) => { match physics.body(physics.vec2(Float64(10), Float64(0)), physics.zero(), Float64(1), Float64(1), elastic) { success(b) => { match physics.collide_bodies(a, b) { success(pair) => show(pair.hit) failure(p) => show(p) } } failure(p) => show(p) } } failure(p) => show(p) }\n\
+             match physics.body(physics.vec2(Float64(0), Float64(1) / Float64(2)), physics.vec2(Float64(0), Float64(0) - Float64(4)), Float64(1), Float64(1), physics.material(Float64(0), Float64(1) / Float64(2))) { success(b) => { define landed = physics.body_on_floor(b, Float64(0))\n\
+             show(landed.position.y * Float64(10) + landed.velocity.y) } failure(p) => show(p) }\n\
+             match physics.broad_phase_pairs([physics.Rect { x: Float64(0), y: Float64(0), width: Float64(2), height: Float64(2) }], Float64(0)) { success(pairs) => show(length(pairs)) failure(p) => show(p) }\n\
+             match physics.broad_phase_pairs([physics.Rect { x: Float64(0), y: Float64(0), width: Float64(0) - Float64(1), height: Float64(2) }], Float64(4)) { success(pairs) => show(length(pairs)) failure(p) => show(p) }\n\
+             match physics.broad_phase_pairs([physics.Rect { x: Float64(0) - Float64(100), y: Float64(0), width: Float64(200), height: Float64(2) }, physics.Rect { x: Float64(50), y: Float64(0), width: Float64(2), height: Float64(2) }, physics.Rect { x: Float64(500), y: Float64(500), width: Float64(2), height: Float64(2) }], Float64(4)) { success(pairs) => show(length(pairs)) failure(p) => show(p) }\n\
+             match physics.replay([], physics.earth_gravity(), Float64(1) / Float64(60), true, Float64(0), 10001) { success(done) => show(done.checksum) failure(p) => show(p) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let expected = [
+            "2.5",
+            "10.0",
+            "150.0",
+            "2.5",
+            "12.5",
+            "speed needs a time above zero seconds",
+            "6.0",
+            "19.62",
+            "9.0",
+            "98.1",
+            "kinetic energy needs a mass of zero or above",
+            "1.0",
+            "0.0",
+            "0.425",
+            "0.1",
+            "12.0",
+            "4.0",
+            "2.0",
+            "none",
+            "none",
+            "0.5",
+            "1.0",
+            "-3.924",
+            "1.0",
+            "1.0",
+            "29.0",
+            "miss",
+            "0.0",
+            "miss",
+            "4.0",
+            "7.5",
+            "13",
+            "miss",
+            "4.0",
+            "true",
+            "false",
+            "false",
+            "checkpoint,gem",
+            "0.0",
+            "8.0",
+            "6.0",
+            "0.0",
+            "-1.0",
+            "3.0",
+            "true",
+            "a body needs a mass above zero",
+            "a body radius cannot be below zero",
+            "6.0",
+            "21.0",
+            "9.0",
+            "a physics step is above zero and at most one second",
+            "-18.0",
+            "false",
+            "12.0",
+            "broad-phase cells need a size above zero",
+            "broad-phase shapes cannot have a size below zero",
+            "1",
+            "a replay runs from 0 to 10000 steps",
+        ];
+        assert_eq!(
+            lines,
+            expected
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn physics_property_broad_phase_replay_and_conservation() {
+        // Seeded property cases: broad-phase candidates are a
+        // superset of true overlaps (never miss a collision),
+        // pairs are unique with first < second, and the filter
+        // actually filters spread-out shapes.
+        let mut state: u64 = 0x1800_2026_1223;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 33) % 200) as i64
+        };
+        let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
+        let mut source = String::from("use stdlib physics\ndefine areas: List<physics.Rect> = [");
+        for i in 0..24 {
+            let rect = (next(), next(), 4 + next() % 20, 4 + next() % 20);
+            rects.push(rect);
+            if i > 0 {
+                source.push_str(", ");
+            }
+            source.push_str(&format!(
+                "physics.Rect {{ x: Float64({}), y: Float64({}), width: Float64({}), height: Float64({}) }}",
+                rect.0, rect.1, rect.2, rect.3
+            ));
+        }
+        source.push_str(
+            "]\nmatch physics.broad_phase_pairs(areas, Float64(16)) { success(pairs) => { for each pair in pairs { show(text(pair.first) + \" \" + text(pair.second)) } } failure(p) => show(p) }",
+        );
+        let (result, lines) = run(&source);
+        assert!(result.is_ok(), "{result:?}");
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        for line in &lines {
+            let mut parts = line.split_whitespace();
+            let first: usize = parts.next().unwrap().parse().unwrap();
+            let second: usize = parts.next().unwrap().parse().unwrap();
+            assert!(first < second, "{line}");
+            assert!(!candidates.contains(&(first, second)), "duplicate {line}");
+            candidates.push((first, second));
+        }
+        let mut true_overlaps = 0;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let (a, b) = (rects[i], rects[j]);
+                if a.0 <= b.0 + b.2 && b.0 <= a.0 + a.2 && a.1 <= b.1 + b.3 && b.1 <= a.1 + a.3 {
+                    true_overlaps += 1;
+                    assert!(
+                        candidates.contains(&(i, j)),
+                        "broad-phase missed overlap {i} {j}"
+                    );
+                }
+            }
+        }
+        assert!(true_overlaps > 0, "seeded case must contain overlaps");
+        assert!(
+            candidates.len() < rects.len() * (rects.len() - 1) / 2,
+            "broad-phase must filter: {} candidates",
+            candidates.len()
+        );
+
+        // Deterministic replay: same world twice, same checksum;
+        // a changed starting velocity changes it.
+        let replay = |velocity: i64| {
+            format!(
+                "use stdlib physics\nmatch physics.body(physics.vec2(Float64(0), Float64(3)), physics.vec2(Float64({velocity}), Float64(0)), Float64(1), Float64(1), physics.material_rubber()) {{ success(ball) => {{ match physics.replay([ball], physics.earth_gravity(), Float64(1) / Float64(60), true, Float64(0), 180) {{ success(done) => show(done.checksum) failure(p) => show(p) }} }} failure(p) => show(p) }}"
+            )
+        };
+        let first = run(&replay(2)).1;
+        let second = run(&replay(2)).1;
+        let changed = run(&replay(3)).1;
+        assert_eq!(first, second, "replay must be deterministic");
+        assert_ne!(first, changed, "changed input must change checksum");
+
+        // Elastic collision conserves momentum and energy.
+        let (result, lines) = run(
+            "use stdlib physics\ndefine elastic = physics.material(Float64(0), Float64(1))\nmatch physics.body(physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(3), Float64(0)), Float64(1), Float64(1), elastic) { success(a) => { match physics.body(physics.vec2(Float64(19) / Float64(10), Float64(0)), physics.vec2(Float64(0) - Float64(1), Float64(0)), Float64(2), Float64(1), elastic) { success(b) => { match physics.collide_bodies(a, b) { success(pair) => { show(physics.body_momentum(pair.first).x + physics.body_momentum(pair.second).x)\nshow(physics.body_energy(pair.first) + physics.body_energy(pair.second)) } failure(p) => show(p) } } failure(p) => show(p) } } failure(p) => show(p) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let momentum: f64 = lines[0].parse().unwrap();
+        let energy: f64 = lines[1].parse().unwrap();
+        assert!((momentum - 1.0).abs() < 1e-9, "momentum {momentum}");
+        assert!((energy - 5.5).abs() < 1e-9, "energy {energy}");
+    }
+
+    #[test]
+    fn game_slope_platform_trigger_table() {
+        // 1.8.0 whole-pixel game words, one program.
+        let (result, lines) = run(
+            "use stdlib game\n\
+             define hill = game.slope(180, 400, 300, 376)\n\
+             match game.slope_top_at(hill, 180) { some(top) => show(top) none => show(\"none\") }\n\
+             match game.slope_top_at(hill, 240) { some(top) => show(top) none => show(\"none\") }\n\
+             match game.slope_top_at(hill, 300) { some(top) => show(top) none => show(\"none\") }\n\
+             match game.slope_top_at(hill, 179) { some(top) => show(top) none => show(\"none\") }\n\
+             match game.slope_top_at(game.slope(300, 376, 180, 400), 240) { some(top) => show(top) none => show(\"none\") }\n\
+             match game.slope_top_at(game.slope(10, 0, 10, 50), 10) { some(top) => show(top) none => show(\"none\") }\n\
+             show(game.slope_draw(hill, 0, 360, \"gray\"))\n\
+             show(game.slope_draw(hill, 1000, 360, \"gray\"))\n\
+             define lift = game.moving_platform(120, 12, 600, 300, 680, 300, 1)\n\
+             show(game.platform_at(lift, 0).x)\n\
+             show(game.platform_at(lift, 80).x)\n\
+             show(game.platform_at(lift, 100).x)\n\
+             show(game.platform_at(lift, 160).x)\n\
+             show(game.platform_delta(lift, 100).x)\n\
+             show(game.platform_delta(lift, 1).x)\n\
+             show(game.platform_carry(game.box(610, 264, 24, 36), lift, 1).x)\n\
+             show(game.platform_riding(game.box(610, 264, 24, 36), lift, 0))\n\
+             show(game.platform_riding(game.box(610, 200, 24, 36), lift, 0))\n\
+             define gate = game.trigger(\"checkpoint\", game.box(500, 300, 40, 100), true)\n\
+             show(game.trigger_entered(gate, game.box(470, 364, 24, 36), game.box(490, 364, 24, 36)))\n\
+             show(game.trigger_entered(gate, game.box(490, 364, 24, 36), game.box(494, 364, 24, 36)))\n\
+             define fired = game.trigger_step(gate, game.box(470, 364, 24, 36), game.box(490, 364, 24, 36))\n\
+             show(game.trigger_entered(fired, game.box(470, 364, 24, 36), game.box(490, 364, 24, 36)))\n\
+             show(join(game.triggers_entered([gate], game.box(470, 364, 24, 36), game.box(490, 364, 24, 36)), \",\"))\n\
+             match game.ray_box(0, 10, 1, 0, game.box(5, 5, 10, 10), 100) { some(n) => show(n) none => show(\"miss\") }\n\
+             match game.ray_box(0, 10, 0 - 1, 0, game.box(5, 5, 10, 10), 100) { some(n) => show(n) none => show(\"miss\") }\n\
+             match game.ray_box(0, 0, 1, 1, game.box(5, 5, 10, 10), 100) { some(n) => show(n) none => show(\"miss\") }\n\
+             match game.ray_box(0, 10, 0, 0, game.box(5, 5, 10, 10), 100) { some(n) => show(n) none => show(\"miss\") }\n\
+             show(game.slide_velocity(10, 3))\n\
+             show(game.slide_velocity(2, 3))\n\
+             show(game.slide_velocity(0 - 10, 3))\n\
+             show(game.bounce_velocity(0 - 10, 50))\n\
+             show(game.bounce_velocity(0 - 10, 200))\n\
+             match game.broad_phase_pairs([game.box(0, 0, 10, 10), game.box(5, 5, 10, 10), game.box(500, 500, 10, 10)], 64) { success(pairs) => show(length(pairs)) failure(p) => show(p) }\n\
+             match game.broad_phase_pairs([game.box(0, 0, 10, 10)], 0) { success(pairs) => show(length(pairs)) failure(p) => show(p) }\n\
+             show(game.state_checksum([40, 364, 0, 3]))\n\
+             show(game.state_checksum([40, 364, 0, 3]) == game.state_checksum([40, 364, 0, 3]))\n\
+             show(game.state_checksum([41, 364, 0, 3]) == game.state_checksum([40, 364, 0, 3]))",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let expected = [
+            "400",
+            "388",
+            "376",
+            "none",
+            "388",
+            "none",
+            "rect 180 400 60 12 gray;rect 240 388 60 12 gray;rect 300 376 60 12 gray",
+            "",
+            "600",
+            "680",
+            "660",
+            "600",
+            "-1",
+            "1",
+            "611",
+            "true",
+            "false",
+            "true",
+            "false",
+            "false",
+            "checkpoint",
+            "5",
+            "miss",
+            "5",
+            "miss",
+            "7",
+            "0",
+            "-7",
+            "5",
+            "10",
+            "1",
+            "broad-phase cells need a size above zero",
+            "6070",
+            "true",
+            "false",
+        ];
+        assert_eq!(
+            lines,
+            expected
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn emberfall_slope_platform_trigger_level() {
+        // 1.8.0 level proof: running right climbs the slope
+        // hill, crosses the checkpoint trigger once, and the
+        // moving platform is drawn on its patrol.
+        let source = include_str!("../../../apps/emberfall/screen.tc");
+        let mut host = RecordingHost::default();
+        let mut game = Session::start(source, &mut host).expect("start");
+        game.tap("start", &mut host).unwrap();
+        let opening = host.lines.last().unwrap().clone();
+        assert!(
+            opening.contains("rect 180 400 60 12 gray"),
+            "slope hill drawn: {opening}"
+        );
+        game.tap("down:right", &mut host).unwrap();
+        let mut climbed = false;
+        let mut checkpoint = false;
+        let mut lift_seen = false;
+        for _ in 0..220 {
+            game.tap("frame:16", &mut host).unwrap();
+            let line = host.lines.last().unwrap();
+            // Knight body rect is the blue 14x16; its y drops
+            // below the grounded 376 while on the hill.
+            for part in line.split(';') {
+                let fields: Vec<&str> = part.split_whitespace().collect();
+                if fields.len() == 6
+                    && fields[0] == "rect"
+                    && fields[3] == "14"
+                    && fields[4] == "16"
+                    && fields[5] == "blue"
+                {
+                    let y: i64 = fields[2].parse().unwrap();
+                    if y < 370 {
+                        climbed = true;
+                    }
+                }
+            }
+            if line.contains("Checkpoint") {
+                checkpoint = true;
+            }
+            if line.contains("120 12 orange") {
+                lift_seen = true;
+            }
+        }
+        assert!(climbed, "hero should climb the slope hill");
+        assert!(checkpoint, "checkpoint trigger should fire");
+        assert!(lift_seen, "moving platform should be drawn");
+    }
+
+    #[test]
     fn phase3_everyday_stdlib_and_module_attribution() {
         // 1.3: physics/json/dates/random in TangoCode, table-driven.
         for (source, expected) in [
@@ -6034,6 +6401,28 @@ mod tests {
                     "40",
                     "slot2.save",
                     "save slots are 1 to 8",
+                    "388",
+                    "660",
+                    "-1",
+                    "true",
+                    "6070",
+                ],
+            ),
+            (
+                "physics.tc",
+                &[
+                    "2.5",
+                    "12.5",
+                    "19.62",
+                    "2.0",
+                    "-3.924",
+                    "wall 1 at 3.0",
+                    "true",
+                    "6.0",
+                    "-1.0",
+                    "828907",
+                    "1.0",
+                    "1",
                 ],
             ),
             (
