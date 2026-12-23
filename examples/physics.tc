@@ -1,0 +1,79 @@
+# Physics super-enhancement words (1.8.0): units, slopes,
+# raycasts, triggers, moving platforms, rigid bodies,
+# broad-phase and a deterministic replay checksum.
+# Run: tango run examples/physics.tc
+use stdlib physics
+
+# Units are distinct types: centimetres in, metres out,
+# and a Mass can never be passed where a Length belongs.
+show(physics.in_metres(physics.centimetres(Float64(250))))
+match physics.speed_from(physics.metres(Float64(100)), Float64(8)) {
+  success(speed) => show(physics.in_metres_per_second(speed))
+  failure(problem) => show(problem)
+}
+show(physics.in_newtons(physics.weight(physics.kilograms(Float64(2)))))
+
+# A slope: height at an x, and gravity pulling along it.
+define hill = physics.slope(
+  physics.vec2(Float64(0), Float64(0)),
+  physics.vec2(Float64(10), Float64(5)))
+match physics.slope_height_at(hill, Float64(4)) {
+  some(height) => show(height)
+  none => show("off the slope")
+}
+match physics.slope_slide_acceleration(hill, physics.earth_gravity()) {
+  success(pull) => show(pull.x)
+  failure(problem) => show(problem)
+}
+
+# Raycasts: nearest rectangle, with its index.
+define walls: List<physics.Rect> = [
+  physics.Rect { x: Float64(8), y: Float64(4), width: Float64(2), height: Float64(2) },
+  physics.Rect { x: Float64(3), y: Float64(4), width: Float64(2), height: Float64(2) }
+]
+match physics.raycast_rects(
+    physics.vec2(Float64(0), Float64(5)),
+    physics.vec2(Float64(1), Float64(0)), walls, Float64(100)) {
+  some(hit) => show("wall {hit.index} at {hit.distance}")
+  none => show("no wall")
+}
+
+# A trigger notices crossing in, once.
+define gate = physics.trigger("checkpoint",
+  physics.Rect { x: Float64(5), y: Float64(0), width: Float64(2), height: Float64(3) }, true)
+show(physics.trigger_entered(gate,
+  physics.vec2(Float64(4), Float64(1)), physics.vec2(Float64(6), Float64(1))))
+
+# A moving platform is a pure function of the tick.
+define lift = physics.moving_platform(Float64(4), Float64(1),
+  physics.vec2(Float64(0), Float64(0)), physics.vec2(Float64(8), Float64(0)), Float64(1))
+show(physics.platform_at(lift, 10).x)
+show(physics.platform_delta(lift, 10).x)
+
+# Rigid bodies: two rubber balls collide, then a whole
+# world replays to a checksum that must match next run.
+match physics.body(physics.vec2(Float64(0), Float64(1)),
+    physics.vec2(Float64(2), Float64(0)), Float64(1), Float64(1),
+    physics.material_rubber()) {
+  success(ball) => {
+    match physics.replay([ball], physics.earth_gravity(),
+        Float64(1) / Float64(60), true, Float64(0), 120) {
+      success(done) => {
+        show(done.checksum)
+        show(done.bodies[0].position.y)
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+
+# Broad-phase: only nearby shapes become candidate pairs.
+match physics.broad_phase_pairs([
+    physics.Rect { x: Float64(0), y: Float64(0), width: Float64(2), height: Float64(2) },
+    physics.Rect { x: Float64(1), y: Float64(1), width: Float64(2), height: Float64(2) },
+    physics.Rect { x: Float64(100), y: Float64(100), width: Float64(2), height: Float64(2) }
+  ], Float64(4)) {
+  success(pairs) => show(length(pairs))
+  failure(problem) => show(problem)
+}

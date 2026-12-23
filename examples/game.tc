@@ -62,3 +62,16 @@ match game.save_slot_file(9) {
   success(file) => show(file)
   failure(problem) => show(problem)
 }
+
+# Slopes, moving platforms and triggers (1.8.0).
+define hill = game.slope(180, 400, 300, 376)
+match game.slope_top_at(hill, 240) {
+  some(top) => show(top)
+  none => show("off the slope")
+}
+define lift = game.moving_platform(120, 12, 600, 300, 680, 300, 1)
+show(game.platform_at(lift, 100).x)
+show(game.platform_delta(lift, 100).x)
+define gate = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
+show(game.trigger_entered(gate, game.box(470, 364, 24, 36), game.box(490, 364, 24, 36)))
+show(game.state_checksum([40, 364, 0, 3]))
