@@ -242,7 +242,16 @@ entities (`Entity`/`entity`/`entity_box`/`move_entity`/
 save games (`save_text`/`save_value`/`save_game`/`load_game`,
 key=value whole numbers through `allow files`), particles,
 and whole-pixel slope/platform/trigger/ray/broad-phase/
-checksum words (1.8.0). `use stdlib physics`: vectors,
+checksum words (1.8.0). `use stdlib engine` (1.9.0,
+opt-in over game, ADR 0038): sprite sheets/animation/
+flip/tint, camera follow/zoom/shake/transitions, scene
+stack, menus/HUD/dialogs, music/volume/mute and
+accessibility settings persisted via the save store,
+remappable input/swipe/pinch/gamepad-absent failure,
+text levels with spawns/checkpoints, entity-component-
+lite, pathfinding, procedural generation, dialogue/
+quest checked data, palette checker, performance
+overlay, deterministic replay. `use stdlib physics`: vectors,
 gravity/springs/friction/bounce, unit types
 (`Length`/`Mass`/`Speed`/`Acceleration`/`Force`/`Energy`,
 ADR 0037), materials, slopes, raycasts, triggers, moving
