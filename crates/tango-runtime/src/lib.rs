@@ -668,6 +668,47 @@ impl Limits {
 thread_local! {
     static FUEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LIMITS: std::cell::Cell<Limits> = const { std::cell::Cell::new(Limits::BOOTSTRAP) };
+    static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU64>>> =
+        const { std::cell::RefCell::new(None) };
+    static PROGRESS_LOCAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Session progress heartbeat (CI #635): the watchdog used to
+/// see only output/ready frames, so a frame tap computing
+/// silently under coverage instrumentation + parallel-test
+/// contention looked identical to a hang and was poisoned
+/// TC109 after 10s. The driver installs this counter on its
+/// thread; every 4096 bootstrap statements flush to it, and
+/// the watchdog resets its inactivity deadline only when the
+/// counter actually advances — a genuinely stuck program
+/// (wait, deadlock, no statements executing) still fires.
+pub(crate) struct ProgressGuard(Option<std::sync::Arc<std::sync::atomic::AtomicU64>>);
+
+pub(crate) fn install_progress(
+    counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> ProgressGuard {
+    PROGRESS.with(|cell| ProgressGuard(cell.borrow_mut().replace(counter)))
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        PROGRESS.with(|cell| *cell.borrow_mut() = self.0.take());
+    }
+}
+
+fn note_progress() {
+    let local = PROGRESS_LOCAL.with(|cell| {
+        let n = cell.get() + 1;
+        cell.set(n);
+        n
+    });
+    if local.is_multiple_of(4096) {
+        PROGRESS.with(|cell| {
+            if let Some(counter) = cell.borrow().as_ref() {
+                counter.fetch_add(4096, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
 }
 
 /// Caps for the bootstrap execution on this thread. Task and
@@ -1459,6 +1500,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 statement.span(),
             ));
         }
+        note_progress();
         match statement {
             Stmt::Define {
                 name,

@@ -67,9 +67,10 @@ use crate::{
     Host, Limits, MAX_TEXT_BYTES,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tango_syntax::{codes, Diagnostic, Program, Span};
 
 /// The TangoCode front end/checker/runtime, embedded so the
@@ -1062,6 +1063,7 @@ enum SessionState {
 }
 
 struct SessionInner {
+    progress: Arc<AtomicU64>,
     commands: Sender<SessionCommand>,
     events: Receiver<SessionEvent>,
     exit: Receiver<()>,
@@ -1166,10 +1168,13 @@ impl Session {
         let (event_tx, event_rx) = mpsc::sync_channel::<SessionEvent>(256);
         let (exit_tx, exit_rx) = mpsc::channel::<()>();
         let shared = state.clone();
+        let progress = Arc::new(AtomicU64::new(0));
+        let thread_progress = progress.clone();
         let runtime = runtime.clone();
         let join = std::thread::Builder::new()
             .stack_size(DRIVER_STACK_BYTES)
             .spawn(move || {
+                let _progress_guard = crate::install_progress(thread_progress);
                 let bootstrap = (|| {
                     let program = runtime.program()?;
                     let mut meta_host = MetaHost {
@@ -1204,6 +1209,7 @@ impl Session {
             })
             .ok();
         SessionInner {
+            progress,
             commands: command_tx,
             events: event_rx,
             exit: exit_rx,
@@ -1224,15 +1230,25 @@ impl Session {
         let Some(inner) = self.inner.as_ref() else {
             return Err(internal_error("session has no driver thread"));
         };
+        let mut last_progress_at = Instant::now();
+        let mut last_progress = inner.progress.load(Ordering::Relaxed);
         loop {
-            match inner.events.recv_timeout(inactivity) {
-                Ok(SessionEvent::Output(text)) => host.print_line(&text),
+            let remaining = inactivity.saturating_sub(last_progress_at.elapsed());
+            match inner
+                .events
+                .recv_timeout(remaining.min(Duration::from_millis(250)))
+            {
+                Ok(SessionEvent::Output(text)) => {
+                    last_progress_at = Instant::now();
+                    host.print_line(&text)
+                }
                 Ok(SessionEvent::Ask { prompt, reply }) => {
                     // Time in the real host's ask is the user's
                     // thinking time, not inactivity: the next
                     // recv_timeout starts after this returns.
                     let answer = host.ask(&prompt);
                     let _ = reply.send(answer);
+                    last_progress_at = Instant::now();
                 }
                 Ok(SessionEvent::Ready) => {
                     let error = inner
@@ -1270,6 +1286,19 @@ impl Session {
                     };
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let progress = inner.progress.load(Ordering::Relaxed);
+                    if progress != last_progress {
+                        // Statements are executing: slow, not
+                        // stuck (coverage/parallel contention,
+                        // CI #635). Only silence with no
+                        // statement progress poisons.
+                        last_progress = progress;
+                        last_progress_at = Instant::now();
+                        continue;
+                    }
+                    if last_progress_at.elapsed() < inactivity {
+                        continue;
+                    }
                     let detail = format!(
                         "session made no progress for {}s and was stopped",
                         inactivity.as_secs()
@@ -1919,6 +1948,60 @@ while running {
             "TC109"
         );
         session.reset(&mut host).expect("reset recovers");
+        assert!(!session.is_poisoned());
+    }
+
+    #[test]
+    fn session_slow_but_progressing_tap_is_not_poisoned() {
+        // CI #635: coverage instrumentation + parallel tests
+        // starved an Emberfall frame tap past the 10s watchdog
+        // while it was still executing statements. Progress,
+        // not output, is the liveness signal: a busy tap that
+        // outlasts the inactivity window must complete, while
+        // the wait() tap above still poisons.
+        let fake = r#"
+match ask("TANGO-HOST-1\nbundle") {
+  success(bundle) => show("TANGO-OUT-1\n5\nready")
+  failure(e) => show("TANGO-OUT-1\n2\nno")
+}
+change running = true
+while running {
+  show("TANGO-READY-1")
+  match ask("TANGO-HOST-1\nawait-event") {
+    success(event) => {
+      if starts_with(event, "tap") {
+        change n = 0
+        while n < 3000000 {
+          n = n + 1
+        }
+        show("TANGO-OUT-1\n4\ndone")
+      } else {
+        show("TANGO-DONE-1\nok")
+        running = false
+      }
+    }
+    failure(e) => {
+      show("TANGO-DONE-1\nok")
+      running = false
+    }
+  }
+}
+"#;
+        let mut host = RecordingHost::default();
+        let mut session = Session::start_with(
+            "show(1)\n",
+            &mut host,
+            RuntimeSource::Fake(Arc::from(fake)),
+            SessionTimeouts {
+                start: Duration::from_secs(5),
+                tap: Duration::from_millis(200),
+            },
+        )
+        .expect("starts");
+        session
+            .tap("7", &mut host)
+            .expect("progressing tap completes");
+        assert_eq!(host.lines, vec!["ready", "done"]);
         assert!(!session.is_poisoned());
     }
 
