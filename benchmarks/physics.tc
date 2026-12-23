@@ -1,0 +1,23 @@
+# Physics frame-budget probe: 8 rigid bodies stepped
+# 60 fixed steps through step_world (broad-phase,
+# collisions, floor), then the replay checksum. This is
+# the measured workload behind docs/benchmarks.md; it is
+# deliberately heavier than one Emberfall frame.
+use stdlib physics
+change bodies: List<physics.Body> = []
+change i = 0
+while i < 8 {
+  match physics.body(
+      physics.vec2(Float64(i), Float64(2) + Float64(i % 4)),
+      physics.vec2(Float64(1), Float64(0)),
+      Float64(1), Float64(1) / Float64(2), physics.material_wood()) {
+    success(ball) => { bodies = append(bodies, ball) }
+    failure(problem) => { show(problem) }
+  }
+  i = i + 1
+}
+match physics.replay(bodies, physics.earth_gravity(),
+    Float64(1) / Float64(60), true, Float64(0), 60) {
+  success(done) => show(done.checksum)
+  failure(problem) => show(problem)
+}
