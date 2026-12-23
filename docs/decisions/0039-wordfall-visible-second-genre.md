@@ -1,0 +1,24 @@
+# ADR 0039 — Wordfall visible second genre
+
+Status: accepted, implemented 1.10.0 local, device test owed.
+Date: 23 December 2026.
+
+Jason feedback on 1.9.0: engine building was not visible or
+testable in the bundled game. Standing rule: future slices
+must be visible/testable in the bundled game/APK, or
+explicitly say why not.
+
+Decision: second genre is Wordfall (`apps/wordfall/screen.tc`),
+bundled beside Emberfall. Shell page switch buttons
+(Emberfall / Wordfall) are shell UI intercepted like consent
+taps, never program input; switching stop-old-first restarts
+the session (1.7.1 lesson). Each game keeps its own save
+folder and remembered consent (`emberfall`, `wordfall`).
+
+Wordfall visibly integrates engine.tc menu/HUD/dialog words,
+game.tc particles/save/sound, falling-letter gravity, basket
+input (held left/right, drag, jump nudge), pause, lives,
+score/best. Emberfall remains accessible via switch.
+
+Deferred, untouched: 1.8.0 moving-platform speed and save
+crash (Jason deferred); 1.8.0/1.9.0 untagged.
