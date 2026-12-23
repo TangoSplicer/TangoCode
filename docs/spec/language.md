@@ -240,8 +240,15 @@ entities (`Entity`/`entity`/`entity_box`/`move_entity`/
 (`tile_at`/`tile_solid`/`tile_colour`/`tilemap_solid_at`/
 `tilemap_draw`), sound (`note`/`tune`/`sound_effect`) and
 save games (`save_text`/`save_value`/`save_game`/`load_game`,
-key=value whole numbers through `allow files`). Every stdlib
-module is example-tested in CI.
+key=value whole numbers through `allow files`), particles,
+and whole-pixel slope/platform/trigger/ray/broad-phase/
+checksum words (1.8.0). `use stdlib physics`: vectors,
+gravity/springs/friction/bounce, unit types
+(`Length`/`Mass`/`Speed`/`Acceleration`/`Force`/`Energy`,
+ADR 0037), materials, slopes, raycasts, triggers, moving
+platforms, rigid disc bodies, broad-phase and a
+deterministic replay checksum. Every stdlib module is
+example-tested in CI.
 
 ## Bounds (tested, ADR 0026)
 
