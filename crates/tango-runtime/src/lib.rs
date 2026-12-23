@@ -3286,6 +3286,7 @@ pub(crate) fn embedded_stdlib_source(name: &str) -> Option<&'static str> {
         "maths" => include_str!("../../../stdlib/maths.tc"),
         "screen" => include_str!("../../../stdlib/screen.tc"),
         "game" => include_str!("../../../stdlib/game.tc"),
+        "engine" => include_str!("../../../stdlib/engine.tc"),
         "physics" => include_str!("../../../stdlib/physics.tc"),
         "json" => include_str!("../../../stdlib/json.tc"),
         "dates" => include_str!("../../../stdlib/dates.tc"),
@@ -6208,6 +6209,154 @@ mod tests {
     }
 
     #[test]
+    fn game_engine_table() {
+        // 1.9.0 engine words: failure values, caps, cleaning,
+        // generated levels solvable with contiguous paths for
+        // 12 seeds, denied save-store access as a value.
+        let (result, lines) = run(
+            "use stdlib game\n\
+             use stdlib engine\n\
+             match engine.sprite_sheet(\"knight\", 32, 36, 65, 4) { success(sheet) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.sprite_sheet(\"\", 32, 36, 8, 4) { success(sheet) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.sprite_draw(0, 0, \"gem\", 1, false, \"\"))\n\
+             show(engine.sprite_draw(0, 0, \"gem\", 1, false, \"pink\"))\n\
+             show(engine.sprite_draw(0, 0, \"banner\", 0, true, \"\"))\n\
+             show(engine.animation_frame(engine.animation(4, 6, true), 25))\n\
+             show(engine.ping_pong_frame(1, 1, 9))\n\
+             define cam = engine.camera_follow(engine.camera_new(0, 0), 10, 10, 1600, 480, 360, 480, 100)\n\
+             show(cam.x)\n\
+             show(engine.camera_zoom(cam, 9999).zoom_percent)\n\
+             define wipe = engine.transition_start(\"a\", \"b\", \"wipe\", 10)\n\
+             show(engine.transition_draw(engine.transition_tick(wipe), 360, 480))\n\
+             show(engine.transition_scene(engine.transition_tick(engine.transition_tick(engine.transition_tick(engine.transition_tick(engine.transition_tick(wipe)))))))\n\
+             match engine.stack_pop(engine.scene_stack(\"only\")) { success(stack) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.stack_contains(engine.stack_replace(engine.scene_stack(\"a\"), \"b\"), \"b\"))\n\
+             match engine.menu_new(\"Empty\", []) { success(menu) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.menu_new(\"M\", [\"a;beep 9999\"]) { success(menu) => show(engine.menu_draw(menu, 0, 0, 200)) failure(problem) => show(problem) }\n\
+             show(engine.hud_draw(0, 3, 0, 0, 10))\n\
+             show(join(engine.wrap_text(\"abcdefghij kl\", 8), \"|\"))\n\
+             match engine.dialog_new(\"S\", \"hi\", [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\"]) { success(dialog) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.audio_volume(engine.audio_settings(200, 0 - 5, false), \"music\"))\n\
+             show(engine.sound_effect_at(\"coin\", engine.audio_settings(70, 0, false)) == \"\")\n\
+             show(engine.music_tune(\"unknown\", engine.audio_settings(70, 80, false)) == \"\")\n\
+             match engine.audio_from_save(\"tango-save-2\\nversion=2\\nmusic_volume=5\\nchecksum=1\") { success(settings) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.remap(engine.default_bindings(), \"fly\", \"f\") { success(bindings) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.swipe_direction(5, 5, 24))\n\
+             show(engine.swipe_direction(0, 0 - 80, 24))\n\
+             show(engine.pinch_zoom(0, 100, 9999))\n\
+             match engine.gamepad_read(true, true, false, true, false) { success(pad) => show(engine.gamepad_direction(pad)) failure(problem) => show(problem) }\n\
+             match engine.level_from_text(\"###\\n#.#\\n###\", 40) { success(level) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.level_from_text(\"#P.P#\", 40) { success(level) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.level_from_text(\"#P#\", 3) { success(level) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.find_path([\"#####\", \"#.#.#\", \"#####\"], 1, 1, 3, 1) { success(path) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.find_path([\"...\"], 0, 0, 9, 0) { success(path) => show(\"bad\") failure(problem) => show(problem) }\n\
+             change seeds_ok = true\n\
+             change seed = 1\n\
+             while seed <= 12 {\n\
+               match engine.generate_level(seed * 17, 14, 9, 35) {\n\
+                 success(rows) => {\n\
+                   match engine.find_path(rows, 1, 1, 12, 7) {\n\
+                     success(path) => {\n\
+                       change i = 1\n\
+                       while i < length(path) {\n\
+                         change dx = path[i].x - path[i - 1].x\n\
+                         if dx < 0 { dx = 0 - dx }\n\
+                         change dy = path[i].y - path[i - 1].y\n\
+                         if dy < 0 { dy = 0 - dy }\n\
+                         if dx + dy != 1 { seeds_ok = false }\n\
+                         i = i + 1\n\
+                       }\n\
+                     }\n\
+                     failure(problem) => { seeds_ok = false }\n\
+                   }\n\
+                 }\n\
+                 failure(problem) => { seeds_ok = false }\n\
+               }\n\
+               seed = seed + 1\n\
+             }\n\
+             show(seeds_ok)\n\
+             match engine.generate_level(1, 4, 8, 10) { success(rows) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.scatter(7, \"gem\", 3, 100, 100)[0].x == engine.scatter(7, \"gem\", 3, 100, 100)[0].x)\n\
+             change world = engine.world_new()\n\
+             match engine.world_spawn(world, \"goblin\", 10, 10, 1, 0, 1) { success(next) => { world = next } failure(problem) => show(problem) }\n\
+             world = engine.world_despawn(world, 1)\n\
+             show(length(world.actors))\n\
+             show(engine.world_draw(world, 0, 360, 0) == \"\")\n\
+             match engine.dialogue_new([engine.dialogue_node(\"a\", \"S\", \"hi\", [\"x\"], []), engine.dialogue_node(\"a\", \"S\", \"hi\", [], [])]) { success(dialogue) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.quest_new(\"Q\", 0) { success(quest) => show(\"bad\") failure(problem) => show(problem) }\n\
+             show(engine.quest_text(engine.quest_advance(match engine.quest_new(\"Gems\", 3) { success(quest) => quest failure(problem) => engine.Quest { name: \"x\", goal: 1, progress: 0, done: false } }, 1)))\n\
+             show(engine.palette_ok([\"pink\"]))\n\
+             show(engine.palette_ok([\"blue\", \"blue\"]))\n\
+             show(engine.subtitle_draw(engine.access_settings(100, false, false, false), \"coin\", 0, 0) == \"\")\n\
+             show(engine.perf_fps(engine.perf_new()))\n\
+             show(engine.perf_budget_ok(engine.perf_frame(engine.perf_new(), 16), 16))\n\
+             match engine.replay_record(engine.replay_new(1), \"\") { success(replay) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.replay_parse(\"hello\") { success(replay) => show(\"bad\") failure(problem) => show(problem) }\n\
+             match engine.audio_save(engine.audio_settings(70, 80, false), 2) { success(done) => show(\"saved\") failure(problem) => show(contains(problem, \"not allowed\")) }\n\
+             match engine.access_load(3) { success(settings) => show(\"loaded\") failure(problem) => show(contains(problem, \"not allowed\")) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let expected = [
+            "a sprite sheet holds 1 to 64 frames",
+            "a sprite sheet needs a kind name",
+            "circle 8 8 8 yellow",
+            "circle 8 8 8 blue",
+            "rect 48 0 6 100 gray;rect 0 4 48 28 red",
+            "0",
+            "0",
+            "0",
+            "400",
+            "rect 0 0 36 480 black",
+            "b",
+            "the last scene cannot be popped",
+            "true",
+            "a menu needs at least one item",
+            "rect 0 0 200 70 black;text 12 24 white M;text 12 52 yellow > a,beep 9999",
+            "text 10 25 white Score 0 Lives 3;rect 10 58 100 8 gray",
+            "abcdefgh|kl",
+            "a dialog holds at most 8 choices",
+            "100",
+            "true",
+            "true",
+            "that save is damaged",
+            "unknown action fly",
+            "none",
+            "up",
+            "400",
+            "-1",
+            "a level needs a P player spawn",
+            "a level holds exactly one P player spawn",
+            "level tiles are 4 to 128 pixels",
+            "no path reaches the goal",
+            "pathfinding ends are outside the grid",
+            "true",
+            "generated levels are 5 to 64 tiles each way",
+            "true",
+            "0",
+            "true",
+            "dialogue node a needs one target per choice",
+            "a quest goal is at least 1",
+            "Gems 1/3",
+            "false",
+            "false",
+            "true",
+            "0",
+            "true",
+            "a replay input is one short line",
+            "that is not a tango replay",
+            "true",
+            "true",
+        ];
+        assert_eq!(
+            lines,
+            expected
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn emberfall_slope_platform_trigger_level() {
         // 1.8.0 level proof: running right climbs the slope
         // hill, crosses the checkpoint trigger once, and the
@@ -6423,6 +6572,69 @@ mod tests {
                     "828907",
                     "1.0",
                     "1",
+                ],
+            ),
+            (
+                "engine.tc",
+                &[
+                    "32",
+                    "36",
+                    "rect 23 32 14 16 purple;circle 30 28 8 gray;rect 21 48 18 8 black;rect 11 34 12 3 white",
+                    "3",
+                    "true",
+                    "1",
+                    "160",
+                    "320",
+                    "340",
+                    "-1",
+                    "5",
+                    "title",
+                    "rect 0 0 360 24 black;rect 0 456 360 24 black",
+                    "paused",
+                    "1",
+                    "1",
+                    "Help",
+                    "rect 60 120 240 122 black;text 72 144 white Emberfall;text 72 172 gray   Start;text 72 198 gray   Sound;text 72 224 yellow > Help",
+                    "text 10 25 white Score 40 Lives 2;text 10 48 white Best 90;rect 10 58 100 8 gray;rect 10 58 30 8 orange",
+                    "rect 20 300 320 156 black;text 32 324 yellow Elder;text 32 350 white The banner waits beyond the goblin;text 32 372 white hill, knight.;text 32 402 yellow > Go;text 32 426 gray   Rest",
+                    "one two|three|four five",
+                    "beep 440;beep 523;beep 659;beep 523;beep 440",
+                    "true",
+                    "70",
+                    "jump",
+                    "that key already does left",
+                    "right",
+                    "150",
+                    "no gamepad is present",
+                    "8",
+                    "4",
+                    "1",
+                    "40",
+                    "200",
+                    "true",
+                    "5",
+                    "3",
+                    "#P.........#",
+                    "true",
+                    "5",
+                    "44",
+                    "1",
+                    "1",
+                    "east",
+                    "dialogue node start points at missing node missing",
+                    "Gems done",
+                    "27",
+                    "0",
+                    "text 10 440 white [coin sound]",
+                    "false",
+                    "true",
+                    "blue",
+                    "150",
+                    "18",
+                    "55",
+                    "text 10 90 yellow FPS 55 Frame 18ms Worst 20ms",
+                    "tango-replay-1\nseed=42\ndown:right\ndown:jump",
+                    "true",
                 ],
             ),
             (
