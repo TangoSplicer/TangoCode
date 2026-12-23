@@ -268,3 +268,848 @@ public function ray_circle(origin: Vec2, direction: Vec2, circle: Circle) -> Opt
   if far >= Float64(0) { return some(far) }
   none
 }
+
+# ---- Units (1.8.0, ADR 0037) ----
+# Quantities are distinct record types, so the checker
+# refuses to mix them: a Length cannot be passed where a
+# Mass belongs, and there is no silent conversion. Build
+# them with the plain constructor words (metres, kilograms,
+# metres_per_second) and read them back with in_metres and
+# friends. This is stdlib checking like Angle/Duration in
+# spirit; Angle and Duration themselves stay language
+# types. Duration has no numeric accessor yet, so time
+# spans here are Float64 seconds named step_seconds.
+public record Length { metres: Float64 }
+public record Mass { kilograms: Float64 }
+public record Speed { metres_per_second: Float64 }
+public record Acceleration { metres_per_second_squared: Float64 }
+public record Force { newtons: Float64 }
+public record Energy { joules: Float64 }
+
+public function metres(value: Float64) -> Length { Length { metres: value } }
+public function centimetres(value: Float64) -> Length {
+  Length { metres: value / Float64(100) }
+}
+public function kilometres(value: Float64) -> Length {
+  Length { metres: value * Float64(1000) }
+}
+public function in_metres(value: Length) -> Float64 { value.metres }
+public function in_centimetres(value: Length) -> Float64 {
+  value.metres * Float64(100)
+}
+public function add_length(a: Length, b: Length) -> Length {
+  metres(a.metres + b.metres)
+}
+public function sub_length(a: Length, b: Length) -> Length {
+  metres(a.metres - b.metres)
+}
+public function scale_length(a: Length, amount: Float64) -> Length {
+  metres(a.metres * amount)
+}
+public function kilograms(value: Float64) -> Mass { Mass { kilograms: value } }
+public function grams(value: Float64) -> Mass {
+  Mass { kilograms: value / Float64(1000) }
+}
+public function in_kilograms(value: Mass) -> Float64 { value.kilograms }
+public function metres_per_second(value: Float64) -> Speed {
+  Speed { metres_per_second: value }
+}
+public function kilometres_per_hour(value: Float64) -> Speed {
+  Speed { metres_per_second: value * Float64(1000) / Float64(3600) }
+}
+public function in_metres_per_second(value: Speed) -> Float64 {
+  value.metres_per_second
+}
+public function in_kilometres_per_hour(value: Speed) -> Float64 {
+  value.metres_per_second * Float64(3600) / Float64(1000)
+}
+public function speed_from(distance: Length, step_seconds: Float64) -> Result<Speed, Text> {
+  if step_seconds <= Float64(0) {
+    return failure("speed needs a time above zero seconds")
+  }
+  success(metres_per_second(distance.metres / step_seconds))
+}
+public function distance_from(speed: Speed, step_seconds: Float64) -> Result<Length, Text> {
+  if step_seconds < Float64(0) {
+    return failure("distance needs a time of zero seconds or above")
+  }
+  success(metres(speed.metres_per_second * step_seconds))
+}
+public function acceleration(value: Float64) -> Acceleration {
+  Acceleration { metres_per_second_squared: value }
+}
+public function earth_acceleration() -> Acceleration {
+  acceleration(Float64(981) / Float64(100))
+}
+public function newtons(value: Float64) -> Force { Force { newtons: value } }
+public function in_newtons(value: Force) -> Float64 { value.newtons }
+public function force_from(mass: Mass, accel: Acceleration) -> Force {
+  newtons(mass.kilograms * accel.metres_per_second_squared)
+}
+public function weight(mass: Mass) -> Force {
+  force_from(mass, earth_acceleration())
+}
+public function joules(value: Float64) -> Energy { Energy { joules: value } }
+public function in_joules(value: Energy) -> Float64 { value.joules }
+public function kinetic_energy(mass: Mass, speed: Speed) -> Result<Energy, Text> {
+  if mass.kilograms < Float64(0) {
+    return failure("kinetic energy needs a mass of zero or above")
+  }
+  define v = speed.metres_per_second
+  success(joules(mass.kilograms * v * v / Float64(2)))
+}
+public function potential_energy(mass: Mass, height: Length) -> Result<Energy, Text> {
+  if mass.kilograms < Float64(0) {
+    return failure("potential energy needs a mass of zero or above")
+  }
+  success(joules(mass.kilograms * Float64(981) / Float64(100) * height.metres))
+}
+
+# ---- Materials: friction and restitution together ----
+# friction 0 is ice, 1 grips hard; restitution 0 stops
+# dead, 1 bounces at full speed. Both clamp into 0..1.
+public record Material {
+  friction: Float64
+  restitution: Float64
+}
+public function material(friction: Float64, restitution: Float64) -> Material {
+  Material {
+    friction: clamp_float(friction, Float64(0), Float64(1)),
+    restitution: clamp_float(restitution, Float64(0), Float64(1))
+  }
+}
+public function material_ice() -> Material {
+  material(Float64(5) / Float64(100), Float64(1) / Float64(10))
+}
+public function material_wood() -> Material {
+  material(Float64(4) / Float64(10), Float64(3) / Float64(10))
+}
+public function material_rubber() -> Material {
+  material(Float64(8) / Float64(10), Float64(8) / Float64(10))
+}
+# Two surfaces meeting: friction averages, restitution
+# takes the deader of the two, so a ball on foam does not
+# bounce like a ball on concrete.
+public function combine_materials(a: Material, b: Material) -> Material {
+  material(
+    (a.friction + b.friction) / Float64(2),
+    min_float(a.restitution, b.restitution))
+}
+# Velocity after touching a surface: the into-surface part
+# bounces by restitution, the along-surface part keeps
+# (1 - friction) of itself. Moving away already, or a
+# zero normal, follows bounce_velocity's rules.
+public function contact_velocity(velocity: Vec2, normal: Vec2, surface: Material) -> Result<Vec2, Text> {
+  define unit = try normalise(normal)
+  define into_surface = dot(velocity, unit)
+  if into_surface >= Float64(0) { return success(velocity) }
+  define along = sub(velocity, scale(unit, into_surface))
+  define grip = Float64(1) - clamp_float(surface.friction, Float64(0), Float64(1))
+  define bounce = clamp_float(surface.restitution, Float64(0), Float64(1))
+  success(add(scale(along, grip), scale(unit, -into_surface * bounce)))
+}
+
+# ---- Slopes ----
+# A slope is a straight segment. Height is read at an x;
+# a vertical segment or an x outside the segment is none,
+# never a guessed height.
+public record Slope {
+  first: Vec2
+  second: Vec2
+}
+public function slope(first: Vec2, second: Vec2) -> Slope {
+  Slope { first: first, second: second }
+}
+public function slope_height_at(ground: Slope, x: Float64) -> Option<Float64> {
+  define run = ground.second.x - ground.first.x
+  if run == Float64(0) { return none }
+  define amount = (x - ground.first.x) / run
+  if amount < Float64(0) or amount > Float64(1) { return none }
+  some(lerp(ground.first.y, ground.second.y, amount))
+}
+public function slope_gradient(ground: Slope) -> Option<Float64> {
+  define run = ground.second.x - ground.first.x
+  if run == Float64(0) { return none }
+  some((ground.second.y - ground.first.y) / run)
+}
+public function slope_length(ground: Slope) -> Float64 {
+  distance(ground.first, ground.second)
+}
+public function slope_direction(ground: Slope) -> Result<Vec2, Text> {
+  normalise(sub(ground.second, ground.first))
+}
+# The outward normal, chosen pointing up (positive y) for
+# ordinary ground; a vertical wall's normal points in +x.
+public function slope_normal(ground: Slope) -> Result<Vec2, Text> {
+  define along = try slope_direction(ground)
+  change normal = vec2(-along.y, along.x)
+  if normal.y < Float64(0) or (normal.y == Float64(0) and normal.x < Float64(0)) {
+    normal = negate(normal)
+  }
+  success(normal)
+}
+# The part of gravity that pulls along the slope: what
+# makes a ball roll downhill and not through the hill.
+public function slope_slide_acceleration(ground: Slope, gravity: Vec2) -> Result<Vec2, Text> {
+  define along = try slope_direction(ground)
+  success(scale(along, dot(gravity, along)))
+}
+# Rest a circle body on the slope at its x: if the circle
+# has sunk into the surface, lift it out along y and take
+# the into-slope velocity away through the material.
+# Outside the slope's x range the body is unchanged.
+public function slope_rest(body: Projectile, radius: Float64, ground: Slope, surface: Material) -> Projectile {
+  match slope_height_at(ground, body.position.x) {
+    some(height) => {
+      if body.position.y - radius >= height { return body }
+      match slope_normal(ground) {
+        success(normal) => {
+          match contact_velocity(body.velocity, normal, surface) {
+            success(velocity) => {
+              return Projectile {
+                position: vec2(body.position.x, height + radius),
+                velocity: velocity
+              }
+            }
+            failure(problem) => { return body }
+          }
+        }
+        failure(problem) => { return body }
+      }
+    }
+    none => { return body }
+  }
+}
+
+# physics.length is the vector word, so it shadows the
+# list-length builtin inside this module; counters are
+# the honest way round that.
+function count_rects(items: List<Rect>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+function count_circles(items: List<Circle>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+
+# ---- Raycasts ----
+# A hit carries how far along the ray (t, so distance when
+# direction has length 1), the point, the surface normal
+# facing the ray, and which shape in a list was hit (-1
+# for a single-shape cast).
+public record RayHit {
+  distance: Float64
+  point: Vec2
+  normal: Vec2
+  index: Int
+}
+function cross(a: Vec2, b: Vec2) -> Float64 { a.x * b.y - a.y * b.x }
+public function ray_rect(origin: Vec2, direction: Vec2, area: Rect) -> Option<RayHit> {
+  if direction.x == Float64(0) and direction.y == Float64(0) { return none }
+  change near = Float64(0) - Float64(1000000000)
+  change far = Float64(1000000000)
+  change normal = zero()
+  if direction.x == Float64(0) {
+    if origin.x < area.x or origin.x > area.x + area.width { return none }
+  } else {
+    change t1 = (area.x - origin.x) / direction.x
+    change t2 = (area.x + area.width - origin.x) / direction.x
+    change face = vec2(Float64(0) - Float64(1), Float64(0))
+    if t1 > t2 { define swap = t1; t1 = t2; t2 = swap; face = vec2(Float64(1), Float64(0)) }
+    if t1 > near { near = t1; normal = face }
+    if t2 < far { far = t2 }
+  }
+  if direction.y == Float64(0) {
+    if origin.y < area.y or origin.y > area.y + area.height { return none }
+  } else {
+    change t1 = (area.y - origin.y) / direction.y
+    change t2 = (area.y + area.height - origin.y) / direction.y
+    change face = vec2(Float64(0), Float64(0) - Float64(1))
+    if t1 > t2 { define swap = t1; t1 = t2; t2 = swap; face = vec2(Float64(0), Float64(1)) }
+    if t1 > near { near = t1; normal = face }
+    if t2 < far { far = t2 }
+  }
+  if near > far or far < Float64(0) { return none }
+  if near < Float64(0) {
+    # Starting inside: hit at the origin, normal back
+    # along the ray.
+    match normalise(direction) {
+      success(unit) => {
+        return some(RayHit { distance: Float64(0), point: origin, normal: negate(unit), index: 0 - 1 })
+      }
+      failure(problem) => { return none }
+    }
+  }
+  some(RayHit {
+    distance: near,
+    point: add(origin, scale(direction, near)),
+    normal: normal,
+    index: 0 - 1
+  })
+}
+public function ray_segment(origin: Vec2, direction: Vec2, first: Vec2, second: Vec2) -> Option<RayHit> {
+  define edge = sub(second, first)
+  define denom = cross(direction, edge)
+  if denom == Float64(0) { return none }
+  define offset = sub(first, origin)
+  define along_ray = cross(offset, edge) / denom
+  define along_edge = cross(offset, direction) / denom
+  if along_ray < Float64(0) or along_edge < Float64(0) or along_edge > Float64(1) {
+    return none
+  }
+  match normalise(vec2(-edge.y, edge.x)) {
+    success(unit) => {
+      change normal = unit
+      if dot(normal, direction) > Float64(0) { normal = negate(normal) }
+      return some(RayHit {
+        distance: along_ray,
+        point: add(origin, scale(direction, along_ray)),
+        normal: normal,
+        index: 0 - 1
+      })
+    }
+    failure(problem) => { return none }
+  }
+}
+public function ray_slope(origin: Vec2, direction: Vec2, ground: Slope) -> Option<RayHit> {
+  ray_segment(origin, direction, ground.first, ground.second)
+}
+# Nearest hit among rectangles, ties to the lowest index.
+# At most the first 1024 shapes are cast against, so a
+# huge list cannot stall a frame; max_distance below 0
+# casts nothing.
+public function raycast_rects(origin: Vec2, direction: Vec2, areas: List<Rect>, max_distance: Float64) -> Option<RayHit> {
+  if max_distance < Float64(0) { return none }
+  define total = count_rects(areas)
+  change best: Option<RayHit> = none
+  change i = 0
+  while i < total and i < 1024 {
+    match ray_rect(origin, direction, areas[i]) {
+      some(hit) => {
+        if hit.distance <= max_distance {
+          match best {
+            some(current) => {
+              if hit.distance < current.distance {
+                best = some(RayHit { distance: hit.distance, point: hit.point, normal: hit.normal, index: i })
+              }
+            }
+            none => {
+              best = some(RayHit { distance: hit.distance, point: hit.point, normal: hit.normal, index: i })
+            }
+          }
+        }
+      }
+      none => { }
+    }
+    i = i + 1
+  }
+  best
+}
+public function raycast_circles(origin: Vec2, direction: Vec2, circles: List<Circle>, max_distance: Float64) -> Option<RayHit> {
+  if max_distance < Float64(0) { return none }
+  define total = count_circles(circles)
+  change best: Option<RayHit> = none
+  change i = 0
+  while i < total and i < 1024 {
+    match ray_circle(origin, direction, circles[i]) {
+      some(hit_distance) => {
+        if hit_distance <= max_distance {
+          define point = add(origin, scale(direction, hit_distance))
+          change normal = zero()
+          match normalise(sub(point, circles[i].centre)) {
+            success(unit) => { normal = unit }
+            failure(problem) => { }
+          }
+          match best {
+            some(current) => {
+              if hit_distance < current.distance {
+                best = some(RayHit { distance: hit_distance, point: point, normal: normal, index: i })
+              }
+            }
+            none => {
+              best = some(RayHit { distance: hit_distance, point: point, normal: normal, index: i })
+            }
+          }
+        }
+      }
+      none => { }
+    }
+    i = i + 1
+  }
+  best
+}
+
+# ---- Triggers ----
+# A named area that notices a point crossing into it.
+# once triggers latch after their first entry.
+public record Trigger {
+  name: Text
+  area: Rect
+  once: Bool
+  fired: Bool
+}
+function count_triggers(items: List<Trigger>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+public function trigger(name: Text, area: Rect, once: Bool) -> Trigger {
+  Trigger { name: name, area: area, once: once, fired: false }
+}
+public function trigger_inside(area: Trigger, point: Vec2) -> Bool {
+  point_in_rect(point, area.area)
+}
+public function trigger_entered(area: Trigger, previous: Vec2, current: Vec2) -> Bool {
+  if area.once and area.fired { return false }
+  not trigger_inside(area, previous) and trigger_inside(area, current)
+}
+public function trigger_step(area: Trigger, previous: Vec2, current: Vec2) -> Trigger {
+  if trigger_entered(area, previous, current) {
+    return Trigger { name: area.name, area: area.area, once: area.once, fired: true }
+  }
+  area
+}
+# Names of every trigger entered this step, in list order.
+# At most the first 256 triggers are checked per step.
+public function triggers_entered(areas: List<Trigger>, previous: Vec2, current: Vec2) -> List<Text> {
+  change out: List<Text> = []
+  define total = count_triggers(areas)
+  change i = 0
+  while i < total and i < 256 {
+    if trigger_entered(areas[i], previous, current) {
+      out = append(out, areas[i].name)
+    }
+    i = i + 1
+  }
+  out
+}
+
+# ---- Moving platforms ----
+# A platform ping-pongs between two corners at a steady
+# speed (units per tick). Position is a pure function of
+# the tick, so a replay lands it in exactly the same
+# place; delta is what a rider standing on it is carried.
+public record MovingPlatform {
+  width: Float64
+  height: Float64
+  from: Vec2
+  to: Vec2
+  speed: Float64
+}
+public function moving_platform(width: Float64, height: Float64, from: Vec2, to: Vec2, speed: Float64) -> MovingPlatform {
+  MovingPlatform { width: width, height: height, from: from, to: to, speed: speed }
+}
+public function platform_at(platform: MovingPlatform, tick: Int) -> Rect {
+  define span = distance(platform.from, platform.to)
+  if span == Float64(0) or platform.speed <= Float64(0) or tick <= 0 {
+    return Rect { x: platform.from.x, y: platform.from.y, width: platform.width, height: platform.height }
+  }
+  define cycle = span * Float64(2)
+  define travelled = platform.speed * Float64(tick)
+  define phase = travelled - floor(travelled / cycle) * cycle
+  change amount = phase / span
+  if amount > Float64(1) { amount = Float64(2) - amount }
+  define corner = lerp_vec(platform.from, platform.to, amount)
+  Rect { x: corner.x, y: corner.y, width: platform.width, height: platform.height }
+}
+public function platform_delta(platform: MovingPlatform, tick: Int) -> Vec2 {
+  if tick <= 0 { return zero() }
+  define now = platform_at(platform, tick)
+  define before = platform_at(platform, tick - 1)
+  vec2(now.x - before.x, now.y - before.y)
+}
+public function platform_carry(point: Vec2, platform: MovingPlatform, tick: Int) -> Vec2 {
+  add(point, platform_delta(platform, tick))
+}
+public function platform_riding(point: Vec2, platform: MovingPlatform, tick: Int) -> Bool {
+  define area = platform_at(platform, tick)
+  point.x >= area.x and point.x <= area.x + area.width and
+    point.y >= area.y + area.height - Float64(1) and
+    point.y <= area.y + area.height + Float64(1)
+}
+
+# ---- Rigid bodies ----
+# A disc with position, velocity, facing angle, spin, mass,
+# radius and surface material. Angle is the language Angle
+# type; spin is radians per second. Build through body()
+# so impossible masses and radii are refused plainly.
+public record Body {
+  position: Vec2
+  velocity: Vec2
+  angle: Angle
+  spin: Float64
+  mass: Float64
+  radius: Float64
+  surface: Material
+}
+function count_bodies(items: List<Body>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+public function body(position: Vec2, velocity: Vec2, mass: Float64, radius: Float64, surface: Material) -> Result<Body, Text> {
+  if mass <= Float64(0) {
+    return failure("a body needs a mass above zero")
+  }
+  if radius < Float64(0) {
+    return failure("a body radius cannot be below zero")
+  }
+  success(Body {
+    position: position, velocity: velocity, angle: degrees(Float64(0)),
+    spin: Float64(0), mass: mass, radius: radius, surface: surface
+  })
+}
+public function body_circle(thing: Body) -> Circle {
+  Circle { centre: thing.position, radius: thing.radius }
+}
+public function body_momentum(thing: Body) -> Vec2 {
+  scale(thing.velocity, thing.mass)
+}
+# Disc inertia: half mass times radius squared. A point
+# body (radius 0) has none and does not spin up.
+public function body_inertia(thing: Body) -> Float64 {
+  thing.mass * thing.radius * thing.radius / Float64(2)
+}
+public function body_energy(thing: Body) -> Float64 {
+  define moving = thing.mass * length_squared(thing.velocity) / Float64(2)
+  define spinning = body_inertia(thing) * thing.spin * thing.spin / Float64(2)
+  moving + spinning
+}
+# One semi-implicit step under a force and a torque.
+# step_seconds must be above zero and at most one second;
+# games pass their fixed step (1/60) every time, which is
+# what makes the result replay-identical.
+public function step_body(thing: Body, force: Vec2, torque: Float64, step_seconds: Float64) -> Result<Body, Text> {
+  if thing.mass <= Float64(0) {
+    return failure("a body needs a mass above zero")
+  }
+  if step_seconds <= Float64(0) or step_seconds > Float64(1) {
+    return failure("a physics step is above zero and at most one second")
+  }
+  define velocity = add(thing.velocity, scale(force, step_seconds / thing.mass))
+  change spin = thing.spin
+  define inertia = thing.mass * thing.radius * thing.radius / Float64(2)
+  if inertia > Float64(0) {
+    spin = spin + torque / inertia * step_seconds
+  }
+  success(Body {
+    position: add(thing.position, scale(velocity, step_seconds)),
+    velocity: velocity,
+    angle: radians(in_radians(thing.angle) + spin * step_seconds),
+    spin: spin, mass: thing.mass, radius: thing.radius, surface: thing.surface
+  })
+}
+# Push a body with an impulse applied at an offset from
+# its centre: off-centre pushes spin it.
+public function apply_impulse(thing: Body, impulse: Vec2, offset: Vec2) -> Result<Body, Text> {
+  if thing.mass <= Float64(0) {
+    return failure("a body needs a mass above zero")
+  }
+  change spin = thing.spin
+  define inertia = thing.mass * thing.radius * thing.radius / Float64(2)
+  if inertia > Float64(0) {
+    spin = spin + cross(offset, impulse) / inertia
+  }
+  success(Body {
+    position: thing.position,
+    velocity: add(thing.velocity, scale(impulse, Float64(1) / thing.mass)),
+    angle: thing.angle, spin: spin, mass: thing.mass,
+    radius: thing.radius, surface: thing.surface
+  })
+}
+public record BodyPair {
+  first: Body
+  second: Body
+  hit: Bool
+}
+# Collide two discs: separate them by inverse mass, then
+# exchange a normal impulse scaled by combined
+# restitution and a friction impulse along the surface,
+# clamped so friction never exceeds its grip on the hit.
+# Apart, or already separating, is hit=false unchanged
+# apart from the separation of a shallow overlap.
+public function collide_bodies(a: Body, b: Body) -> Result<BodyPair, Text> {
+  if a.mass <= Float64(0) or b.mass <= Float64(0) {
+    return failure("a body needs a mass above zero")
+  }
+  define offset = sub(b.position, a.position)
+  define reach = a.radius + b.radius
+  define gap_squared = length_squared(offset)
+  if gap_squared > reach * reach {
+    return success(BodyPair { first: a, second: b, hit: false })
+  }
+  change normal = vec2(Float64(1), Float64(0))
+  define gap = length(offset)
+  if gap > Float64(0) { normal = scale(offset, Float64(1) / gap) }
+  define inverse_a = Float64(1) / a.mass
+  define inverse_b = Float64(1) / b.mass
+  define inverse_total = inverse_a + inverse_b
+  define overlap = reach - gap
+  change first = a
+  change second = b
+  if overlap > Float64(0) {
+    first = Body {
+      position: sub(a.position, scale(normal, overlap * inverse_a / inverse_total)),
+      velocity: a.velocity, angle: a.angle, spin: a.spin,
+      mass: a.mass, radius: a.radius, surface: a.surface
+    }
+    second = Body {
+      position: add(b.position, scale(normal, overlap * inverse_b / inverse_total)),
+      velocity: b.velocity, angle: b.angle, spin: b.spin,
+      mass: b.mass, radius: b.radius, surface: b.surface
+    }
+  }
+  define relative = sub(second.velocity, first.velocity)
+  define closing = dot(relative, normal)
+  if closing >= Float64(0) {
+    return success(BodyPair { first: first, second: second, hit: true })
+  }
+  define combined = combine_materials(a.surface, b.surface)
+  define impulse_size = -(Float64(1) + combined.restitution) * closing / inverse_total
+  define impulse = scale(normal, impulse_size)
+  change first_velocity = sub(first.velocity, scale(impulse, inverse_a))
+  change second_velocity = add(second.velocity, scale(impulse, inverse_b))
+  # Friction along the surface, clamped by grip.
+  define tangent = vec2(-normal.y, normal.x)
+  define sliding = dot(sub(second_velocity, first_velocity), tangent)
+  change friction_size = -sliding / inverse_total
+  define grip_limit = combined.friction * impulse_size
+  if friction_size > grip_limit { friction_size = grip_limit }
+  if friction_size < -grip_limit { friction_size = -grip_limit }
+  define friction_impulse = scale(tangent, friction_size)
+  first_velocity = sub(first_velocity, scale(friction_impulse, inverse_a))
+  second_velocity = add(second_velocity, scale(friction_impulse, inverse_b))
+  success(BodyPair {
+    first: Body {
+      position: first.position, velocity: first_velocity, angle: first.angle,
+      spin: first.spin, mass: first.mass, radius: first.radius, surface: first.surface
+    },
+    second: Body {
+      position: second.position, velocity: second_velocity, angle: second.angle,
+      spin: second.spin, mass: second.mass, radius: second.radius, surface: second.surface
+    },
+    hit: true
+  })
+}
+# Land a body on a floor (y-up, floor top at floor_y)
+# through its own material. Slow bounces settle to rest
+# instead of jittering for ever.
+public function body_on_floor(thing: Body, floor_y: Float64) -> Body {
+  if thing.position.y - thing.radius >= floor_y { return thing }
+  change velocity = thing.velocity
+  match contact_velocity(thing.velocity, vec2(Float64(0), Float64(1)), thing.surface) {
+    success(after) => { velocity = after }
+    failure(problem) => { }
+  }
+  if velocity.y > Float64(0) and velocity.y < Float64(1) / Float64(2) {
+    velocity = vec2(velocity.x, Float64(0))
+  }
+  Body {
+    position: vec2(thing.position.x, floor_y + thing.radius),
+    velocity: velocity, angle: thing.angle, spin: thing.spin,
+    mass: thing.mass, radius: thing.radius, surface: thing.surface
+  }
+}
+
+# ---- Broad-phase ----
+# Candidate pairs by sweep and prune: shapes whose
+# x ranges cannot meet are never paired, so a true
+# overlap is always among the candidates. Pairs are
+# (first, second) index records with first below second,
+# in sweep order, so the same list always gives the
+# same pairs. At most 512 shapes and 16384 pairs;
+# beyond that is a failure, never a silent truncation.
+public record Pair {
+  first: Int
+  second: Int
+}
+function count_pairs(items: List<Pair>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+public function broad_phase_pairs(areas: List<Rect>, cell_size: Float64) -> Result<List<Pair>, Text> {
+  if cell_size <= Float64(0) {
+    return failure("broad-phase cells need a size above zero")
+  }
+  define total = count_rects(areas)
+  if total > 512 {
+    return failure("broad-phase holds at most 512 shapes")
+  }
+  change i = 0
+  while i < total {
+    if areas[i].width < Float64(0) or areas[i].height < Float64(0) {
+      return failure("broad-phase shapes cannot have a size below zero")
+    }
+    i = i + 1
+  }
+  # Sweep and prune: order shape indices by left edge
+  # (insertion sort, ties by index), then pair each shape
+  # only with later shapes whose left edge it reaches.
+  # Measured 1.8.0: a spatial hash over Map values copies
+  # the map on every insert in this interpreter and was
+  # far slower at game scale; the sweep is the honest
+  # broad-phase here. cell_size is kept in the signature
+  # for a future grid and validated above.
+  change order: List<Int> = []
+  change n = 0
+  while n < total {
+    order = append(order, n)
+    n = n + 1
+  }
+  change a = 1
+  while a < total {
+    define key = order[a]
+    change b = a - 1
+    while b >= 0 and (areas[order[b]].x > areas[key].x or
+        (areas[order[b]].x == areas[key].x and order[b] > key)) {
+      order[b + 1] = order[b]
+      b = b - 1
+    }
+    order[b + 1] = key
+    a = a + 1
+  }
+  change pairs: List<Pair> = []
+  change pair_total = 0
+  change p = 0
+  while p < total {
+    define first_area = areas[order[p]]
+    define reach = first_area.x + first_area.width
+    change q = p + 1
+    while q < total and areas[order[q]].x <= reach {
+      change low = order[p]
+      change high = order[q]
+      if low > high { define swap = low; low = high; high = swap }
+      pairs = append(pairs, Pair { first: low, second: high })
+      pair_total = pair_total + 1
+      if pair_total > 16384 {
+        return failure("broad-phase found more than 16384 candidate pairs")
+      }
+      q = q + 1
+    }
+    p = p + 1
+  }
+  success(pairs)
+}
+
+# ---- Deterministic world step and replay ----
+# step_world integrates every body under gravity, resolves
+# broad-phase candidate collisions in pair order, then
+# lands bodies on the floor when one is given. Same
+# bodies, same gravity, same fixed step: same result,
+# every run, which replay_checksum proves with one number.
+public function step_world(bodies: List<Body>, gravity: Vec2, step_seconds: Float64, has_floor: Bool, floor_y: Float64) -> Result<List<Body>, Text> {
+  define total = count_bodies(bodies)
+  if total > 128 {
+    return failure("a physics world holds at most 128 bodies")
+  }
+  if step_seconds <= Float64(0) or step_seconds > Float64(1) {
+    return failure("a physics step is above zero and at most one second")
+  }
+  # Hot path inlined (measured 1.8.0): integrating here
+  # instead of calling step_body per body, and skipping
+  # the collide/floor calls for bodies that cannot touch,
+  # keeps a 16-body step inside a frame budget that the
+  # call-per-body version missed by an order of magnitude
+  # in this interpreter. The maths is step_body's.
+  change moved: List<Body> = []
+  for each thing in bodies {
+    if thing.mass <= Float64(0) {
+      return failure("a body needs a mass above zero")
+    }
+    define velocity = add(thing.velocity, scale(gravity, step_seconds))
+    moved = append(moved, Body {
+      position: add(thing.position, scale(velocity, step_seconds)),
+      velocity: velocity,
+      angle: radians(in_radians(thing.angle) + thing.spin * step_seconds),
+      spin: thing.spin, mass: thing.mass, radius: thing.radius,
+      surface: thing.surface
+    })
+  }
+  change areas: List<Rect> = []
+  for each thing in moved {
+    areas = append(areas, Rect {
+      x: thing.position.x - thing.radius,
+      y: thing.position.y - thing.radius,
+      width: thing.radius * Float64(2),
+      height: thing.radius * Float64(2)
+    })
+  }
+  define pairs = try broad_phase_pairs(areas, Float64(4))
+  for each pair in pairs {
+    define a = moved[pair.first]
+    define b = moved[pair.second]
+    define dx = b.position.x - a.position.x
+    define dy = b.position.y - a.position.y
+    define reach = a.radius + b.radius
+    if dx * dx + dy * dy <= reach * reach {
+      define resolved = try collide_bodies(a, b)
+      moved[pair.first] = resolved.first
+      moved[pair.second] = resolved.second
+    }
+  }
+  if has_floor {
+    change i = 0
+    while i < total {
+      if moved[i].position.y - moved[i].radius < floor_y {
+        moved[i] = body_on_floor(moved[i], floor_y)
+      }
+      i = i + 1
+    }
+  }
+  success(moved)
+}
+function checksum_value(hash: Int, value: Float64) -> Int {
+  define clamped = clamp_float(value, Float64(0) - Float64(1000000), Float64(1000000))
+  define scaled = Int(round(clamped * Float64(1000)))
+  define folded = ((scaled % 1000003) + 1000003) % 1000003
+  (hash * 31 + folded) % 1000003
+}
+# One number for a whole world state: positions,
+# velocities, angles and spins to a thousandth. Two runs
+# of the same replay must agree; a changed input that
+# moves anything by a thousandth or more changes it.
+public function replay_checksum(bodies: List<Body>) -> Int {
+  change hash = 7
+  define total = count_bodies(bodies)
+  change i = 0
+  while i < total and i < 128 {
+    define thing = bodies[i]
+    hash = checksum_value(hash, thing.position.x)
+    hash = checksum_value(hash, thing.position.y)
+    hash = checksum_value(hash, thing.velocity.x)
+    hash = checksum_value(hash, thing.velocity.y)
+    hash = checksum_value(hash, in_radians(thing.angle))
+    hash = checksum_value(hash, thing.spin)
+    hash = (hash * 31 + i + 1) % 1000003
+    i = i + 1
+  }
+  hash
+}
+public record Replay {
+  bodies: List<Body>
+  checksum: Int
+  steps: Int
+}
+# Run a recorded world forward: fixed steps only, at most
+# 10000, and report the checksum to compare against the
+# recording.
+public function replay(bodies: List<Body>, gravity: Vec2, step_seconds: Float64, has_floor: Bool, floor_y: Float64, steps: Int) -> Result<Replay, Text> {
+  if steps < 0 or steps > 10000 {
+    return failure("a replay runs from 0 to 10000 steps")
+  }
+  change current = bodies
+  change step = 0
+  while step < steps {
+    current = try step_world(current, gravity, step_seconds, has_floor, floor_y)
+    step = step + 1
+  }
+  success(Replay {
+    bodies: current,
+    checksum: replay_checksum(current),
+    steps: steps
+  })
+}

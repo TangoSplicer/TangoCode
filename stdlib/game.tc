@@ -625,3 +625,275 @@ public function load_from_slot(slot: Int) -> Result<Text, Text> {
     }
   }
 }
+
+# ---- Slopes, moving platforms, triggers (1.8.0) ----
+# Whole-pixel versions of the physics words, for games
+# that run on Int positions: one call, no Float64, no
+# list building in the per-frame path. Precise Float64
+# physics (rigid bodies, raycasts, units) is stdlib
+# physics; these are the cheap game-feel versions.
+public record Slope {
+  x1: Int
+  y1: Int
+  x2: Int
+  y2: Int
+}
+public function slope(x1: Int, y1: Int, x2: Int, y2: Int) -> Slope {
+  Slope { x1: x1, y1: y1, x2: x2, y2: y2 }
+}
+# Surface y at x, or none outside the slope or on a
+# vertical one. Interpolation is whole-pixel: the surface
+# moves in steps a player can stand on, never fractions.
+public function slope_top_at(ground: Slope, x: Int) -> Option<Int> {
+  change low = ground.x1
+  change high = ground.x2
+  if low > high { low = ground.x2; high = ground.x1 }
+  if x < low or x > high or ground.x1 == ground.x2 { return none }
+  define run = ground.x2 - ground.x1
+  define rise = ground.y2 - ground.y1
+  define along = x - ground.x1
+  define scaled = rise * along
+  some(ground.y1 + Int((scaled - scaled % run) / run))
+}
+# Stepped drawing: one rectangle per 60 pixels of run,
+# only the steps inside the view, at most 32 rectangles.
+public function slope_draw(ground: Slope, camera: Int, view_width: Int, colour: Text) -> Text {
+  change out = ""
+  change drawn = 0
+  change x = ground.x1
+  change step = 60
+  if ground.x2 < ground.x1 { step = 0 - 60 }
+  while drawn < 32 {
+    match slope_top_at(ground, x) {
+      some(top) => {
+        define sx = x - camera
+        if sx > 0 - 60 and sx < view_width {
+          if out != "" { out = out + ";" }
+          out = out + "rect {sx} {top} 60 12 {colour}"
+          drawn = drawn + 1
+        }
+      }
+      none => { return out }
+    }
+    if x == ground.x2 { return out }
+    x = x + step
+    if step > 0 and x > ground.x2 { x = ground.x2 }
+    if step < 0 and x < ground.x2 { x = ground.x2 }
+  }
+  out
+}
+
+# A platform ping-ponging between two corners at a steady
+# pixels-per-tick speed. Position is a pure function of
+# the tick, so replays and tests land it identically.
+public record Platform {
+  width: Int
+  height: Int
+  from_x: Int
+  from_y: Int
+  to_x: Int
+  to_y: Int
+  speed: Int
+}
+public function moving_platform(width: Int, height: Int, from_x: Int, from_y: Int, to_x: Int, to_y: Int, speed: Int) -> Platform {
+  Platform {
+    width: width, height: height, from_x: from_x, from_y: from_y,
+    to_x: to_x, to_y: to_y, speed: speed
+  }
+}
+function platform_span(platform: Platform) -> Int {
+  change dx = platform.to_x - platform.from_x
+  if dx < 0 { dx = 0 - dx }
+  change dy = platform.to_y - platform.from_y
+  if dy < 0 { dy = 0 - dy }
+  if dx > dy { return dx }
+  dy
+}
+public function platform_at(platform: Platform, tick: Int) -> Box {
+  define span = platform_span(platform)
+  if span == 0 or platform.speed <= 0 or tick <= 0 {
+    return box(platform.from_x, platform.from_y, platform.width, platform.height)
+  }
+  define cycle = span * 2
+  change phase = (platform.speed * tick) % cycle
+  if phase > span { phase = cycle - phase }
+  define scaled_x = (platform.to_x - platform.from_x) * phase
+  define scaled_y = (platform.to_y - platform.from_y) * phase
+  box(
+    platform.from_x + Int((scaled_x - scaled_x % span) / span),
+    platform.from_y + Int((scaled_y - scaled_y % span) / span),
+    platform.width, platform.height)
+}
+public record Move {
+  x: Int
+  y: Int
+}
+# How far the platform moved arriving at this tick: what
+# a rider standing on it is carried by.
+public function platform_delta(platform: Platform, tick: Int) -> Move {
+  if tick <= 0 { return Move { x: 0, y: 0 } }
+  define now = platform_at(platform, tick)
+  define before = platform_at(platform, tick - 1)
+  Move { x: now.x - before.x, y: now.y - before.y }
+}
+public function platform_carry(rider: Box, platform: Platform, tick: Int) -> Box {
+  define delta = platform_delta(platform, tick)
+  box(rider.x + delta.x, rider.y + delta.y, rider.width, rider.height)
+}
+# Standing on top: feet within a pixel of the platform
+# top and overlapping it sideways.
+public function platform_riding(rider: Box, platform: Platform, tick: Int) -> Bool {
+  define area = platform_at(platform, tick)
+  define feet = rider.y + rider.height
+  rider.x + rider.width > area.x and rider.x < area.x + area.width and
+    feet >= area.y - 1 and feet <= area.y + 1
+}
+
+# A named area that notices a box crossing into it.
+public record Trigger {
+  name: Text
+  area: Box
+  once: Bool
+  fired: Bool
+}
+public function trigger(name: Text, area: Box, once: Bool) -> Trigger {
+  Trigger { name: name, area: area, once: once, fired: false }
+}
+public function trigger_entered(area: Trigger, previous: Box, current: Box) -> Bool {
+  if area.once and area.fired { return false }
+  not overlaps(previous, area.area) and overlaps(current, area.area)
+}
+public function trigger_step(area: Trigger, previous: Box, current: Box) -> Trigger {
+  if trigger_entered(area, previous, current) {
+    return Trigger { name: area.name, area: area.area, once: area.once, fired: true }
+  }
+  area
+}
+public function triggers_entered(areas: List<Trigger>, previous: Box, current: Box) -> List<Text> {
+  change out: List<Text> = []
+  change i = 0
+  while i < length(areas) and i < 64 {
+    if trigger_entered(areas[i], previous, current) {
+      out = append(out, areas[i].name)
+    }
+    i = i + 1
+  }
+  out
+}
+
+# Pixel-step raycast for line-of-sight checks: steps one
+# pixel at a time along the direction signs (diagonals
+# step both axes), giving the step count that first lands
+# inside the box, or none within max_steps (capped 2000).
+# Precise ray geometry is physics.ray_rect.
+public function ray_box(x: Int, y: Int, dx: Int, dy: Int, area: Box, max_steps: Int) -> Option<Int> {
+  change step_x = clamp_value(dx, 0 - 1, 1)
+  change step_y = clamp_value(dy, 0 - 1, 1)
+  if step_x == 0 and step_y == 0 { return none }
+  define limit = clamp_value(max_steps, 0, 2000)
+  change px = x
+  change py = y
+  change steps = 0
+  while steps <= limit {
+    if contains_point(area, px, py) { return some(steps) }
+    px = px + step_x
+    py = py + step_y
+    steps = steps + 1
+  }
+  none
+}
+
+# Friction and bounce in whole pixels: friction removes
+# that many pixels per step from a velocity without
+# reversing it; restitution is a percent (0..100).
+public function slide_velocity(velocity: Int, friction: Int) -> Int {
+  if friction <= 0 { return velocity }
+  if velocity > 0 {
+    if velocity <= friction { return 0 }
+    return velocity - friction
+  }
+  if velocity < 0 {
+    if velocity >= 0 - friction { return 0 }
+    return velocity + friction
+  }
+  0
+}
+public function bounce_velocity(velocity: Int, restitution_percent: Int) -> Int {
+  define percent = clamp_value(restitution_percent, 0, 100)
+  define scaled = velocity * percent
+  0 - Int((scaled - scaled % 100) / 100)
+}
+
+# Broad-phase candidate pairs over boxes on a grid, same
+# contract as physics.broad_phase_pairs: first below
+# second, found scanning once, at most 256 boxes.
+public record Pair {
+  first: Int
+  second: Int
+}
+public function broad_phase_pairs(boxes: List<Box>, cell_size: Int) -> Result<List<Pair>, Text> {
+  if cell_size <= 0 {
+    return failure("broad-phase cells need a size above zero")
+  }
+  if length(boxes) > 256 {
+    return failure("broad-phase holds at most 256 boxes")
+  }
+  change i = 0
+  while i < length(boxes) {
+    if boxes[i].width < 0 or boxes[i].height < 0 {
+      return failure("broad-phase boxes cannot have a size below zero")
+    }
+    i = i + 1
+  }
+  # Sweep and prune by left edge, as in physics: measured
+  # far cheaper than a Map spatial hash in this
+  # interpreter at game scale. cell_size is validated and
+  # kept for a future grid.
+  change order: List<Int> = []
+  change n = 0
+  while n < length(boxes) {
+    order = append(order, n)
+    n = n + 1
+  }
+  change a = 1
+  while a < length(order) {
+    define key = order[a]
+    change b = a - 1
+    while b >= 0 and (boxes[order[b]].x > boxes[key].x or
+        (boxes[order[b]].x == boxes[key].x and order[b] > key)) {
+      order[b + 1] = order[b]
+      b = b - 1
+    }
+    order[b + 1] = key
+    a = a + 1
+  }
+  change pairs: List<Pair> = []
+  change p = 0
+  while p < length(order) {
+    define reach = boxes[order[p]].x + boxes[order[p]].width
+    change q = p + 1
+    while q < length(order) and boxes[order[q]].x <= reach {
+      change low = order[p]
+      change high = order[q]
+      if low > high { define swap = low; low = high; high = swap }
+      pairs = append(pairs, Pair { first: low, second: high })
+      q = q + 1
+    }
+    p = p + 1
+  }
+  success(pairs)
+}
+
+# Deterministic replay checksum over whole-number state
+# (positions, score, tick): same recorded inputs stepped
+# the same way must give the same number.
+public function state_checksum(values: List<Int>) -> Int {
+  change hash = 7
+  change i = 0
+  while i < length(values) and i < 1024 {
+    define folded = ((values[i] % 1000003) + 1000003) % 1000003
+    hash = (hash * 31 + folded) % 1000003
+    i = i + 1
+  }
+  hash
+}
