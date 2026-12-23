@@ -5337,8 +5337,13 @@ change rt_env_len = 0
 change rt_scope_depth = 0
 change rt_global_names: List<Text> = []
 change rt_global_values: List<Int> = []
+# Name -> position index (1.8.0 frame budget): global
+# lookup/assign were linear scans, so every stdlib word
+# added taxed every later global access in a game loop.
+change rt_global_index: Map<Text, Int> = {}
 change rt_fn_names: List<Text> = []
 change rt_fn_at: List<Int> = []
+change rt_fn_index_map: Map<Text, Int> = {}
 change rt_depth = 0
 change rt_fuel = 0
 change rt_flow = "normal"
@@ -6361,14 +6366,10 @@ function rt_lookup_env(name: Text) -> Int {
 }
 
 function rt_lookup_global(name: Text) -> Int {
-  change i = 0
-  while i < length(rt_global_names) {
-    if rt_global_names[i] == name {
-      return rt_global_values[i]
-    }
-    i = i + 1
+  match rt_global_index[name] {
+    success(at) => { return rt_global_values[at] }
+    failure(problem) => { return -1 }
   }
-  -1
 }
 
 function rt_lookup(name: Text) -> Int {
@@ -6380,18 +6381,13 @@ function rt_lookup(name: Text) -> Int {
 }
 
 function rt_global_define(name: Text, id: Int) -> Unit {
-  change i = 0
-  change done = false
-  while i < length(rt_global_names) and not done {
-    if rt_global_names[i] == name {
-      rt_global_values[i] = id
-      done = true
+  match rt_global_index[name] {
+    success(at) => { rt_global_values[at] = id }
+    failure(problem) => {
+      rt_global_index = put(rt_global_index, name, length(rt_global_names))
+      rt_global_names = append(rt_global_names, name)
+      rt_global_values = append(rt_global_values, id)
     }
-    i = i + 1
-  }
-  if not done {
-    rt_global_names = append(rt_global_names, name)
-    rt_global_values = append(rt_global_values, id)
   }
 }
 
@@ -6444,9 +6440,8 @@ function rt_assign(name: Text, id: Int) -> Unit {
     i = i - 1
   }
   if not done {
-    change j = 0
-    while j < length(rt_global_names) and not done {
-      if rt_global_names[j] == name {
+    match rt_global_index[name] {
+      success(j) => {
         change stored = id
         if rt_kind(rt_global_values[j]) == "dec" and rt_kind(id) == "int" {
           stored = rt_dec_value(rt_payload(id) + ":0")
@@ -6455,9 +6450,8 @@ function rt_assign(name: Text, id: Int) -> Unit {
           stored = rt_float_value(rt_as_float(id))
         }
         rt_global_values[j] = stored
-        done = true
       }
-      j = j + 1
+      failure(problem) => { }
     }
   }
 }
@@ -6488,26 +6482,22 @@ function rt_rebind_kind(name: Text, kind: Text, id: Int) -> Unit {
     i = i - 1
   }
   if not done {
-    change j = 0
-    while j < length(rt_global_names) and not done {
-      if rt_global_names[j] == name and rt_kind(rt_global_values[j]) == kind {
-        rt_global_values[j] = id
-        done = true
+    match rt_global_index[name] {
+      success(j) => {
+        if rt_kind(rt_global_values[j]) == kind {
+          rt_global_values[j] = id
+        }
       }
-      j = j + 1
+      failure(problem) => { }
     }
   }
 }
 
 function rt_fn_index(name: Text) -> Int {
-  change i = 0
-  while i < length(rt_fn_names) {
-    if rt_fn_names[i] == name {
-      return i
-    }
-    i = i + 1
+  match rt_fn_index_map[name] {
+    success(at) => { return at }
+    failure(problem) => { return -1 }
   }
-  -1
 }
 
 # Display, with a character budget so a shared, repeatedly
@@ -9820,26 +9810,23 @@ function rt_init(ast: Text) -> List<Int> {
         params = append(params, param_name(param_at))
         types = append(types, param_type_name(param_at))
       }
-      change i = 0
-      change done = false
-      while i < length(rt_fn_names) and not done {
-        if rt_fn_names[i] == name {
+      match rt_fn_index_map[name] {
+        success(i) => {
           rt_fn_at[i] = statement_at
           rt_fn_params[i] = params
           rt_fn_types[i] = types
           rt_fn_return[i] = rt_cached_atom(children[2])
           rt_fn_body[i] = children[3]
-          done = true
         }
-        i = i + 1
-      }
-      if not done {
-        rt_fn_names = append(rt_fn_names, name)
-        rt_fn_at = append(rt_fn_at, statement_at)
-        rt_fn_params = append(rt_fn_params, params)
-        rt_fn_types = append(rt_fn_types, types)
-        rt_fn_return = append(rt_fn_return, rt_cached_atom(children[2]))
-        rt_fn_body = append(rt_fn_body, children[3])
+        failure(problem) => {
+          rt_fn_index_map = put(rt_fn_index_map, name, length(rt_fn_names))
+          rt_fn_names = append(rt_fn_names, name)
+          rt_fn_at = append(rt_fn_at, statement_at)
+          rt_fn_params = append(rt_fn_params, params)
+          rt_fn_types = append(rt_fn_types, types)
+          rt_fn_return = append(rt_fn_return, rt_cached_atom(children[2]))
+          rt_fn_body = append(rt_fn_body, children[3])
+        }
       }
     }
   }
