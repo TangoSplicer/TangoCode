@@ -242,6 +242,7 @@ jobs:
           grep -q "nativeTap" /tmp/dex-strings.txt
           strings shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so > /tmp/so-strings.txt
           grep -q "Emberfall" /tmp/so-strings.txt
+          grep -q "Wordfall" /tmp/so-strings.txt || { echo "APK missing Wordfall"; exit 1; }
           grep -q "canvas id=game" /tmp/so-strings.txt
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
