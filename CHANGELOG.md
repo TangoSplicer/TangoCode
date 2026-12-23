@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.10.0 — Wordfall visible second genre (local, not pushed/tagged)
+
+- New bundled word game `apps/wordfall/screen.tc`, visible
+  in the APK beside Emberfall via shell switch buttons
+  (Emberfall / Wordfall); each game own save folder/consent.
+  Falling letters, basket catch, spell target words, decoys,
+  lives/score/best, pause, particles, sound; engine menu/
+  HUD/dialog words integrated visibly (ADR 0039).
+- Standing rule from Jason 1.9.0 feedback: slices visible/
+  testable in bundled game/APK or explicitly say why not.
+
 ## 1.9.0 — Reusable game engine (local, not pushed/tagged)
 
 - New opt-in `stdlib/engine.tc` (all TangoCode, over
