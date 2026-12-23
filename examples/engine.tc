@@ -1,0 +1,217 @@
+# Engine words (1.9.0): sprites, camera, scenes, UI,
+# audio, input, levels, actors, pathfinding, generation,
+# dialogue, accessibility, performance and replay —
+# without a canvas. Importing engine is opt-in, so games
+# that only need stdlib game pay nothing for it.
+use stdlib game
+use stdlib engine
+
+match engine.sprite_sheet("knight", 32, 36, 8, 4) {
+  success(sheet) => {
+    show(engine.sheet_frame_origin(sheet, 5).x)
+    show(engine.sheet_frame_origin(sheet, 5).y)
+    show(engine.sheet_draw(sheet, 10, 20, engine.animation(8, 6, true), 13, true, "purple"))
+  }
+  failure(problem) => show(problem)
+}
+show(engine.animation_frame(engine.animation(4, 6, false), 100))
+show(engine.animation_done(engine.animation(4, 6, false), 24))
+show(engine.ping_pong_frame(4, 1, 5))
+
+change cam = engine.camera_new(0, 0)
+cam = engine.camera_follow(cam, 500, 240, 1600, 480, 360, 480, 50)
+show(cam.x)
+cam = engine.camera_zoom(cam, 200)
+show(engine.world_to_screen_x(cam, 320))
+show(engine.screen_to_world_x(cam, 360))
+cam = engine.camera_shake(cam, 6)
+cam = engine.camera_tick(cam)
+show(engine.camera_shake_offset(cam).x)
+define fade = engine.transition_tick(engine.transition_start("title", "playing", "fade", 20))
+show(engine.transition_progress(fade))
+show(engine.transition_scene(fade))
+show(engine.transition_draw(fade, 360, 480))
+
+change stack = engine.scene_stack("playing")
+match engine.stack_push(stack, "paused") {
+  success(pushed) => { stack = pushed }
+  failure(problem) => show(problem)
+}
+stack = engine.stack_tick(stack)
+match engine.stack_top(stack) {
+  some(name) => show(name)
+  none => show("empty")
+}
+show(engine.stack_top_tick(stack))
+match engine.stack_pop(stack) {
+  success(popped) => { stack = popped }
+  failure(problem) => show(problem)
+}
+show(engine.stack_depth(stack))
+
+match engine.menu_new("Emberfall", ["Start", "Sound", "Help"]) {
+  success(menu) => {
+    define moved = engine.menu_move(menu, 0 - 1)
+    match engine.menu_selected(moved) {
+      some(item) => show(item)
+      none => show("none")
+    }
+    show(engine.menu_draw(moved, 60, 120, 240))
+  }
+  failure(problem) => show(problem)
+}
+show(engine.hud_draw(40, 2, 90, 3, 10))
+match engine.dialog_new("Elder", "The banner waits beyond the goblin hill, knight.", ["Go", "Rest"]) {
+  success(dialog) => show(engine.dialog_draw(dialog, 20, 300, 320))
+  failure(problem) => show(problem)
+}
+show(join(engine.wrap_text("one two three four five", 9), "|"))
+
+define audio = engine.audio_settings(70, 80, false)
+show(engine.music_tune("ember", audio))
+show(engine.music_tune("ember", engine.audio_toggle_mute(audio)) == "")
+match engine.audio_save_text(audio) {
+  success(saved) => {
+    match engine.audio_from_save(saved) {
+      success(loaded) => show(loaded.music_volume)
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+
+match engine.remap(engine.default_bindings(), "jump", "space") {
+  success(bindings) => {
+    match engine.action_for_key(bindings, "space") {
+      some(action) => show(action)
+      none => show("none")
+    }
+  }
+  failure(problem) => show(problem)
+}
+match engine.remap(engine.default_bindings(), "jump", "left") {
+  success(bindings) => show("remapped")
+  failure(problem) => show(problem)
+}
+show(engine.swipe_direction(80, 10, 24))
+show(engine.pinch_zoom(100, 150, 100))
+match engine.gamepad_read(false, false, false, false, false) {
+  success(pad) => show(engine.gamepad_direction(pad))
+  failure(problem) => show(problem)
+}
+
+define level_text = "########\n#P..*..#\n#.##.C.#\n#..E..F#\n########"
+match engine.level_from_text(level_text, 40) {
+  success(level) => {
+    show(level.width)
+    show(length(level.spawns))
+    show(length(level.checkpoints))
+    match engine.level_spawn(level, "player") {
+      some(spawn) => show(spawn.x)
+      none => show("no player")
+    }
+    match engine.checkpoint_reached(level, game.box(200, 80, 24, 36)) {
+      some(index) => show(engine.respawn_point(level, index).x)
+      none => show("no checkpoint")
+    }
+    show(engine.level_solid_at(level, 0, 0))
+  }
+  failure(problem) => show(problem)
+}
+match engine.find_path(["#####", "#...#", "#.#.#", "#...#", "#####"], 1, 1, 3, 3) {
+  success(path) => {
+    show(length(path))
+    match engine.path_next(path, length(path) - 1) {
+      some(step) => show(step.x)
+      none => show("none")
+    }
+  }
+  failure(problem) => show(problem)
+}
+match engine.generate_level(42, 12, 8, 25) {
+  success(rows) => {
+    show(rows[1])
+    match engine.find_path(rows, 1, 1, 10, 6) {
+      success(path) => show(length(path) > 0)
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+show(length(engine.scatter(7, "gem", 5, 360, 480)))
+
+change world = engine.world_new()
+match engine.world_spawn(world, "knight", 40, 364, 4, 0, 3) {
+  success(next) => { world = next }
+  failure(problem) => show(problem)
+}
+match engine.world_spawn(world, "goblin", 200, 368, 0 - 2, 0, 2) {
+  success(next) => { world = next }
+  failure(problem) => show(problem)
+}
+world = engine.world_tag(world, 2, "enemy")
+world = engine.world_step(world)
+match engine.world_get(world, 1) {
+  some(actor) => show(actor.x)
+  none => show("gone")
+}
+show(length(engine.world_with_tag(world, "enemy")))
+world = engine.world_hurt(world, 2, 2)
+show(engine.world_count_active(world))
+
+match engine.dialogue_new([engine.dialogue_node("start", "Elder", "Go east.", ["Go", "Stay"], ["east", ""]), engine.dialogue_node("east", "Elder", "Well done.", [], [])]) {
+  success(dialogue) => {
+    match engine.dialogue_next(dialogue, "start", 0) {
+      success(next) => show(next)
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+match engine.dialogue_new([engine.dialogue_node("start", "Elder", "Go.", ["Go"], ["missing"])]) {
+  success(dialogue) => show("checked")
+  failure(problem) => show(problem)
+}
+match engine.quest_new("Gems", 3) {
+  success(quest) => show(engine.quest_text(engine.quest_advance(quest, 3)))
+  failure(problem) => show(problem)
+}
+
+define access = engine.access_settings(150, true, true, false)
+show(engine.scaled_text_size(access, 18))
+show(engine.motion_amount(access, 12))
+show(engine.subtitle_draw(access, "coin", 10, 440))
+show(engine.palette_ok(["red", "green", "white"]))
+show(engine.palette_ok(engine.safe_palette()))
+show(engine.colour_blind_safe("green"))
+match engine.access_save_text(access) {
+  success(saved) => {
+    match engine.access_from_save(saved) {
+      success(loaded) => show(loaded.text_scale_percent)
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+
+change perf = engine.perf_new()
+perf = engine.perf_frame(perf, 16)
+perf = engine.perf_frame(perf, 20)
+show(engine.perf_average_ms(perf))
+show(engine.perf_fps(perf))
+show(engine.perf_overlay_draw(perf, 10, 90))
+
+change replay = engine.replay_new(42)
+match engine.replay_record(replay, "down:right") {
+  success(next) => { replay = next }
+  failure(problem) => show(problem)
+}
+match engine.replay_record(replay, "down:jump") {
+  success(next) => { replay = next }
+  failure(problem) => show(problem)
+}
+show(engine.replay_text(replay))
+match engine.replay_parse(engine.replay_text(replay)) {
+  success(parsed) => show(engine.replay_checksum(parsed) == engine.replay_checksum(replay))
+  failure(problem) => show(problem)
+}
