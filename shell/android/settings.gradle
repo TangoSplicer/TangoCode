@@ -1,4 +1,25 @@
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+// Plugin resolution (CI #635): resolve both plugins from
+// their implementation modules on google()/mavenCentral()
+// instead of plugin-portal marker artifacts. The Kotlin
+// 1.9.24 marker lookup failed in CI ("plugin not found in
+// any of the following sources") although the version exists
+// and the same build resolved in CI #624 — the portal marker
+// is an extra moving part this build does not need.
+// Versions stay pinned in the root build.gradle plugins
+// block; only the module each id maps to is fixed here.
+pluginManagement {
+    repositories { google(); mavenCentral() }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == 'com.android.application') {
+                useModule("com.android.tools.build:gradle:${requested.version}")
+            }
+            if (requested.id.id == 'org.jetbrains.kotlin.android') {
+                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}")
+            }
+        }
+    }
+}
 dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = "tangocode-shell"
 include ':app'
