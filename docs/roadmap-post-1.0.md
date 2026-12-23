@@ -323,7 +323,13 @@ Jason decision) — settled.
   phone fps unverified, Float64 multi-body is simulation
   grade on this interpreter, Int game words are the frame
   path for the word game (falling letters/tiles).
-- [ ] **Sprites/animation/camera/UI/audio/input/levels**:
+- [~] **Sprites/animation/camera/UI/audio/input/levels**:
+  built locally 1.9.0 as opt-in `stdlib/engine.tc`
+  (ADR 0038, not pushed/tagged, Jason Termux engine
+  example proof owed; Emberfall untouched so frame/save
+  behaviour cannot regress). Shell halves still owed:
+  graded beep gain, gamepad/swipe/pinch host events,
+  measured phone fps. Item as originally written:
   shape-sprite sheets, frame animation, flip, tint; camera
   shake/zoom/follow-smoothing/transitions; scene stack;
   menus/HUD/dialogs in-canvas; music tones, volume/mute
