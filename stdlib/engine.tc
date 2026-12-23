@@ -1,0 +1,1364 @@
+# Engine words (1.9.0): the reusable 2D game engine layer
+# over stdlib game — sprite sheets and animation, camera,
+# scene stack, menus/HUD/dialogs, music and volume, input
+# remapping, text levels, entity-component-lite, pathfinding,
+# procedural generation, dialogue/quests, accessibility,
+# a performance overlay and input replay.
+#
+# Why a separate module: importing stdlib game already costs
+# seconds of module parse/check on a phone, and Emberfall's
+# frame budget is a known sore spot. A game that wants the
+# engine imports it (`use stdlib engine`); a game that does
+# not pays nothing. Everything here is TangoCode, plain
+# values in and out, no hidden state: a game holds each
+# record and passes it through these words, so the same
+# words serve any genre and every word is testable without
+# a canvas. Caps are failure values or clamps named at the
+# word, never silent truncation of a save or a level.
+use stdlib game
+
+function clamp(value: Int, low: Int, high: Int) -> Int {
+  game.clamp_value(value, low, high)
+}
+# Whole division rounding toward negative infinity, so
+# camera maths west/north of the origin stays even.
+function div_floor(value: Int, by: Int) -> Int {
+  change quotient = Int((value - value % by) / by)
+  if value % by != 0 and (value < 0) != (by < 0) { quotient = quotient - 1 }
+  quotient
+}
+function safe_colour(colour: Text, fallback: Text) -> Text {
+  if colour == "black" or colour == "white" or colour == "red" or colour == "orange" or colour == "yellow" or colour == "green" or colour == "blue" or colour == "purple" or colour == "gray" {
+    return colour
+  }
+  fallback
+}
+# Words drawn on canvas travel inside a draw line where a
+# semicolon starts the next command, so menu/dialogue text
+# has command separators and newlines flattened before it
+# can reach the shell. The shell still validates every
+# number and colour name; this keeps text as text.
+function clean_text(words: Text) -> Text {
+  change out = replace(words, ";", ",")
+  out = replace(out, "\n", " ")
+  out = replace(out, "\r", " ")
+  if length(out) > 120 { return "text too long" }
+  out
+}
+function draw_x(x: Int) -> Int { clamp(x, 0 - 1000, 2000) }
+function draw_size(size: Int) -> Int { clamp(size, 0, 2000) }
+
+# ---- Sprite sheets and animation ----
+# A shape-sprite sheet: one sprite kind whose frame number
+# picks the pose (legs, shine, wings). No image assets yet
+# (Phase 8); a sheet is the checked description a game
+# animates, and sheet_draw turns a tick into draw commands.
+public record SpriteSheet {
+  kind: Text
+  frame_width: Int
+  frame_height: Int
+  frames: Int
+  columns: Int
+}
+public function sprite_sheet(kind: Text, frame_width: Int, frame_height: Int, frames: Int, columns: Int) -> Result<SpriteSheet, Text> {
+  if kind == "" or length(kind) > 32 {
+    return failure("a sprite sheet needs a kind name")
+  }
+  if frame_width < 1 or frame_width > 256 or frame_height < 1 or frame_height > 256 {
+    return failure("sprite frames are 1 to 256 pixels")
+  }
+  if frames < 1 or frames > 64 {
+    return failure("a sprite sheet holds 1 to 64 frames")
+  }
+  if columns < 1 or columns > frames {
+    return failure("sprite sheet columns are 1 to the frame count")
+  }
+  success(SpriteSheet { kind: kind, frame_width: frame_width, frame_height: frame_height, frames: frames, columns: columns })
+}
+# Where a frame sits in the sheet grid, in pixels.
+public function sheet_frame_origin(sheet: SpriteSheet, frame: Int) -> game.Move {
+  define picked = clamp(frame, 0, sheet.frames - 1)
+  game.Move { x: (picked % sheet.columns) * sheet.frame_width, y: div_floor(picked, sheet.columns) * sheet.frame_height }
+}
+public record Animation {
+  frames: Int
+  ticks_per_frame: Int
+  looping: Bool
+}
+public function animation(frames: Int, ticks_per_frame: Int, looping: Bool) -> Animation {
+  Animation { frames: clamp(frames, 1, 64), ticks_per_frame: clamp(ticks_per_frame, 1, 600), looping: looping }
+}
+# The frame showing at a tick. Looping wraps; a one-shot
+# animation holds its last frame. Negative ticks show 0.
+public function animation_frame(anim: Animation, tick: Int) -> Int {
+  if tick <= 0 { return 0 }
+  define stepped = div_floor(tick, anim.ticks_per_frame)
+  if anim.looping { return stepped % anim.frames }
+  clamp(stepped, 0, anim.frames - 1)
+}
+public function animation_done(anim: Animation, tick: Int) -> Bool {
+  if anim.looping { return false }
+  tick >= anim.frames * anim.ticks_per_frame
+}
+# Back-and-forth frame for idle bobbing: 0,1,2,1,0,...
+public function ping_pong_frame(frames: Int, ticks_per_frame: Int, tick: Int) -> Int {
+  define count = clamp(frames, 1, 64)
+  if count == 1 or tick <= 0 { return 0 }
+  define cycle = (count - 1) * 2
+  define stepped = div_floor(tick, clamp(ticks_per_frame, 1, 600)) % cycle
+  if stepped < count { return stepped }
+  cycle - stepped
+}
+# Draw a sprite flipped and/or tinted. Tint recolours the
+# main body part (a validated colour name; anything else
+# keeps the sprite's own colour). Flip mirrors the sprite
+# inside its 32-pixel box, so facing left/right is one word.
+public function sprite_draw(x: Int, y: Int, kind: Text, frame: Int, flip: Bool, tint: Text) -> Text {
+  change leg = 0
+  if frame % 2 == 1 { leg = 5 }
+  if kind == "knight" {
+    define body = safe_colour(tint, "blue")
+    if flip {
+      return game.rectangle(x + 13, y + 12, 14, 16, body) + ";" + game.circle(x + 20, y + 8, 8, "gray") + ";" + game.rectangle(x + 11 - leg, y + 28, 18 - leg, 8, "black") + ";" + game.rectangle(x + 1, y + 14, 12, 3, "white")
+    }
+    return game.rectangle(x + 5, y + 12, 14, 16, body) + ";" + game.circle(x + 12, y + 8, 8, "gray") + ";" + game.rectangle(x + 3 + leg, y + 28, 18 - leg, 8, "black") + ";" + game.rectangle(x + 19, y + 14, 12, 3, "white")
+  }
+  if kind == "goblin" {
+    define head = safe_colour(tint, "green")
+    change eye = 0
+    if flip { eye = 4 }
+    return game.circle(x + 14, y + 9, 10, "black") + ";" + game.circle(x + 14, y + 9, 9, head) + ";" + game.rectangle(x + 9 + eye, y + 7, 3, 3, "black") + ";" + game.rectangle(x + 16 - eye, y + 7, 3, 3, "black") + ";" + game.rectangle(x + 5, y + 16, 18, 12, "red") + ";" + game.rectangle(x + 4 + leg, y + 28, 20 - leg, 8, "black")
+  }
+  if kind == "gem" {
+    change shine = safe_colour(tint, "blue")
+    if tint == "" and frame % 2 == 1 { shine = "yellow" }
+    return game.circle(x + 8, y + 8, 8, shine)
+  }
+  if kind == "banner" {
+    define flag = safe_colour(tint, "red")
+    if flip {
+      return game.rectangle(x + 48, y, 6, 100, "gray") + ";" + game.rectangle(x, y + 4, 48, 28, flag)
+    }
+    return game.rectangle(x, y, 6, 100, "gray") + ";" + game.rectangle(x + 6, y + 4, 48, 28, flag)
+  }
+  if kind == "tree" {
+    return game.rectangle(x + 16, y + 42, 10, 42, "orange") + ";" + game.circle(x + 21, y + 30, 30, safe_colour(tint, "green"))
+  }
+  game.rectangle(x, y, 8, 8, safe_colour(tint, "white"))
+}
+public function sheet_draw(sheet: SpriteSheet, x: Int, y: Int, anim: Animation, tick: Int, flip: Bool, tint: Text) -> Text {
+  sprite_draw(x, y, sheet.kind, animation_frame(anim, tick), flip, tint)
+}
+
+# ---- Camera ----
+# Position is the world point at the view's top-left, zoom
+# is a percent (100 = one world pixel per screen pixel),
+# shake is a decaying pixel amount. All whole numbers.
+public record Camera {
+  x: Int
+  y: Int
+  zoom_percent: Int
+  shake: Int
+  shake_tick: Int
+}
+public function camera_new(x: Int, y: Int) -> Camera {
+  Camera { x: x, y: y, zoom_percent: 100, shake: 0, shake_tick: 0 }
+}
+public function camera_zoom(cam: Camera, zoom_percent: Int) -> Camera {
+  Camera { x: cam.x, y: cam.y, zoom_percent: clamp(zoom_percent, 50, 400), shake: cam.shake, shake_tick: cam.shake_tick }
+}
+public function camera_shake(cam: Camera, amount: Int) -> Camera {
+  Camera { x: cam.x, y: cam.y, zoom_percent: cam.zoom_percent, shake: clamp(amount, 0, 32), shake_tick: 0 }
+}
+# One tick: shake decays by one pixel a tick.
+public function camera_tick(cam: Camera) -> Camera {
+  change shake = cam.shake - 1
+  if shake < 0 { shake = 0 }
+  Camera { x: cam.x, y: cam.y, zoom_percent: cam.zoom_percent, shake: shake, shake_tick: cam.shake_tick + 1 }
+}
+# Deterministic shake offset: same tick, same offset, so a
+# replay shakes identically. Reduced-motion games pass the
+# amount through motion_amount first (accessibility below).
+public function camera_shake_offset(cam: Camera) -> game.Move {
+  if cam.shake <= 0 { return game.Move { x: 0, y: 0 } }
+  define span = cam.shake * 2 + 1
+  game.Move { x: (cam.shake_tick * 37) % span - cam.shake, y: (cam.shake_tick * 53) % span - cam.shake }
+}
+# Follow a target with smoothing: move smoothing_percent of
+# the way to centring it each call (100 = snap), at least
+# one pixel while off-centre, clamped inside the world.
+public function camera_follow(cam: Camera, target_x: Int, target_y: Int, world_width: Int, world_height: Int, view_width: Int, view_height: Int, smoothing_percent: Int) -> Camera {
+  define percent = clamp(smoothing_percent, 1, 100)
+  define want_x = clamp(target_x - div_floor(view_width, 2), 0, world_width - view_width)
+  define want_y = clamp(target_y - div_floor(view_height, 2), 0, world_height - view_height)
+  change next_x = cam.x + div_floor((want_x - cam.x) * percent, 100)
+  change next_y = cam.y + div_floor((want_y - cam.y) * percent, 100)
+  if next_x == cam.x and want_x > cam.x { next_x = cam.x + 1 }
+  if next_x == cam.x and want_x < cam.x { next_x = cam.x - 1 }
+  if next_y == cam.y and want_y > cam.y { next_y = cam.y + 1 }
+  if next_y == cam.y and want_y < cam.y { next_y = cam.y - 1 }
+  Camera { x: clamp(next_x, 0, world_width - view_width), y: clamp(next_y, 0, world_height - view_height), zoom_percent: cam.zoom_percent, shake: cam.shake, shake_tick: cam.shake_tick }
+}
+public function world_to_screen_x(cam: Camera, world_x: Int) -> Int {
+  div_floor((world_x - cam.x) * cam.zoom_percent, 100) + camera_shake_offset(cam).x
+}
+public function world_to_screen_y(cam: Camera, world_y: Int) -> Int {
+  div_floor((world_y - cam.y) * cam.zoom_percent, 100) + camera_shake_offset(cam).y
+}
+public function screen_to_world_x(cam: Camera, screen_x: Int) -> Int {
+  cam.x + div_floor(screen_x * 100, cam.zoom_percent)
+}
+public function screen_to_world_y(cam: Camera, screen_y: Int) -> Int {
+  cam.y + div_floor(screen_y * 100, cam.zoom_percent)
+}
+# A scene transition: fade covers the view with black bars
+# growing from both edges, wipe sweeps one bar across.
+public record Transition {
+  from_scene: Text
+  to_scene: Text
+  kind: Text
+  tick: Int
+  length_ticks: Int
+}
+public function transition_start(from_scene: Text, to_scene: Text, kind: Text, length_ticks: Int) -> Transition {
+  change picked = kind
+  if picked != "wipe" { picked = "fade" }
+  Transition { from_scene: from_scene, to_scene: to_scene, kind: picked, tick: 0, length_ticks: clamp(length_ticks, 1, 600) }
+}
+public function transition_tick(transition: Transition) -> Transition {
+  Transition { from_scene: transition.from_scene, to_scene: transition.to_scene, kind: transition.kind, tick: transition.tick + 1, length_ticks: transition.length_ticks }
+}
+public function transition_progress(transition: Transition) -> Int {
+  clamp(div_floor(transition.tick * 100, transition.length_ticks), 0, 100)
+}
+public function transition_done(transition: Transition) -> Bool {
+  transition.tick >= transition.length_ticks
+}
+# Which scene to draw: the old one until halfway, then new.
+public function transition_scene(transition: Transition) -> Text {
+  if transition_progress(transition) < 50 { return transition.from_scene }
+  transition.to_scene
+}
+public function transition_draw(transition: Transition, view_width: Int, view_height: Int) -> Text {
+  define width = draw_size(view_width)
+  define height = draw_size(view_height)
+  define progress = transition_progress(transition)
+  if transition.kind == "wipe" {
+    define covered = div_floor(width * progress, 100)
+    if covered <= 0 { return "" }
+    return "rect 0 0 {covered} {height} black"
+  }
+  change cover = progress
+  if cover > 50 { cover = 100 - progress }
+  define bar = div_floor(height * cover, 100)
+  if bar <= 0 { return "" }
+  define bottom = height - bar
+  "rect 0 0 {width} {bar} black;rect 0 {bottom} {width} {bar} black"
+}
+
+# ---- Scene stack ----
+# Scenes over scenes: playing, with pause pushed over it,
+# with a menu over that. Only the top scene ticks; popping
+# returns to the scene underneath exactly as it was left.
+public record SceneStack {
+  names: List<Text>
+  ticks: List<Int>
+}
+public function scene_stack(name: Text) -> SceneStack {
+  SceneStack { names: [name], ticks: [0] }
+}
+public function stack_depth(stack: SceneStack) -> Int { length(stack.names) }
+public function stack_top(stack: SceneStack) -> Option<Text> {
+  if length(stack.names) == 0 { return none }
+  some(stack.names[length(stack.names) - 1])
+}
+public function stack_push(stack: SceneStack, name: Text) -> Result<SceneStack, Text> {
+  if name == "" { return failure("a scene needs a name") }
+  if length(stack.names) >= 16 {
+    return failure("a scene stack holds at most 16 scenes")
+  }
+  success(SceneStack { names: append(stack.names, name), ticks: append(stack.ticks, 0) })
+}
+public function stack_pop(stack: SceneStack) -> Result<SceneStack, Text> {
+  if length(stack.names) <= 1 {
+    return failure("the last scene cannot be popped")
+  }
+  change names: List<Text> = []
+  change ticks: List<Int> = []
+  change i = 0
+  while i < length(stack.names) - 1 {
+    names = append(names, stack.names[i])
+    ticks = append(ticks, stack.ticks[i])
+    i = i + 1
+  }
+  success(SceneStack { names: names, ticks: ticks })
+}
+public function stack_replace(stack: SceneStack, name: Text) -> SceneStack {
+  if length(stack.names) == 0 { return scene_stack(name) }
+  change names = stack.names
+  change ticks = stack.ticks
+  names[length(names) - 1] = name
+  ticks[length(ticks) - 1] = 0
+  SceneStack { names: names, ticks: ticks }
+}
+public function stack_tick(stack: SceneStack) -> SceneStack {
+  if length(stack.ticks) == 0 { return stack }
+  change ticks = stack.ticks
+  ticks[length(ticks) - 1] = ticks[length(ticks) - 1] + 1
+  SceneStack { names: stack.names, ticks: ticks }
+}
+public function stack_top_tick(stack: SceneStack) -> Int {
+  if length(stack.ticks) == 0 { return 0 }
+  stack.ticks[length(stack.ticks) - 1]
+}
+public function stack_contains(stack: SceneStack, name: Text) -> Bool {
+  contains(stack.names, name)
+}
+
+# ---- Menus, HUD, dialogs ----
+# In-canvas UI as draw commands. Text is cleaned of draw
+# separators first (clean_text), sizes are clamped into
+# the shell's validated range.
+public record Menu {
+  title: Text
+  items: List<Text>
+  selected: Int
+}
+public function menu_new(title: Text, items: List<Text>) -> Result<Menu, Text> {
+  if length(items) == 0 {
+    return failure("a menu needs at least one item")
+  }
+  if length(items) > 16 {
+    return failure("a menu holds at most 16 items")
+  }
+  success(Menu { title: title, items: items, selected: 0 })
+}
+# Move the selection, wrapping at both ends.
+public function menu_move(menu: Menu, delta: Int) -> Menu {
+  define count = length(menu.items)
+  if count == 0 { return menu }
+  change selected = (menu.selected + delta) % count
+  if selected < 0 { selected = selected + count }
+  Menu { title: menu.title, items: menu.items, selected: selected }
+}
+public function menu_selected(menu: Menu) -> Option<Text> {
+  if length(menu.items) == 0 { return none }
+  some(menu.items[clamp(menu.selected, 0, length(menu.items) - 1)])
+}
+public function menu_draw(menu: Menu, x: Int, y: Int, width: Int) -> Text {
+  define left = draw_x(x)
+  define top = draw_x(y)
+  define wide = clamp(width, 80, 1000)
+  define height = 44 + length(menu.items) * 26
+  change out = "rect {left} {top} {wide} {height} black"
+  define title_x = left + 12
+  define title_y = top + 24
+  out = out + ";text {title_x} {title_y} white {clean_text(menu.title)}"
+  change i = 0
+  while i < length(menu.items) {
+    define item_y = top + 52 + i * 26
+    change marker = "  "
+    change colour = "gray"
+    if i == menu.selected { marker = "> "; colour = "yellow" }
+    out = out + ";text {title_x} {item_y} {colour} {marker}{clean_text(menu.items[i])}"
+    i = i + 1
+  }
+  out
+}
+# Score/lives/best line plus a health bar. The score line
+# keeps the exact "Score n Lives n" wording the shell
+# mirrors into the page heading.
+public function hud_draw(score: Int, lives: Int, best: Int, health: Int, max_health: Int) -> Text {
+  change out = "text 10 25 white Score {score} Lives {lives}"
+  if best > 0 { out = out + ";text 10 48 white Best {best}" }
+  define full = clamp(max_health, 1, 1000)
+  define filled = div_floor(clamp(health, 0, full) * 100, full)
+  out = out + ";rect 10 58 100 8 gray"
+  if filled > 0 {
+    change colour = "green"
+    if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
+    out = out + ";rect 10 58 {filled} 8 {colour}"
+  }
+  out
+}
+# Wrap words to a character width, at most 8 lines; a word
+# longer than the width is cut to fit rather than spilling.
+public function wrap_text(words: Text, width: Int) -> List<Text> {
+  define limit = clamp(width, 8, 120)
+  change lines: List<Text> = []
+  change line = ""
+  for each word in split(clean_text(words), " ") {
+    if word == "" { continue }
+    change piece = word
+    if length(piece) > limit {
+      change cut = ""
+      change i = 0
+      define letters = split(word, "")
+      while i < limit {
+        cut = cut + letters[i]
+        i = i + 1
+      }
+      piece = cut
+    }
+    if line == "" {
+      line = piece
+    } else if length(line) + 1 + length(piece) <= limit {
+      line = line + " " + piece
+    } else {
+      lines = append(lines, line)
+      line = piece
+      if length(lines) >= 8 { return lines }
+    }
+  }
+  if line != "" and length(lines) < 8 { lines = append(lines, line) }
+  lines
+}
+public record Dialog {
+  speaker: Text
+  line: Text
+  choices: List<Text>
+  selected: Int
+}
+public function dialog_new(speaker: Text, line: Text, choices: List<Text>) -> Result<Dialog, Text> {
+  if length(choices) > 8 {
+    return failure("a dialog holds at most 8 choices")
+  }
+  success(Dialog { speaker: speaker, line: line, choices: choices, selected: 0 })
+}
+public function dialog_move(dialog: Dialog, delta: Int) -> Dialog {
+  define count = length(dialog.choices)
+  if count == 0 { return dialog }
+  change selected = (dialog.selected + delta) % count
+  if selected < 0 { selected = selected + count }
+  Dialog { speaker: dialog.speaker, line: dialog.line, choices: dialog.choices, selected: selected }
+}
+public function dialog_choice(dialog: Dialog) -> Option<Text> {
+  if length(dialog.choices) == 0 { return none }
+  some(dialog.choices[clamp(dialog.selected, 0, length(dialog.choices) - 1)])
+}
+public function dialog_draw(dialog: Dialog, x: Int, y: Int, width: Int) -> Text {
+  define left = draw_x(x)
+  define top = draw_x(y)
+  define wide = clamp(width, 120, 1000)
+  define lines = wrap_text(dialog.line, div_floor(wide, 9))
+  define height = 64 + length(lines) * 22 + length(dialog.choices) * 24
+  change out = "rect {left} {top} {wide} {height} black"
+  define text_x = left + 12
+  define speaker_y = top + 24
+  out = out + ";text {text_x} {speaker_y} yellow {clean_text(dialog.speaker)}"
+  change i = 0
+  while i < length(lines) {
+    define line_y = top + 50 + i * 22
+    out = out + ";text {text_x} {line_y} white {lines[i]}"
+    i = i + 1
+  }
+  change j = 0
+  while j < length(dialog.choices) {
+    define choice_y = top + 58 + length(lines) * 22 + j * 24
+    change marker = "  "
+    change colour = "gray"
+    if j == dialog.selected { marker = "> "; colour = "yellow" }
+    out = out + ";text {text_x} {choice_y} {colour} {marker}{clean_text(dialog.choices[j])}"
+    j = j + 1
+  }
+  out
+}
+
+# ---- Music, volume, mute ----
+# Settings are plain values a game persists through the
+# save store (audio_save/audio_load below, pick a slot the
+# game's own save does not use). Honest limit: the shell's
+# beep gain is fixed today, so volume is stored, shown and
+# gates sound at zero/muted; graded loudness needs a shell
+# slice and is not claimed here.
+public record AudioSettings {
+  music_volume: Int
+  sfx_volume: Int
+  muted: Bool
+}
+public function audio_settings(music_volume: Int, sfx_volume: Int, muted: Bool) -> AudioSettings {
+  AudioSettings { music_volume: clamp(music_volume, 0, 100), sfx_volume: clamp(sfx_volume, 0, 100), muted: muted }
+}
+public function audio_muted(settings: AudioSettings, muted: Bool) -> AudioSettings {
+  AudioSettings { music_volume: settings.music_volume, sfx_volume: settings.sfx_volume, muted: muted }
+}
+public function audio_toggle_mute(settings: AudioSettings) -> AudioSettings {
+  audio_muted(settings, not settings.muted)
+}
+# Effective volume for a channel: 0 when muted.
+public function audio_volume(settings: AudioSettings, channel: Text) -> Int {
+  if settings.muted { return 0 }
+  if channel == "music" { return clamp(settings.music_volume, 0, 100) }
+  clamp(settings.sfx_volume, 0, 100)
+}
+# Named music loops as tone sequences (the shell spaces the
+# notes). Silent when music volume is zero or muted.
+public function music_tune(name: Text, settings: AudioSettings) -> Text {
+  if audio_volume(settings, "music") <= 0 { return "" }
+  if name == "title" { return game.tune([523, 659, 784, 659]) }
+  if name == "calm" { return game.tune([392, 494, 587, 494]) }
+  if name == "battle" { return game.tune([330, 330, 392, 494, 392, 330]) }
+  if name == "ember" { return game.tune([440, 523, 659, 523, 440]) }
+  if name == "win" { return game.tune([660, 880, 990, 1320]) }
+  ""
+}
+public function sound_effect_at(name: Text, settings: AudioSettings) -> Text {
+  if audio_volume(settings, "sfx") <= 0 { return "" }
+  game.sound_effect(name)
+}
+function bool_value(flag: Bool) -> Int {
+  if flag { return 1 }
+  0
+}
+public function audio_save_text(settings: AudioSettings) -> Result<Text, Text> {
+  game.save_text(["music_volume", "sfx_volume", "muted"], [clamp(settings.music_volume, 0, 100), clamp(settings.sfx_volume, 0, 100), bool_value(settings.muted)])
+}
+# Read settings back from save text; missing keys fall back
+# to sensible defaults, a damaged save is a failure.
+public function audio_from_save(saved: Text) -> Result<AudioSettings, Text> {
+  if not game.save_ok(saved) {
+    return failure("that save is damaged")
+  }
+  change music = 70
+  change sfx = 80
+  change muted = false
+  match game.save_value(saved, "music_volume") {
+    some(value) => { music = value }
+    none => { }
+  }
+  match game.save_value(saved, "sfx_volume") {
+    some(value) => { sfx = value }
+    none => { }
+  }
+  match game.save_value(saved, "muted") {
+    some(value) => { muted = value != 0 }
+    none => { }
+  }
+  success(audio_settings(music, sfx, muted))
+}
+# Persist through the reusable save store. Denied consent
+# is a failure value the game ignores, never a crash.
+public function audio_save(settings: AudioSettings, slot: Int) -> Result<Text, Text> {
+  game.save_to_slot(slot, ["music_volume", "sfx_volume", "muted"], [clamp(settings.music_volume, 0, 100), clamp(settings.sfx_volume, 0, 100), bool_value(settings.muted)])
+}
+public function audio_load(slot: Int) -> Result<AudioSettings, Text> {
+  define saved = try game.load_from_slot(slot)
+  audio_from_save(saved)
+}
+
+# ---- Input: remapping, swipe, pinch, gamepad ----
+public record Bindings {
+  left: Text
+  right: Text
+  jump: Text
+  pause: Text
+  confirm: Text
+  cancel: Text
+}
+public function default_bindings() -> Bindings {
+  Bindings { left: "left", right: "right", jump: "jump", pause: "pause", confirm: "confirm", cancel: "cancel" }
+}
+public function binding_for(bindings: Bindings, action: Text) -> Option<Text> {
+  if action == "left" { return some(bindings.left) }
+  if action == "right" { return some(bindings.right) }
+  if action == "jump" { return some(bindings.jump) }
+  if action == "pause" { return some(bindings.pause) }
+  if action == "confirm" { return some(bindings.confirm) }
+  if action == "cancel" { return some(bindings.cancel) }
+  none
+}
+public function action_for_key(bindings: Bindings, key: Text) -> Option<Text> {
+  if key == bindings.left { return some("left") }
+  if key == bindings.right { return some("right") }
+  if key == bindings.jump { return some("jump") }
+  if key == bindings.pause { return some("pause") }
+  if key == bindings.confirm { return some("confirm") }
+  if key == bindings.cancel { return some("cancel") }
+  none
+}
+# Remap one action to a new key. Unknown actions, empty or
+# over-long keys, and keys already bound elsewhere are
+# failures, so two actions can never share a key by accident.
+public function remap(bindings: Bindings, action: Text, key: Text) -> Result<Bindings, Text> {
+  if key == "" or length(key) > 32 {
+    return failure("a key name is 1 to 32 characters")
+  }
+  match binding_for(bindings, action) {
+    some(current) => { }
+    none => { return failure("unknown action {action}") }
+  }
+  match action_for_key(bindings, key) {
+    some(owner) => {
+      if owner != action {
+        return failure("that key already does {owner}")
+      }
+    }
+    none => { }
+  }
+  if action == "left" { return success(Bindings { left: key, right: bindings.right, jump: bindings.jump, pause: bindings.pause, confirm: bindings.confirm, cancel: bindings.cancel }) }
+  if action == "right" { return success(Bindings { left: bindings.left, right: key, jump: bindings.jump, pause: bindings.pause, confirm: bindings.confirm, cancel: bindings.cancel }) }
+  if action == "jump" { return success(Bindings { left: bindings.left, right: bindings.right, jump: key, pause: bindings.pause, confirm: bindings.confirm, cancel: bindings.cancel }) }
+  if action == "pause" { return success(Bindings { left: bindings.left, right: bindings.right, jump: bindings.jump, pause: key, confirm: bindings.confirm, cancel: bindings.cancel }) }
+  if action == "confirm" { return success(Bindings { left: bindings.left, right: bindings.right, jump: bindings.jump, pause: bindings.pause, confirm: key, cancel: bindings.cancel }) }
+  success(Bindings { left: bindings.left, right: bindings.right, jump: bindings.jump, pause: bindings.pause, confirm: bindings.confirm, cancel: key })
+}
+# Dominant swipe direction, or "none" under the threshold.
+public function swipe_direction(dx: Int, dy: Int, threshold: Int) -> Text {
+  define limit = clamp(threshold, 1, 1000)
+  change across = dx
+  if across < 0 { across = 0 - across }
+  change down = dy
+  if down < 0 { down = 0 - down }
+  if across < limit and down < limit { return "none" }
+  if across >= down {
+    if dx > 0 { return "right" }
+    return "left"
+  }
+  if dy > 0 { return "down" }
+  "up"
+}
+# Pinch: scale the current zoom by the finger-distance
+# ratio, clamped to the camera's 50..400 percent.
+public function pinch_zoom(start_distance: Int, current_distance: Int, current_zoom: Int) -> Int {
+  if start_distance <= 0 or current_distance <= 0 {
+    return clamp(current_zoom, 50, 400)
+  }
+  clamp(div_floor(current_zoom * current_distance, start_distance), 50, 400)
+}
+public record Gamepad {
+  present: Bool
+  left: Bool
+  right: Bool
+  jump: Bool
+  confirm: Bool
+}
+# A host with no gamepad says so as a failure value; games
+# fall back to buttons/keys instead of crashing or guessing.
+public function gamepad_read(present: Bool, left: Bool, right: Bool, jump: Bool, confirm: Bool) -> Result<Gamepad, Text> {
+  if not present {
+    return failure("no gamepad is present")
+  }
+  success(Gamepad { present: true, left: left, right: right, jump: jump, confirm: confirm })
+}
+public function gamepad_direction(pad: Gamepad) -> Int {
+  if not pad.present { return 0 }
+  game.held_direction(pad.left, pad.right, 0)
+}
+
+# ---- Tilemap levels from text ----
+# Rows of tiles (game tilemap letters) plus markers that
+# become spawns/checkpoints and are cleared from the rows:
+# P player, E enemy, * gem, F finish, C checkpoint.
+# Exactly one P is required; a level without one, or with
+# two, is a failure naming the problem, never a guess.
+public record Spawn {
+  kind: Text
+  x: Int
+  y: Int
+}
+public record Level {
+  rows: List<Text>
+  spawns: List<Spawn>
+  checkpoints: List<game.Box>
+  width: Int
+  height: Int
+  tile_size: Int
+}
+public function level_from_text(source: Text, tile_size: Int) -> Result<Level, Text> {
+  if tile_size < 4 or tile_size > 128 {
+    return failure("level tiles are 4 to 128 pixels")
+  }
+  define raw_rows = split(source, "\n")
+  if length(raw_rows) == 0 or length(raw_rows) > 64 {
+    return failure("a level holds 1 to 64 rows")
+  }
+  change rows: List<Text> = []
+  change spawns: List<Spawn> = []
+  change checkpoints: List<game.Box> = []
+  change width = 0
+  change players = 0
+  change row = 0
+  while row < length(raw_rows) {
+    define tiles = split(trim(raw_rows[row]), "")
+    if length(tiles) > 256 {
+      return failure("a level row holds at most 256 tiles")
+    }
+    if length(tiles) > width { width = length(tiles) }
+    change cleaned = ""
+    change column = 0
+    while column < length(tiles) {
+      change tile = tiles[column]
+      if tile == "P" or tile == "E" or tile == "*" or tile == "F" or tile == "C" {
+        change kind = "gem"
+        if tile == "P" { kind = "player"; players = players + 1 }
+        if tile == "E" { kind = "enemy" }
+        if tile == "F" { kind = "finish" }
+        if tile == "C" {
+          checkpoints = append(checkpoints, game.box(column * tile_size, row * tile_size, tile_size, tile_size))
+        } else {
+          spawns = append(spawns, Spawn { kind: kind, x: column * tile_size, y: row * tile_size })
+        }
+        tile = "."
+      }
+      cleaned = cleaned + tile
+      column = column + 1
+    }
+    rows = append(rows, cleaned)
+    row = row + 1
+  }
+  if width == 0 {
+    return failure("a level needs at least one tile")
+  }
+  if players == 0 {
+    return failure("a level needs a P player spawn")
+  }
+  if players > 1 {
+    return failure("a level holds exactly one P player spawn")
+  }
+  if length(spawns) > 256 or length(checkpoints) > 64 {
+    return failure("a level holds at most 256 spawns and 64 checkpoints")
+  }
+  success(Level { rows: rows, spawns: spawns, checkpoints: checkpoints, width: width, height: length(rows), tile_size: tile_size })
+}
+public function level_spawn(level: Level, kind: Text) -> Option<Spawn> {
+  for each spawn in level.spawns {
+    if spawn.kind == kind { return some(spawn) }
+  }
+  none
+}
+public function level_spawns_of(level: Level, kind: Text) -> List<Spawn> {
+  change out: List<Spawn> = []
+  for each spawn in level.spawns {
+    if spawn.kind == kind { out = append(out, spawn) }
+  }
+  out
+}
+# Index of the first checkpoint the box overlaps, or none.
+public function checkpoint_reached(level: Level, area: game.Box) -> Option<Int> {
+  change i = 0
+  while i < length(level.checkpoints) {
+    if game.overlaps(area, level.checkpoints[i]) { return some(i) }
+    i = i + 1
+  }
+  none
+}
+# Where to respawn: the checkpoint's corner, or the player
+# spawn when no checkpoint has been reached (index below 0
+# or past the end).
+public function respawn_point(level: Level, checkpoint_index: Int) -> Spawn {
+  if checkpoint_index >= 0 and checkpoint_index < length(level.checkpoints) {
+    define area = level.checkpoints[checkpoint_index]
+    return Spawn { kind: "player", x: area.x, y: area.y }
+  }
+  match level_spawn(level, "player") {
+    some(spawn) => spawn
+    none => Spawn { kind: "player", x: 0, y: 0 }
+  }
+}
+public function level_draw(level: Level, camera_x: Int, camera_y: Int, view_width: Int, view_height: Int) -> Text {
+  game.tilemap_draw(level.rows, level.tile_size, camera_x, camera_y, view_width, view_height)
+}
+public function level_solid_at(level: Level, x: Int, y: Int) -> Bool {
+  game.tilemap_solid_at(level.rows, level.tile_size, x, y)
+}
+
+# ---- Entity-component-lite ----
+# Records plus plain functions, no macro ECS: an Actor is
+# position/velocity/health/tags in one checked record, a
+# World is the actor list plus the next id. Systems are
+# ordinary functions over the world (world_step moves,
+# world_query finds), so a game adds its own the same way.
+public record Actor {
+  id: Int
+  kind: Text
+  x: Int
+  y: Int
+  vx: Int
+  vy: Int
+  health: Int
+  active: Bool
+  tags: List<Text>
+}
+public record World {
+  actors: List<Actor>
+  next_id: Int
+}
+public function world_new() -> World {
+  change actors: List<Actor> = []
+  World { actors: actors, next_id: 1 }
+}
+public function world_spawn(world: World, kind: Text, x: Int, y: Int, vx: Int, vy: Int, health: Int) -> Result<World, Text> {
+  if kind == "" { return failure("an actor needs a kind") }
+  if length(world.actors) >= 256 {
+    return failure("a world holds at most 256 actors")
+  }
+  change tags: List<Text> = []
+  define actor = Actor { id: world.next_id, kind: kind, x: x, y: y, vx: vx, vy: vy, health: health, active: health > 0, tags: tags }
+  success(World { actors: append(world.actors, actor), next_id: world.next_id + 1 })
+}
+public function world_get(world: World, id: Int) -> Option<Actor> {
+  for each actor in world.actors {
+    if actor.id == id { return some(actor) }
+  }
+  none
+}
+function world_replace(world: World, changed: Actor) -> World {
+  change actors: List<Actor> = []
+  for each actor in world.actors {
+    if actor.id == changed.id {
+      actors = append(actors, changed)
+    } else {
+      actors = append(actors, actor)
+    }
+  }
+  World { actors: actors, next_id: world.next_id }
+}
+public function world_despawn(world: World, id: Int) -> World {
+  change actors: List<Actor> = []
+  for each actor in world.actors {
+    if actor.id != id { actors = append(actors, actor) }
+  }
+  World { actors: actors, next_id: world.next_id }
+}
+public function actor_tag(actor: Actor, tag: Text) -> Actor {
+  if contains(actor.tags, tag) or length(actor.tags) >= 16 { return actor }
+  Actor { id: actor.id, kind: actor.kind, x: actor.x, y: actor.y, vx: actor.vx, vy: actor.vy, health: actor.health, active: actor.active, tags: append(actor.tags, tag) }
+}
+public function world_tag(world: World, id: Int, tag: Text) -> World {
+  match world_get(world, id) {
+    some(actor) => world_replace(world, actor_tag(actor, tag))
+    none => world
+  }
+}
+public function world_query(world: World, kind: Text) -> List<Actor> {
+  change out: List<Actor> = []
+  for each actor in world.actors {
+    if actor.active and actor.kind == kind { out = append(out, actor) }
+  }
+  out
+}
+public function world_with_tag(world: World, tag: Text) -> List<Actor> {
+  change out: List<Actor> = []
+  for each actor in world.actors {
+    if actor.active and contains(actor.tags, tag) { out = append(out, actor) }
+  }
+  out
+}
+public function world_count_active(world: World) -> Int {
+  change count = 0
+  for each actor in world.actors {
+    if actor.active { count = count + 1 }
+  }
+  count
+}
+# One fixed step: every active actor moves by its velocity.
+public function world_step(world: World) -> World {
+  change actors: List<Actor> = []
+  for each actor in world.actors {
+    if actor.active {
+      actors = append(actors, Actor { id: actor.id, kind: actor.kind, x: actor.x + actor.vx, y: actor.y + actor.vy, vx: actor.vx, vy: actor.vy, health: actor.health, active: actor.active, tags: actor.tags })
+    } else {
+      actors = append(actors, actor)
+    }
+  }
+  World { actors: actors, next_id: world.next_id }
+}
+public function world_hurt(world: World, id: Int, amount: Int) -> World {
+  match world_get(world, id) {
+    some(actor) => {
+      change health = actor.health - amount
+      if health < 0 { health = 0 }
+      return world_replace(world, Actor { id: actor.id, kind: actor.kind, x: actor.x, y: actor.y, vx: actor.vx, vy: actor.vy, health: health, active: health > 0, tags: actor.tags })
+    }
+    none => world
+  }
+}
+public function world_draw(world: World, camera: Int, view_width: Int, frame: Int) -> Text {
+  change out = ""
+  for each actor in world.actors {
+    if not actor.active or actor.x + 32 < camera or actor.x > camera + view_width {
+      continue
+    }
+    define drawn = sprite_draw(actor.x - camera, actor.y, actor.kind, frame, actor.vx < 0, "")
+    if out != "" { out = out + ";" }
+    out = out + drawn
+  }
+  out
+}
+
+# ---- Pathfinding ----
+# Breadth-first over tile rows (solid tiles block), four
+# directions, shortest path first. The path includes both
+# ends as tile coordinates. Grids are capped at 4096 cells
+# so a search can never run away; no route is a failure.
+public function find_path(rows: List<Text>, start_column: Int, start_row: Int, goal_column: Int, goal_row: Int) -> Result<List<game.Move>, Text> {
+  define height = length(rows)
+  if height == 0 or height > 64 {
+    return failure("pathfinding rows are 1 to 64")
+  }
+  change width = 0
+  for each row in rows {
+    if length(split(row, "")) > width { width = length(split(row, "")) }
+  }
+  if width == 0 or width * height > 4096 {
+    return failure("pathfinding grids hold at most 4096 tiles")
+  }
+  if start_column < 0 or start_column >= width or start_row < 0 or start_row >= height or goal_column < 0 or goal_column >= width or goal_row < 0 or goal_row >= height {
+    return failure("pathfinding ends are outside the grid")
+  }
+  define cells = width * height
+  change parent: List<Int> = []
+  change i = 0
+  while i < cells {
+    parent = append(parent, 0 - 2)
+    i = i + 1
+  }
+  define first_cell = start_row * width + start_column
+  define goal = goal_row * width + goal_column
+  parent[first_cell] = 0 - 1
+  change queue: List<Int> = [first_cell]
+  change head = 0
+  while head < length(queue) {
+    define cell = queue[head]
+    head = head + 1
+    if cell == goal { head = length(queue) }
+    define column = cell % width
+    define row = div_floor(cell, width)
+    change step = 0
+    while step < 4 {
+      change next_column = column
+      change next_row = row
+      if step == 0 { next_column = column + 1 }
+      if step == 1 { next_column = column - 1 }
+      if step == 2 { next_row = row + 1 }
+      if step == 3 { next_row = row - 1 }
+      if next_column >= 0 and next_column < width and next_row >= 0 and next_row < height {
+        define next = next_row * width + next_column
+        if parent[next] == 0 - 2 {
+          change blocked = false
+          match game.tile_at(rows, next_column, next_row) {
+            some(tile) => { blocked = game.tile_solid(tile) }
+            none => { blocked = true }
+          }
+          if next == goal { blocked = false }
+          if not blocked {
+            parent[next] = cell
+            queue = append(queue, next)
+          }
+        }
+      }
+      step = step + 1
+    }
+  }
+  if parent[goal] == 0 - 2 {
+    return failure("no path reaches the goal")
+  }
+  change reversed: List<game.Move> = []
+  change cell = goal
+  while cell != 0 - 1 {
+    reversed = append(reversed, game.Move { x: cell % width, y: div_floor(cell, width) })
+    cell = parent[cell]
+  }
+  change path: List<game.Move> = []
+  change j = length(reversed) - 1
+  while j >= 0 {
+    path = append(path, reversed[j])
+    j = j - 1
+  }
+  success(path)
+}
+public function path_next(path: List<game.Move>, index: Int) -> Option<game.Move> {
+  if index < 0 or index >= length(path) { return none }
+  some(path[index])
+}
+
+# ---- Procedural generation ----
+# Deterministic from a seed (same generator family as
+# stdlib random): same seed, same level, on every device,
+# so a generated level can be shared as one number and a
+# replay can regenerate it exactly.
+function rng_next(state: Int) -> Int {
+  define modulus = 2147483648
+  define folded = ((state % modulus) + modulus) % modulus
+  (1103515245 * folded + 12345) % modulus
+}
+# A bordered level with scattered walls and a carved
+# corridor (top row across, right column down) so P can
+# always reach F; find_path proves it in the tests.
+public function generate_level(seed: Int, width: Int, height: Int, wall_percent: Int) -> Result<List<Text>, Text> {
+  if width < 5 or width > 64 or height < 5 or height > 64 {
+    return failure("generated levels are 5 to 64 tiles each way")
+  }
+  define percent = clamp(wall_percent, 0, 60)
+  change state = rng_next(seed)
+  change rows: List<Text> = []
+  change row = 0
+  while row < height {
+    change line = ""
+    change column = 0
+    while column < width {
+      change tile = "."
+      if row == 0 or column == 0 or row == height - 1 or column == width - 1 {
+        tile = "#"
+      } else {
+        state = rng_next(state)
+        if state % 100 < percent { tile = "#" }
+      }
+      if row == 1 and column >= 1 and column < width - 1 { tile = "." }
+      if column == width - 2 and row >= 1 and row < height - 1 { tile = "." }
+      if row == 1 and column == 1 { tile = "P" }
+      if row == height - 2 and column == width - 2 { tile = "F" }
+      line = line + tile
+      column = column + 1
+    }
+    rows = append(rows, line)
+    row = row + 1
+  }
+  success(rows)
+}
+# Scatter deterministic spawns inside a pixel area.
+public function scatter(seed: Int, kind: Text, count: Int, width: Int, height: Int) -> List<Spawn> {
+  change out: List<Spawn> = []
+  define total = clamp(count, 0, 64)
+  define wide = clamp(width, 1, 100000)
+  define tall = clamp(height, 1, 100000)
+  change state = rng_next(seed)
+  change i = 0
+  while i < total {
+    state = rng_next(state)
+    define x = state % wide
+    state = rng_next(state)
+    define y = state % tall
+    out = append(out, Spawn { kind: kind, x: x, y: y })
+    i = i + 1
+  }
+  out
+}
+
+# ---- Dialogue and quests as checked data ----
+# A dialogue is nodes with choices pointing at node ids
+# ("" ends the conversation). dialogue_new checks the data
+# once — unique ids, one target per choice, every target
+# real — so a typo is a failure at load, not a dead end
+# mid-conversation.
+public record DialogueNode {
+  id: Text
+  speaker: Text
+  line: Text
+  choices: List<Text>
+  next_ids: List<Text>
+}
+public record Dialogue {
+  nodes: List<DialogueNode>
+}
+public function dialogue_node(id: Text, speaker: Text, line: Text, choices: List<Text>, next_ids: List<Text>) -> DialogueNode {
+  DialogueNode { id: id, speaker: speaker, line: line, choices: choices, next_ids: next_ids }
+}
+public function dialogue_new(nodes: List<DialogueNode>) -> Result<Dialogue, Text> {
+  if length(nodes) == 0 {
+    return failure("a dialogue needs at least one node")
+  }
+  if length(nodes) > 256 {
+    return failure("a dialogue holds at most 256 nodes")
+  }
+  change ids: List<Text> = []
+  for each node in nodes {
+    if node.id == "" {
+      return failure("every dialogue node needs an id")
+    }
+    if contains(ids, node.id) {
+      return failure("dialogue node {node.id} is defined twice")
+    }
+    if length(node.choices) != length(node.next_ids) {
+      return failure("dialogue node {node.id} needs one target per choice")
+    }
+    if length(node.choices) > 8 {
+      return failure("dialogue node {node.id} holds at most 8 choices")
+    }
+    ids = append(ids, node.id)
+  }
+  for each node in nodes {
+    for each target in node.next_ids {
+      if target != "" and not contains(ids, target) {
+        return failure("dialogue node {node.id} points at missing node {target}")
+      }
+    }
+  }
+  success(Dialogue { nodes: nodes })
+}
+public function dialogue_find(dialogue: Dialogue, id: Text) -> Option<DialogueNode> {
+  for each node in dialogue.nodes {
+    if node.id == id { return some(node) }
+  }
+  none
+}
+# The id a choice leads to: "" ends, a bad choice index or
+# unknown node is a failure.
+public function dialogue_next(dialogue: Dialogue, id: Text, choice_index: Int) -> Result<Text, Text> {
+  match dialogue_find(dialogue, id) {
+    some(node) => {
+      if choice_index < 0 or choice_index >= length(node.next_ids) {
+        return failure("that choice does not exist")
+      }
+      return success(node.next_ids[choice_index])
+    }
+    none => failure("no dialogue node {id}")
+  }
+}
+public function dialogue_draw(node: DialogueNode, selected: Int, x: Int, y: Int, width: Int) -> Text {
+  match dialog_new(node.speaker, node.line, node.choices) {
+    success(dialog) => {
+      change picked = dialog
+      if length(node.choices) > 0 {
+        picked = Dialog { speaker: node.speaker, line: node.line, choices: node.choices, selected: clamp(selected, 0, length(node.choices) - 1) }
+      }
+      return dialog_draw(picked, x, y, width)
+    }
+    failure(problem) => ""
+  }
+}
+public record Quest {
+  name: Text
+  goal: Int
+  progress: Int
+  done: Bool
+}
+public function quest_new(name: Text, goal: Int) -> Result<Quest, Text> {
+  if name == "" { return failure("a quest needs a name") }
+  if goal < 1 { return failure("a quest goal is at least 1") }
+  success(Quest { name: name, goal: goal, progress: 0, done: false })
+}
+public function quest_advance(quest: Quest, amount: Int) -> Quest {
+  change progress = clamp(quest.progress + amount, 0, quest.goal)
+  Quest { name: quest.name, goal: quest.goal, progress: progress, done: progress >= quest.goal }
+}
+public function quest_text(quest: Quest) -> Text {
+  if quest.done { return "{clean_text(quest.name)} done" }
+  "{clean_text(quest.name)} {quest.progress}/{quest.goal}"
+}
+
+# ---- Accessibility ----
+# Settings persist through the save store like audio.
+# Reduced motion zeroes shake/particle amounts, subtitles
+# name sound cues in text, text scaling sizes UI text, and
+# the palette checker refuses colour pairs that collapse
+# for common colour blindness (red/green above all).
+public record AccessSettings {
+  text_scale_percent: Int
+  reduced_motion: Bool
+  subtitles: Bool
+  high_contrast: Bool
+}
+public function access_settings(text_scale_percent: Int, reduced_motion: Bool, subtitles: Bool, high_contrast: Bool) -> AccessSettings {
+  AccessSettings { text_scale_percent: clamp(text_scale_percent, 50, 200), reduced_motion: reduced_motion, subtitles: subtitles, high_contrast: high_contrast }
+}
+public function access_save_text(settings: AccessSettings) -> Result<Text, Text> {
+  game.save_text(["text_scale", "reduced_motion", "subtitles", "high_contrast"], [clamp(settings.text_scale_percent, 50, 200), bool_value(settings.reduced_motion), bool_value(settings.subtitles), bool_value(settings.high_contrast)])
+}
+public function access_from_save(saved: Text) -> Result<AccessSettings, Text> {
+  if not game.save_ok(saved) {
+    return failure("that save is damaged")
+  }
+  change scale = 100
+  change reduced = false
+  change subtitles = true
+  change contrast = false
+  match game.save_value(saved, "text_scale") {
+    some(value) => { scale = value }
+    none => { }
+  }
+  match game.save_value(saved, "reduced_motion") {
+    some(value) => { reduced = value != 0 }
+    none => { }
+  }
+  match game.save_value(saved, "subtitles") {
+    some(value) => { subtitles = value != 0 }
+    none => { }
+  }
+  match game.save_value(saved, "high_contrast") {
+    some(value) => { contrast = value != 0 }
+    none => { }
+  }
+  success(access_settings(scale, reduced, subtitles, contrast))
+}
+public function access_save(settings: AccessSettings, slot: Int) -> Result<Text, Text> {
+  game.save_to_slot(slot, ["text_scale", "reduced_motion", "subtitles", "high_contrast"], [clamp(settings.text_scale_percent, 50, 200), bool_value(settings.reduced_motion), bool_value(settings.subtitles), bool_value(settings.high_contrast)])
+}
+public function access_load(slot: Int) -> Result<AccessSettings, Text> {
+  define saved = try game.load_from_slot(slot)
+  access_from_save(saved)
+}
+public function scaled_text_size(settings: AccessSettings, base_size: Int) -> Int {
+  clamp(div_floor(clamp(base_size, 1, 200) * clamp(settings.text_scale_percent, 50, 200), 100), 1, 400)
+}
+# Shake/particle amounts under reduced motion: zero, so a
+# game routes amounts through here and honours the setting
+# everywhere with one word.
+public function motion_amount(settings: AccessSettings, amount: Int) -> Int {
+  if settings.reduced_motion { return 0 }
+  clamp(amount, 0, 1000)
+}
+public function subtitle_for(sound_name: Text) -> Text {
+  if sound_name == "jump" { return "[jump sound]" }
+  if sound_name == "coin" { return "[coin sound]" }
+  if sound_name == "hurt" { return "[hurt sound]" }
+  if sound_name == "win" { return "[win fanfare]" }
+  if sound_name == "lose" { return "[lose tone]" }
+  if sound_name == "click" { return "[click]" }
+  ""
+}
+public function subtitle_draw(settings: AccessSettings, sound_name: Text, x: Int, y: Int) -> Text {
+  if not settings.subtitles { return "" }
+  define words = subtitle_for(sound_name)
+  if words == "" { return "" }
+  define left = draw_x(x)
+  define top = draw_x(y)
+  "text {left} {top} white {words}"
+}
+# A palette is colour-blind safe here when every colour is
+# a known shell colour, none repeats, and red and green
+# never carry meaning side by side.
+public function palette_ok(colours: List<Text>) -> Bool {
+  if length(colours) == 0 or length(colours) > 9 { return false }
+  change seen: List<Text> = []
+  for each colour in colours {
+    if safe_colour(colour, "") == "" { return false }
+    if contains(seen, colour) { return false }
+    seen = append(seen, colour)
+  }
+  not (contains(colours, "red") and contains(colours, "green"))
+}
+public function safe_palette() -> List<Text> {
+  ["blue", "orange", "yellow", "purple", "white", "black"]
+}
+# Map a colour to its safe-palette stand-in.
+public function colour_blind_safe(colour: Text) -> Text {
+  if colour == "green" { return "blue" }
+  if colour == "red" { return "orange" }
+  if colour == "gray" { return "white" }
+  safe_colour(colour, "white")
+}
+
+# ---- Performance overlay ----
+# Frame times a game feeds in (the shell's frame elapsed),
+# summarised as average/worst/fps. The overlay is one text
+# command; measuring on a real phone stays the game's job,
+# these words only do the arithmetic honestly.
+public record Perf {
+  frames: Int
+  total_ms: Int
+  worst_ms: Int
+  last_ms: Int
+}
+public function perf_new() -> Perf {
+  Perf { frames: 0, total_ms: 0, worst_ms: 0, last_ms: 0 }
+}
+public function perf_frame(perf: Perf, elapsed_ms: Int) -> Perf {
+  define elapsed = clamp(elapsed_ms, 0, 10000)
+  change worst = perf.worst_ms
+  if elapsed > worst { worst = elapsed }
+  Perf { frames: perf.frames + 1, total_ms: perf.total_ms + elapsed, worst_ms: worst, last_ms: elapsed }
+}
+public function perf_average_ms(perf: Perf) -> Int {
+  if perf.frames <= 0 { return 0 }
+  div_floor(perf.total_ms, perf.frames)
+}
+public function perf_fps(perf: Perf) -> Int {
+  define average = perf_average_ms(perf)
+  if average <= 0 { return 0 }
+  div_floor(1000, average)
+}
+public function perf_budget_ok(perf: Perf, budget_ms: Int) -> Bool {
+  perf.frames > 0 and perf_average_ms(perf) <= budget_ms
+}
+public function perf_overlay_draw(perf: Perf, x: Int, y: Int) -> Text {
+  define left = draw_x(x)
+  define top = draw_x(y)
+  define fps = perf_fps(perf)
+  define average = perf_average_ms(perf)
+  "text {left} {top} yellow FPS {fps} Frame {average}ms Worst {perf.worst_ms}ms"
+}
+
+# ---- Deterministic replay ----
+# Recorded inputs plus the seed that generated the world:
+# step the same inputs through the same fixed-step game
+# and state_checksum must match, or something diverged.
+# Text form is a header, the seed, then one input a line.
+public record Replay {
+  seed: Int
+  inputs: List<Text>
+}
+public function replay_new(seed: Int) -> Replay {
+  change inputs: List<Text> = []
+  Replay { seed: seed, inputs: inputs }
+}
+public function replay_record(replay: Replay, input: Text) -> Result<Replay, Text> {
+  if input == "" or length(input) > 64 or contains(input, "\n") {
+    return failure("a replay input is one short line")
+  }
+  if length(replay.inputs) >= 10000 {
+    return failure("a replay holds at most 10000 inputs")
+  }
+  success(Replay { seed: replay.seed, inputs: append(replay.inputs, input) })
+}
+public function replay_input_at(replay: Replay, tick: Int) -> Option<Text> {
+  if tick < 0 or tick >= length(replay.inputs) { return none }
+  some(replay.inputs[tick])
+}
+function letter_value(letter: Text) -> Int {
+  define alphabet = split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:_- ", "")
+  change i = 0
+  while i < length(alphabet) {
+    if alphabet[i] == letter { return i + 1 }
+    i = i + 1
+  }
+  97
+}
+public function replay_checksum(replay: Replay) -> Int {
+  change values: List<Int> = [replay.seed, length(replay.inputs)]
+  for each input in replay.inputs {
+    values = append(values, length(input))
+    for each letter in split(input, "") {
+      values = append(values, letter_value(letter))
+    }
+  }
+  game.state_checksum(values)
+}
+public function replay_text(replay: Replay) -> Text {
+  change out = "tango-replay-1\nseed={replay.seed}"
+  for each input in replay.inputs {
+    out = out + "\n" + input
+  }
+  out
+}
+public function replay_parse(source: Text) -> Result<Replay, Text> {
+  define lines = split(source, "\n")
+  if length(lines) < 2 or trim(lines[0]) != "tango-replay-1" {
+    return failure("that is not a tango replay")
+  }
+  define parts = split(trim(lines[1]), "=")
+  if length(parts) != 2 or trim(parts[0]) != "seed" {
+    return failure("that replay has no seed")
+  }
+  change seed = 0
+  match parse_int(trim(parts[1])) {
+    success(value) => { seed = value }
+    failure(problem) => { return failure("that replay seed is not a number") }
+  }
+  if length(lines) - 2 > 10000 {
+    return failure("a replay holds at most 10000 inputs")
+  }
+  change replay = replay_new(seed)
+  change i = 2
+  while i < length(lines) {
+    define input = trim(lines[i])
+    if input != "" {
+      match replay_record(replay, input) {
+        success(next) => { replay = next }
+        failure(problem) => { return failure(problem) }
+      }
+    }
+    i = i + 1
+  }
+  success(replay)
+}
