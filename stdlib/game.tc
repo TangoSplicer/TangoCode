@@ -80,15 +80,20 @@ public record StepPlan {
   accumulator: Int
 }
 public function steps_for(elapsed_ms: Int, accumulator: Int) -> StepPlan {
-  change total = accumulator + clamp_value(elapsed_ms, 0, 100)
+  # Arithmetic, not a loop (1.12.0 speed pass): this runs
+  # every frame in both games. Same plan as the loop:
+  # elapsed clamped 0..100, at most five 16ms steps, a
+  # remainder of 16 or more (only when capped) dropped.
+  change elapsed = elapsed_ms
+  if elapsed < 0 { elapsed = 0 }
+  if elapsed > 100 { elapsed = 100 }
+  change total = accumulator + elapsed
   if total < 0 { total = 0 }
-  change steps = 0
-  while total >= 16 and steps < 5 {
-    total = total - 16
-    steps = steps + 1
-  }
-  if total >= 16 { total = 0 }
-  StepPlan { steps: steps, accumulator: total }
+  change steps = Int((total - total % 16) / 16)
+  if steps > 5 { steps = 5 }
+  change rest = total - steps * 16
+  if rest >= 16 { rest = 0 }
+  StepPlan { steps: steps, accumulator: rest }
 }
 
 # Held-input direction: -1, 0 or 1 from buttons plus drag.
@@ -313,12 +318,16 @@ public function tune(notes: List<Int>) -> Text {
   out
 }
 public function sound_effect(name: Text) -> Text {
-  if name == "jump" { return tune([520, 780]) }
-  if name == "coin" { return tune([880, 1320]) }
-  if name == "hurt" { return tune([220, 165]) }
-  if name == "win" { return tune([660, 880, 990, 1320]) }
-  if name == "lose" { return tune([392, 330, 262]) }
-  if name == "click" { return note(660) }
+  # The exact tune() output as literals (1.12.0 speed
+  # pass): building the list and clamping every note on
+  # the catch/win frame was visible slowing. tune and
+  # note above still build any other sequence.
+  if name == "coin" { return "beep 880;beep 1320" }
+  if name == "jump" { return "beep 520;beep 780" }
+  if name == "hurt" { return "beep 220;beep 165" }
+  if name == "win" { return "beep 660;beep 880;beep 990;beep 1320" }
+  if name == "lose" { return "beep 392;beep 330;beep 262" }
+  if name == "click" { return "beep 660" }
   ""
 }
 
@@ -342,10 +351,12 @@ public function particle(x: Int, y: Int, vx: Int, vy: Int, life: Int, colour: Te
 }
 public function burst(x: Int, y: Int, count: Int, colour: Text) -> List<Particle> {
   change out: List<Particle> = []
-  define total = clamp_value(count, 0, 64)
+  change total = count
+  if total < 0 { total = 0 }
+  if total > 64 { total = 64 }
   change i = 0
   while i < total {
-    out = append(out, particle(x, y, (i * 37) % 11 - 5, (i * 53) % 9 - 7, 14 + (i * 7) % 16, colour))
+    out = append(out, Particle { x: x, y: y, vx: (i * 37) % 11 - 5, vy: (i * 53) % 9 - 7, life: 14 + (i * 7) % 16, colour: colour })
     i = i + 1
   }
   out
@@ -353,6 +364,10 @@ public function burst(x: Int, y: Int, count: Int, colour: Text) -> List<Particle
 # Join two lists (existing sparks plus a fresh burst),
 # keeping at most 128, oldest first.
 public function particles_add(existing: List<Particle>, added: List<Particle>) -> List<Particle> {
+  # The common burst-into-empty case copies nothing
+  # (1.12.0): values are immutable, so sharing is safe.
+  if length(existing) == 0 and length(added) <= 128 { return added }
+  if length(added) == 0 and length(existing) <= 128 { return existing }
   change out: List<Particle> = []
   change i = 0
   while i < length(existing) and length(out) < 128 {
@@ -375,7 +390,7 @@ public function particles_step(particles: List<Particle>, gravity: Int) -> List<
   while i < length(particles) and length(out) < 128 {
     define spark = particles[i]
     if spark.life - 1 > 0 {
-      out = append(out, particle(spark.x + spark.vx, spark.y + spark.vy, spark.vx, spark.vy + gravity, spark.life - 1, spark.colour))
+      out = append(out, Particle { x: spark.x + spark.vx, y: spark.y + spark.vy, vx: spark.vx, vy: spark.vy + gravity, life: spark.life - 1, colour: spark.colour })
     }
     i = i + 1
   }
@@ -442,18 +457,25 @@ function save_key_ok(key: Text) -> Bool {
 # million and never strains Int. Letter values are places
 # in this alphabet; anything outside it counts as 97, so
 # an edited-in stray character still moves the checksum.
-# Split once at import, not on every save/load (1.11.0
-# speed pass: saving during play must not stall a frame).
-define save_alphabet = split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_=- \n\r!#$%^&*()[]:;,.?/<>+~", "")
+# The letter's place is the length of the alphabet text
+# before it, which one host split gives directly
+# (1.12.0 speed pass: the old scan walked up to 89
+# letters per body letter in interpreted code, twice per
+# save — backup check plus new text — and that was the
+# word-complete / game-over frame hitch). The values are
+# exactly the old ones, so existing saves still verify:
+# place + 1, or 97 for a letter outside the alphabet
+# (split then returns the whole alphabet, length 89).
+# A precomputed segment table for the repeated
+# header/key text was measured no faster than this
+# (segment lookup plus line splitting ate the gain),
+# so it was not kept.
+define save_alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_=- \n\r!#$%^&*()[]:;,.?/<>+~"
 function save_checksum(body: Text) -> Int {
   change hash = 7
   for each letter in split(body, "") {
-    change value = 97
-    change i = 0
-    while i < length(save_alphabet) {
-      if save_alphabet[i] == letter { value = i + 1; break }
-      i = i + 1
-    }
+    change value = length(split(save_alphabet, letter)[0]) + 1
+    if value > 89 { value = 97 }
     hash = (hash * 31 + value) % 1000003
   }
   hash
@@ -567,25 +589,6 @@ public function save_slot_file(slot: Int) -> Result<Text, Text> {
   }
   success("slot{slot}.save")
 }
-function save_backup(file: Text) -> Result<Text, Text> {
-  match read_file(file) {
-    success(existing) => {
-      if save_ok(existing) {
-        return write_file(file + ".bak", existing)
-      }
-      return success("no valid save to back up")
-    }
-    failure(problem) => {
-      if contains(problem, "not allowed") {
-        return failure(problem)
-      }
-      # No slot file yet: the first save has nothing to
-      # back up. A real write problem still surfaces when
-      # the slot itself is written below.
-      return success("no valid save to back up")
-    }
-  }
-}
 public function save_to_slot(slot: Int, keys: List<Text>, values: List<Int>) -> Result<Text, Text> {
   if length(keys) > 64 {
     return failure("a save slot holds at most 64 values")
@@ -595,7 +598,33 @@ public function save_to_slot(slot: Int, keys: List<Text>, values: List<Int>) -> 
   if length(saved) > 16384 {
     return failure("a save slot holds at most 16384 characters")
   }
-  define backed_up = try save_backup(file)
+  match read_file(file) {
+    success(existing) => {
+      if existing == saved {
+        # Already exactly this save (1.12.0): writing it
+        # again only stalls the frame. Still repair a
+        # missing backup, so the fallback stays real.
+        if file_exists(file + ".bak") {
+          return success("saved")
+        }
+        return write_file(file + ".bak", existing)
+      }
+      if save_ok(existing) {
+        # Back the current good save up first, so a torn
+        # slot write falls back to it. A corrupt slot
+        # never overwrites a good backup.
+        define backed_up = try write_file(file + ".bak", existing)
+      }
+    }
+    failure(problem) => {
+      if contains(problem, "not allowed") {
+        return failure(problem)
+      }
+      # No slot file yet: the first save has nothing to
+      # back up. A real write problem still surfaces when
+      # the slot itself is written below.
+    }
+  }
   write_file(file, saved)
 }
 function save_read_valid(file: Text) -> Result<Text, Text> {
@@ -667,6 +696,7 @@ public function top_scores(top: List<Int>, score: Int) -> List<Int> {
   out
 }
 define name_alphabet = split(" ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "")
+define name_alphabet_text = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 public function name_to_code(name: Text) -> Result<Int, Text> {
   define clean = trim(upper(name))
   if clean == "" or length(clean) > 8 {
@@ -674,13 +704,8 @@ public function name_to_code(name: Text) -> Result<Int, Text> {
   }
   change code = 1
   for each letter in split(clean, "") {
-    change value = 0 - 1
-    change i = 0
-    while i < length(name_alphabet) {
-      if name_alphabet[i] == letter { value = i; break }
-      i = i + 1
-    }
-    if value < 0 {
+    define value = length(split(name_alphabet_text, letter)[0])
+    if value >= 37 {
       return failure("a name uses letters, digits and spaces")
     }
     code = code * 37 + value
@@ -716,10 +741,15 @@ public function save_data_name(data: SaveData) -> Text {
   shown
 }
 function save_data_check(best: Int, sound: Int, name_code: Int, top: List<Int>) -> Int {
-  change check = best * 3 + sound * 5 + name_code % 9973
+  # Modulo first (1.12.0): the same check number for
+  # every valid (non-negative) save, but a hand-typed
+  # import code with a huge best/top can no longer
+  # overflow Int here and turn a plain "that code is
+  # not right" into a program error.
+  change check = (best % 9973) * 3 + sound * 5 + name_code % 9973
   change i = 0
   while i < length(top) {
-    check = check + top[i] * (i + 7)
+    check = check + (top[i] % 9973) * (i + 7)
     i = i + 1
   }
   check % 9973
@@ -772,36 +802,82 @@ public function save_data_from_code(code: Text) -> Result<SaveData, Text> {
 # only best/score: the table starts from best, sound is
 # on, no name — an upgrade, not a reset.
 public function save_data_from_saved(saved: Text) -> SaveData {
-  change data = save_data_new()
-  match save_value(saved, "best") {
-    some(value) => { if value > 0 { data = SaveData { best: value, sound: data.sound, name_code: data.name_code, top: top_scores(data.top, value) } } }
-    none => { }
-  }
-  match save_value(saved, "sound") {
-    some(value) => { data = SaveData { best: data.best, sound: clamp_value(value, 0, 1), name_code: data.name_code, top: data.top } }
-    none => { }
-  }
-  match save_value(saved, "name_code") {
-    some(value) => { if value >= 0 { data = SaveData { best: data.best, sound: data.sound, name_code: value, top: data.top } } }
-    none => { }
-  }
-  change top: List<Int> = []
-  change i = 1
-  while i <= 5 {
-    change entry = 0
-    match save_value(saved, "top{i}") {
-      some(value) => { if value > 0 { entry = value } }
-      none => { }
+  # One pass over the lines (1.12.0 speed pass): this used
+  # to call save_value eight times, and every save_value
+  # re-verified the checksum and re-split the text, so
+  # loading at start paid nine checksums. The reading is
+  # the same: first line for a key wins, a value that is
+  # not a whole number reads as missing, v2 reserves
+  # version/checksum, and a text that is not a save at
+  # all reads as a fresh SaveData.
+  change best = 0
+  change sound = 1
+  change name_code = 0
+  change top: List<Int> = [0, 0, 0, 0, 0]
+  if save_ok(saved) {
+    define lines = split(saved, "\n")
+    define is_v2 = trim(lines[0]) == "tango-save-2"
+    change seen_best = false
+    change seen_sound = false
+    change seen_name = false
+    change seen_top: List<Bool> = [false, false, false, false, false]
+    for each line in lines {
+      define parts = split(line, "=")
+      if length(parts) == 2 {
+        define key = trim(parts[0])
+        if not (is_v2 and (key == "version" or key == "checksum")) {
+          change value = 0
+          change is_number = false
+          match parse_int(trim(parts[1])) {
+            success(number) => { value = number; is_number = true }
+            failure(problem) => { }
+          }
+          if is_number {
+            if key == "best" and not seen_best {
+              seen_best = true
+              if value > 0 { best = value }
+            } else if key == "sound" and not seen_sound {
+              seen_sound = true
+              sound = value
+              if sound < 0 { sound = 0 }
+              if sound > 1 { sound = 1 }
+            } else if key == "name_code" and not seen_name {
+              seen_name = true
+              if value >= 0 { name_code = value }
+            } else if key == "top1" or key == "top2" or key == "top3" or key == "top4" or key == "top5" {
+              define at = length(split("top1top2top3top4top5", key)[0])
+              define slot = Int((at - at % 4) / 4)
+              if not seen_top[slot] {
+                seen_top[slot] = true
+                if value > 0 { top[slot] = value }
+              }
+            }
+          } else {
+            # A first line whose value is not a number
+            # still counts as that key's line, exactly as
+            # save_value returning none for it did.
+            if key == "best" { seen_best = true }
+            if key == "sound" { seen_sound = true }
+            if key == "name_code" { seen_name = true }
+            if key == "top1" { seen_top[0] = true }
+            if key == "top2" { seen_top[1] = true }
+            if key == "top3" { seen_top[2] = true }
+            if key == "top4" { seen_top[3] = true }
+            if key == "top5" { seen_top[4] = true }
+          }
+        }
+      }
     }
-    top = append(top, entry)
-    i = i + 1
   }
   if top[0] > 0 {
-    change best = data.best
-    if top[0] > best { best = top[0] }
-    data = SaveData { best: best, sound: data.sound, name_code: data.name_code, top: top_scores(top, 0) }
+    define table = top_scores(top, 0)
+    if table[0] > best { best = table[0] }
+    return SaveData { best: best, sound: sound, name_code: name_code, top: table }
   }
-  data
+  if best > 0 {
+    return SaveData { best: best, sound: sound, name_code: name_code, top: top_scores([0, 0, 0, 0, 0], best) }
+  }
+  SaveData { best: best, sound: sound, name_code: name_code, top: top }
 }
 public function load_save_data(slot: Int) -> Result<SaveData, Text> {
   change loaded: Result<SaveData, Text> = failure("no save yet")
@@ -817,7 +893,20 @@ public function load_save_data(slot: Int) -> Result<SaveData, Text> {
 # enters a half-finished score into the table twice.
 public function save_save_data(slot: Int, data: SaveData, score: Int) -> Result<Text, Text> {
   define top = top_scores(data.top, 0)
-  save_to_slot(slot, ["best", "score", "sound", "name_code", "top1", "top2", "top3", "top4", "top5"], [data.best, score, clamp_value(data.sound, 0, 1), data.name_code, top[0], top[1], top[2], top[3], top[4]])
+  # Zero top entries are left out (1.12.0): the loader
+  # reads a missing top entry as 0, old loaders included,
+  # so the loaded data is identical and the checksum —
+  # the expensive part of saving mid-frame — runs over
+  # a shorter body, most of all early in a player's
+  # first games when the table is still empty.
+  change keys: List<Text> = ["best", "score", "sound", "name_code"]
+  change values: List<Int> = [data.best, score, clamp_value(data.sound, 0, 1), data.name_code]
+  if top[0] != 0 { keys = append(keys, "top1"); values = append(values, top[0]) }
+  if top[1] != 0 { keys = append(keys, "top2"); values = append(values, top[1]) }
+  if top[2] != 0 { keys = append(keys, "top3"); values = append(values, top[2]) }
+  if top[3] != 0 { keys = append(keys, "top4"); values = append(values, top[3]) }
+  if top[4] != 0 { keys = append(keys, "top5"); values = append(values, top[4]) }
+  save_to_slot(slot, keys, values)
 }
 
 # ---- Slopes, moving platforms, triggers (1.8.0) ----
