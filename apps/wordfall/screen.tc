@@ -26,7 +26,8 @@ change spawn_count = 0
 change letter = "C"
 change letter_x = 160
 change letter_y = 70
-change letter_vy = 1
+change letter_y_sub = 7000
+change letter_vy_sub = 60
 change message = "Catch the next letter"
 change pending_sound = ""
 change particles: List<game.Particle> = []
@@ -48,6 +49,12 @@ function spelled() -> Text {
   }
   if out == "" { "_" } else { out }
 }
+function speed_level() -> Int {
+  change level = word_index
+  if level > 5 { level = 5 }
+  level
+}
+function fall_cap_sub() -> Int { 140 + speed_level() * 25 }
 function load_best() -> Unit {
   match game.load_from_slot(1) {
     success(saved) => {
@@ -79,7 +86,10 @@ function spawn_letter() -> Unit {
   }
   letter_x = 30 + (spawn_count * 67) % 290
   letter_y = 64
-  letter_vy = 1
+  letter_y_sub = 6400
+  # 1.10.2 (Jason: letters drop too fast): sub-pixel fall,
+  # 0.60px/step rising gently; cap grows per word done.
+  letter_vy_sub = 60 + speed_level() * 10
 }
 function reset_game() -> Unit {
   score = 0
@@ -134,10 +144,15 @@ function step() -> Unit {
   define move = game.held_direction(left_held, right_held, 0)
   basket_x = game.clamp_value(basket_x + move * 6, 0, 300)
   if drag_x >= 0 { basket_x = game.clamp_value(drag_x - 30, 0, 300) }
-  # Falling-letter physics: gravity accelerates, capped.
-  letter_vy = letter_vy + 1
-  if letter_vy > 7 { letter_vy = 7 }
-  letter_y = letter_y + letter_vy
+  # Falling-letter physics (1.10.2): gentle gravity in
+  # hundredths of a pixel/step. First word caps at
+  # 1.40px/step (~4s to fall, was ~0.9s at 7px/step);
+  # each completed word raises the cap by 0.25px/step,
+  # max 2.65px/step. HUD shows Speed level visibly.
+  letter_vy_sub = letter_vy_sub + 2
+  if letter_vy_sub > fall_cap_sub() { letter_vy_sub = fall_cap_sub() }
+  letter_y_sub = letter_y_sub + letter_vy_sub
+  letter_y = Int((letter_y_sub - letter_y_sub % 100) / 100)
   if letter_y >= 408 {
     if letter_x + 14 > basket_x and letter_x < basket_x + 60 {
       catch_letter()
@@ -174,7 +189,7 @@ function draw() -> Unit {
   commands = commands + ";" + hud_draw()
   commands = commands + ";" + "text 10 92 white Word {target_word()}"
   commands = commands + ";" + "text 10 118 yellow Spelled {spelled()}"
-  commands = commands + ";" + "text 170 92 white Next {needed_letter()}"
+  commands = commands + ";" + "text 170 92 white Next {needed_letter()} Speed {speed_level() + 1}"
   if scene == "title" {
     commands = commands + ";" + menu_draw()
     commands = commands + ";" + dialog_draw()
