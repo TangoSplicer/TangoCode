@@ -1,19 +1,20 @@
 allow files
 use stdlib game
-use stdlib text
-# Wordfall (1.10.0): second genre proof, VISIBLE in the
-# bundled APK beside Emberfall (shell switch buttons).
-# Falling letters use gravity/bounce physics words; catch
-# the next needed letter in the basket to spell the word.
-# Menu/HUD/dialog drawn locally: importing the full
-# 1,364-line engine for five draw calls made the switch
-# load heavy enough to crash the APK (1.10.1 fix).
-# Best score saves slot 1 in wordfall's own save folder;
+# Wordfall: second genre proof, one game per APK (1.10.1).
+# Catch the next needed letter in the basket to spell the
+# word; decoys must be dodged. Menu/HUD/dialog drawn
+# locally: importing the full engine for five draw calls
+# made the load heavy enough to crash the APK (1.10.1).
+# 1.11.0: save-store layers visible (sound setting, top-5
+# scores, profile name, export/import code; delete-my-data
+# is a shell button) and a speed pass — the word, needed
+# letter, spelled text, HUD and panel are cached and only
+# rebuilt when they change, never per frame. Best/top/
+# sound/name save in slot 1 in wordfall's own save folder;
 # denied consent is a failure value, never fatal.
 change scene = "title"
 change score = 0
 change lives = 3
-change best = 0
 change tick = 0
 change accumulator = 0
 change basket_x = 150
@@ -25,71 +26,99 @@ change letter_index = 0
 change spawn_count = 0
 change letter = "C"
 change letter_x = 160
-change letter_y = 70
-change letter_y_sub = 7000
+change letter_y = 64
+change letter_y_sub = 6400
 change letter_vy_sub = 60
 change message = "Catch the next letter"
 change pending_sound = ""
 change particles: List<game.Particle> = []
 define words: List<Text> = ["CAT", "GEM", "KNIGHT", "BANNER", "EMBER", "QUEST"]
 define decoys: List<Text> = ["X", "Z", "Q", "J", "V", "Y"]
+# Cached word state (1.11.0 speed pass).
+change word_text = "CAT"
+change word_letters: List<Text> = ["C", "A", "T"]
+change needed_text = "C"
+change spelled_text = "_"
+change speed_cached = 0
+change fall_cap_cached = 140
+change hud_text = ""
+change hud_score = 0 - 1
+change hud_lives = 0 - 1
+change hud_best = 0 - 1
+# Save-store layers.
+change data = game.save_data_new()
+change player_name = "Player"
+change sound_on = true
+change show_panel = false
+change export_text = ""
+change panel_text = ""
+change panel_dirty = true
 
-function target_word() -> Text { words[word_index % length(words)] }
-function needed_letter() -> Text {
-  define letters = text.characters(target_word())
-  if letter_index < length(letters) { letters[letter_index] } else { "?" }
-}
-function spelled() -> Text {
+function refresh_word() -> Unit {
+  word_text = words[word_index % length(words)]
+  word_letters = split(word_text, "")
+  if letter_index < length(word_letters) {
+    needed_text = word_letters[letter_index]
+  } else {
+    needed_text = "?"
+  }
   change out = ""
-  define letters = text.characters(target_word())
   change i = 0
-  while i < letter_index and i < length(letters) {
-    out = out + letters[i]
+  while i < letter_index and i < length(word_letters) {
+    out = out + word_letters[i]
     i = i + 1
   }
-  if out == "" { "_" } else { out }
+  if out == "" { spelled_text = "_" } else { spelled_text = out }
+  speed_cached = word_index
+  if speed_cached > 5 { speed_cached = 5 }
+  fall_cap_cached = 140 + speed_cached * 25
 }
-function speed_level() -> Int {
-  change level = word_index
-  if level > 5 { level = 5 }
-  level
+function apply_data() -> Unit {
+  player_name = game.save_data_name(data)
+  sound_on = data.sound != 0
+  panel_dirty = true
+  hud_best = 0 - 1
 }
-function fall_cap_sub() -> Int { 140 + speed_level() * 25 }
-function load_best() -> Unit {
-  match game.load_from_slot(1) {
-    success(saved) => {
-      match game.save_value(saved, "best") {
-        some(value) => { if value > best { best = value } }
-        none => { }
-      }
-    }
+function load_data() -> Unit {
+  match game.load_save_data(1) {
+    success(saved) => { data = saved }
     failure(problem) => { }
   }
+  apply_data()
 }
-function save_best() -> Unit {
+# Save now; the plain message says whether it landed.
+# Consent denied is a failure value the player can fix
+# with Allow saves, never a crash.
+function persist(done_message: Text) -> Unit {
+  match game.save_save_data(1, data, score) {
+    success(done) => { message = done_message }
+    failure(problem) => { message = "Saves are off - tap Allow saves" }
+  }
+  panel_dirty = true
+}
+function fold_score() -> Unit {
+  change best = data.best
   if score > best { best = score }
-  match game.save_to_slot(1, ["best", "score"], [best, score]) {
-    success(done) => { }
-    failure(problem) => { }
-  }
+  data = game.SaveData { best: best, sound: data.sound, name_code: data.name_code, top: game.top_scores(data.top, score) }
 }
-load_best()
+load_data()
+refresh_word()
 function spawn_letter() -> Unit {
   spawn_count = spawn_count + 1
   # Deterministic: two needed, then a decoy, repeat. The
   # x lane cycles so the basket must move.
   if spawn_count % 3 == 0 {
     letter = decoys[(spawn_count + word_index) % length(decoys)]
-    if letter == needed_letter() { letter = "X" }
+    if letter == needed_text { letter = "X" }
   } else {
-    letter = needed_letter()
+    letter = needed_text
   }
   letter_x = 30 + (spawn_count * 67) % 290
   letter_y = 64
   letter_y_sub = 6400
-  # 1.10.2 (Jason: letters drop too fast): sub-pixel fall,
-  # 0.60px/step rising gently; cap grows per word done.
-  letter_vy_sub = 60 + speed_level() * 10
+  # Sub-pixel fall (1.10.2): 0.60px/step rising gently;
+  # cap grows per word done, HUD Speed 1-6.
+  letter_vy_sub = 60 + speed_cached * 10
 }
 function reset_game() -> Unit {
   score = 0
@@ -102,37 +131,51 @@ function reset_game() -> Unit {
   spawn_count = 0
   particles = []
   message = "Catch the next letter"
+  refresh_word()
   spawn_letter()
 }
 function lose_life(why: Text) -> Unit {
   lives = lives - 1
   message = why
   pending_sound = "hurt"
-  particles = game.particles_add(particles, game.burst(basket_x + 30, 420, 10, "red"))
+  particles = game.particles_add(particles, game.burst(basket_x + 30, 420, 6, "red"))
   if lives <= 0 {
     scene = "over"
     pending_sound = "lose"
-    save_best()
+    fold_score()
+    persist("Game over - score saved")
+    if message == "Saves are off - tap Allow saves" {
+      message = "Game over - saves are off"
+    }
+    show_panel = true
   } else {
     spawn_letter()
   }
 }
 function catch_letter() -> Unit {
-  if letter == needed_letter() {
+  if letter == needed_text {
     score = score + 10
     letter_index = letter_index + 1
     pending_sound = "coin"
-    particles = game.particles_add(particles, game.burst(basket_x + 30, 410, 12, "yellow"))
-    if letter_index >= length(text.characters(target_word())) {
+    particles = game.particles_add(particles, game.burst(basket_x + 30, 410, 8, "yellow"))
+    if letter_index >= length(word_letters) {
       score = score + 25
-      message = "Word complete {target_word()}"
+      message = "Word complete {word_text}"
       pending_sound = "win"
       word_index = word_index + 1
       letter_index = 0
-      save_best()
+      change best = data.best
+      if score > best {
+        data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+      }
+      match game.save_save_data(1, data, score) {
+        success(done) => { }
+        failure(problem) => { }
+      }
     } else {
       message = "Good catch"
     }
+    refresh_word()
     spawn_letter()
   } else {
     lose_life("Wrong letter {letter}")
@@ -141,22 +184,21 @@ function catch_letter() -> Unit {
 function step() -> Unit {
   tick = tick + 1
   if length(particles) > 0 { particles = game.particles_step(particles, 1) }
-  define move = game.held_direction(left_held, right_held, 0)
-  basket_x = game.clamp_value(basket_x + move * 6, 0, 300)
-  if drag_x >= 0 { basket_x = game.clamp_value(drag_x - 30, 0, 300) }
-  # Falling-letter physics (1.10.2): gentle gravity in
-  # hundredths of a pixel/step. First word caps at
-  # 1.40px/step (~4s to fall, was ~0.9s at 7px/step);
-  # each completed word raises the cap by 0.25px/step,
-  # max 2.65px/step. HUD shows Speed level visibly.
+  change move = 0
+  if left_held { move = move - 1 }
+  if right_held { move = move + 1 }
+  basket_x = basket_x + move * 6
+  if drag_x >= 0 { basket_x = drag_x - 30 }
+  if basket_x < 0 { basket_x = 0 }
+  if basket_x > 300 { basket_x = 300 }
   letter_vy_sub = letter_vy_sub + 2
-  if letter_vy_sub > fall_cap_sub() { letter_vy_sub = fall_cap_sub() }
+  if letter_vy_sub > fall_cap_cached { letter_vy_sub = fall_cap_cached }
   letter_y_sub = letter_y_sub + letter_vy_sub
   letter_y = Int((letter_y_sub - letter_y_sub % 100) / 100)
   if letter_y >= 408 {
     if letter_x + 14 > basket_x and letter_x < basket_x + 60 {
       catch_letter()
-    } else if letter == needed_letter() {
+    } else if letter == needed_text {
       lose_life("Missed {letter}")
     } else {
       message = "Decoy dodged"
@@ -165,57 +207,99 @@ function step() -> Unit {
     }
   }
 }
-function hud_draw() -> Text {
-  change out = "text 10 25 white Score {score} Lives {lives}"
-  if best > 0 { out = out + ";text 10 48 white Best {best}" }
-  define filled = game.clamp_value(lives, 0, 3) * 100 / 3
-  out = out + ";rect 10 58 100 8 gray"
-  if filled > 0 {
-    change colour = "green"
-    if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
-    out = out + ";rect 10 58 {filled} 8 {colour}"
+function hud() -> Text {
+  if hud_score != score or hud_lives != lives or hud_best != data.best {
+    hud_score = score
+    hud_lives = lives
+    hud_best = data.best
+    change out = "text 10 25 white Score {score} Lives {lives}"
+    if data.best > 0 { out = out + ";text 10 48 white Best {data.best}" }
+    # Whole pixels only: lives * 100 / 3 is Decimal
+    # (66.66...), which made the whole draw line invalid
+    # after the first miss and froze the canvas (1.11.0).
+    change filled = lives * 33
+    if filled < 0 { filled = 0 }
+    if filled > 100 { filled = 100 }
+    out = out + ";rect 10 58 100 8 gray"
+    if filled > 0 {
+      change colour = "green"
+      if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
+      out = out + ";rect 10 58 {filled} 8 {colour}"
+    }
+    hud_text = out
   }
-  out
+  hud_text
 }
-function menu_draw() -> Text {
-  "rect 60 150 240 122 black;text 72 174 white Wordfall;text 72 202 yellow > Start;text 72 228 gray   Catch letters;text 72 254 gray   Spell words"
+function panel() -> Text {
+  if panel_dirty {
+    panel_dirty = false
+    change sound_word = "off"
+    if sound_on { sound_word = "on" }
+    change out = "rect 30 140 300 190 black"
+    out = out + ";text 45 168 white Player {player_name}"
+    out = out + ";text 45 192 white Sound {sound_word}"
+    out = out + ";text 45 216 yellow Top scores"
+    out = out + ";text 45 240 white 1 {data.top[0]}  2 {data.top[1]}  3 {data.top[2]}"
+    out = out + ";text 45 264 white 4 {data.top[3]}  5 {data.top[4]}"
+    if export_text != "" {
+      out = out + ";text 45 292 white Code {export_text}"
+    } else {
+      out = out + ";text 45 292 gray Tap Export for a code"
+    }
+    out = out + ";text 45 316 gray Sound Scores Export below"
+    panel_text = out
+  }
+  panel_text
 }
-function dialog_draw() -> Text {
-  "rect 20 300 320 108 black;text 32 324 yellow Elder;text 32 350 white Move the basket. Catch only;text 32 372 white the next letter.;text 32 396 yellow > Go"
-}
+define menu_text = "rect 60 150 240 122 black;text 72 174 white Wordfall;text 72 202 yellow > Start;text 72 228 gray   Catch letters;text 72 254 gray   Spell words"
+define dialog_text = "rect 20 300 320 108 black;text 32 324 yellow Elder;text 32 350 white Move the basket. Catch only;text 32 372 white the next letter.;text 32 396 yellow > Go"
 function draw() -> Unit {
-  change commands = "clear blue"
-  commands = commands + ";circle 316 52 22 yellow"
-  commands = commands + ";" + hud_draw()
-  commands = commands + ";" + "text 10 92 white Word {target_word()}"
-  commands = commands + ";" + "text 10 118 yellow Spelled {spelled()}"
-  commands = commands + ";" + "text 170 92 white Next {needed_letter()} Speed {speed_level() + 1}"
+  change commands = "clear blue;circle 316 52 22 yellow;"
+  commands = commands + hud()
+  commands = commands + ";text 10 92 white Word {word_text}"
+  commands = commands + ";text 10 118 yellow Spelled {spelled_text}"
+  commands = commands + ";text 170 92 white Next {needed_text} Speed {speed_cached + 1}"
   if scene == "title" {
-    commands = commands + ";" + menu_draw()
-    commands = commands + ";" + dialog_draw()
+    commands = commands + ";" + menu_text
+    commands = commands + ";" + dialog_text
+    commands = commands + ";text 10 470 white {message}"
   } else {
-    # Falling letter tile, basket, ground.
-    commands = commands + ";" + "rect {letter_x} {letter_y} 28 28 orange"
-    commands = commands + ";" + "text {letter_x + 8} {letter_y + 20} black {letter}"
-    commands = commands + ";" + "rect {basket_x} 428 60 12 gray"
-    commands = commands + ";" + "rect {basket_x + 6} 416 8 14 gray"
-    commands = commands + ";" + "rect {basket_x + 46} 416 8 14 gray"
-    commands = commands + ";" + "rect 0 444 360 36 green"
-    commands = commands + ";" + "text 10 470 white {message}"
+    commands = commands + ";rect {letter_x} {letter_y} 28 28 orange"
+    commands = commands + ";text {letter_x + 8} {letter_y + 20} black {letter}"
+    commands = commands + ";rect {basket_x} 428 60 12 gray"
+    commands = commands + ";rect {basket_x + 6} 416 8 14 gray"
+    commands = commands + ";rect {basket_x + 46} 416 8 14 gray"
+    commands = commands + ";rect 0 444 360 36 green"
+    commands = commands + ";text 10 470 white {message}"
     if scene == "paused" {
-      commands = commands + ";" + "text 140 240 white Paused"
+      commands = commands + ";text 140 240 white Paused"
     } else if scene == "over" {
-      commands = commands + ";" + "text 105 240 white Game Over"
-      commands = commands + ";" + "text 90 268 white Tap Start again"
+      commands = commands + ";text 105 240 white Game Over"
+      commands = commands + ";text 90 268 white Tap Start again"
     }
   }
+  if show_panel {
+    commands = commands + ";" + panel()
+  }
   if length(particles) > 0 {
-    define drawn = game.particles_draw(particles, 0)
-    if drawn != "" { commands = commands + ";" + drawn }
+    # Inline particle draw (1.11.0): same circles as
+    # game.particles_draw, no per-spark function calls.
+    change spark_i = 0
+    while spark_i < length(particles) {
+      define spark = particles[spark_i]
+      if spark.life > 0 {
+        change radius = 1
+        if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
+        commands = commands + ";circle {spark.x - 0} {spark.y} {radius} {spark.colour}"
+      }
+      spark_i = spark_i + 1
+    }
   }
   if pending_sound != "" {
-    define effect = game.sound_effect(pending_sound)
-    if effect != "" { commands = commands + ";" + effect }
+    if sound_on {
+      define effect = game.sound_effect(pending_sound)
+      if effect != "" { commands = commands + ";" + effect }
+    }
     pending_sound = ""
   }
   show("draw:" + commands)
@@ -228,6 +312,47 @@ function on_tap(label: Text) -> Unit {
   } else if label == "pause" {
     if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
     draw()
+  } else if label == "sound" {
+    sound_on = not sound_on
+    change sound_value = 0
+    if sound_on { sound_value = 1 }
+    data = game.SaveData { best: data.best, sound: sound_value, name_code: data.name_code, top: data.top }
+    show_panel = true
+    if sound_on { persist("Sound on") } else { persist("Sound off") }
+    draw()
+  } else if label == "scores" {
+    show_panel = not show_panel
+    panel_dirty = true
+    draw()
+  } else if label == "export" {
+    export_text = game.save_data_code(data)
+    show_panel = true
+    panel_dirty = true
+    message = "Copy your code below"
+    draw()
+  } else if starts_with(label, "profile:") {
+    match game.name_to_code(replace(label, "profile:", "")) {
+      success(code) => {
+        data = game.SaveData { best: data.best, sound: data.sound, name_code: code, top: data.top }
+        apply_data()
+        show_panel = true
+        persist("Name saved {player_name}")
+      }
+      failure(problem) => { message = problem; show_panel = true }
+    }
+    draw()
+  } else if starts_with(label, "import:") {
+    match game.save_data_from_code(replace(label, "import:", "")) {
+      success(imported) => {
+        data = imported
+        apply_data()
+        export_text = ""
+        show_panel = true
+        persist("Code imported")
+      }
+      failure(problem) => { message = problem; show_panel = true }
+    }
+    draw()
   } else if label == "down:left" or label == "left" {
     left_held = true
   } else if label == "up:left" {
@@ -237,9 +362,9 @@ function on_tap(label: Text) -> Unit {
   } else if label == "up:right" {
     right_held = false
   } else if label == "down:jump" or label == "jump" {
-    # Jump button = dash basket to the falling letter lane
-    # is too easy; instead it nudges basket toward letter.
-    if letter_x + 14 < basket_x + 30 { basket_x = game.clamp_value(basket_x - 24, 0, 300) } else { basket_x = game.clamp_value(basket_x + 24, 0, 300) }
+    if letter_x + 14 < basket_x + 30 { basket_x = basket_x - 24 } else { basket_x = basket_x + 24 }
+    if basket_x < 0 { basket_x = 0 }
+    if basket_x > 300 { basket_x = 300 }
     draw()
   } else if starts_with(label, "drag:") {
     match parse_int(replace(label, "drag:", "")) {
