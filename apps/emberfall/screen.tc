@@ -1,21 +1,19 @@
 allow files
 use stdlib game
-# Emberfall: fantasy side-scroller proof, built on the
-# reusable stdlib game words (scenes, entities, tilemap,
-# collision, sound, save). Fixed 16ms simulation steps,
-# held input, camera, sprites. The shell sends start,
-# down:/up: left/right/jump, drag:x, up:drag, pause and
-# frame:<elapsed-ms>. Legacy frame = 16ms.
-# Best score saves to slot 1 through the reusable shell
-# save store (1.7.0) where consent is allowed; denied is a
-# failure value the game ignores, never fatal. Particles
-# burst on gems/hurt/win through stdlib game words.
-# 1.8.0 level: a slope hill (x 180..420), a moving
-# platform patrolling x 600..680, and a one-shot
-# checkpoint trigger at x 500, all through the reusable
-# game slope/platform/trigger words. Each is only
-# consulted near its x range, so most frames pay nothing
-# for them (Jason reported low fps; do not worsen it).
+# Emberfall: fantasy side-scroller proof on the reusable
+# stdlib game words. Fixed 16ms simulation steps, held
+# input, camera, sprites. The shell sends start, down:/up:
+# left/right/jump, drag:x, up:drag, pause, frame:<ms> and
+# the save-layer taps sound/scores/export/profile:/import:.
+# 1.11.0 speed pass: the frame path is inlined arithmetic
+# and cached segments (background per camera, HUD, panel)
+# instead of a reusable-word call per sprite/tile/platform
+# per frame — the words still exist for other games, this
+# game was paying meta-circular call cost for constants.
+# Save-store layers visible: sound setting, top-5 scores,
+# profile name, export/import code (delete-my-data is a
+# shell button). Slot 1 in emberfall's own save folder;
+# denied consent is a failure value, never fatal.
 change hero_x = 40
 change hero_y = 364
 change hero_vy = 0
@@ -24,8 +22,7 @@ change grounded = true
 change camera = 0
 change score = 0
 change lives = 3
-change scene = game.scene("title")
-change best = 0
+change scene = "title"
 change tick = 0
 change accumulator = 0
 change pending_sound = ""
@@ -34,52 +31,63 @@ change right_held = false
 change jump_held = false
 change jump_buffer = 0
 change drag_dir = 0
-change goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
+change goblin_x = 820
+change goblin_vx = 2
 change hurt_cooldown = 0
-change gems: List<game.Entity> = fresh_gems()
+change gem_active: List<Bool> = [true, true, true, true, true, true]
+define gem_x: List<Int> = [292, 560, 700, 980, 1220, 1400]
+define gem_y: List<Int> = [340, 286, 356, 316, 246, 356]
 change particles: List<game.Particle> = []
 change checkpoint = false
-change checkpoint_trigger = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
-define platforms: List<game.Box> = [game.box(360, 330, 120, 12), game.box(900, 330, 140, 12), game.box(1180, 290, 140, 12)]
-define hill_up = game.slope(180, 400, 300, 376)
-define hill_down = game.slope(300, 376, 420, 400)
-define lift = game.moving_platform(120, 12, 600, 300, 680, 300, 1)
-define ground_rows: List<Text> = ["####################"]
+# Cached draw segments (1.11.0).
+change bg_text = ""
+change bg_camera = 0 - 1
+change hud_text = ""
+change hud_score = 0 - 1
+change hud_lives = 0 - 1
+change hud_best = 0 - 1
+change message = ""
+# Save-store layers.
+change data = game.save_data_new()
+change player_name = "Player"
+change sound_on = true
+change show_panel = false
+change export_text = ""
+change panel_text = ""
+change panel_dirty = true
 
-function fresh_gems() -> List<game.Entity> {
-  [game.entity("gem", 292, 340, 16, 16, 0, 0, 1), game.entity("gem", 560, 286, 16, 16, 0, 0, 1), game.entity("gem", 700, 356, 16, 16, 0, 0, 1), game.entity("gem", 980, 316, 16, 16, 0, 0, 1), game.entity("gem", 1220, 246, 16, 16, 0, 0, 1), game.entity("gem", 1400, 356, 16, 16, 0, 0, 1)]
+function apply_data() -> Unit {
+  player_name = game.save_data_name(data)
+  sound_on = data.sound != 0
+  panel_dirty = true
+  hud_best = 0 - 1
 }
-function load_best() -> Unit {
-  match game.load_from_slot(1) {
-    success(saved) => {
-      match game.save_value(saved, "best") {
-        some(value) => { if value > best { best = value } }
-        none => { }
-      }
-    }
+function load_data() -> Unit {
+  match game.load_save_data(1) {
+    success(saved) => { data = saved }
     failure(problem) => {
       # Legacy pre-slot save upgrades on next save.
       match game.load_game("emberfall-save.txt") {
-        success(saved) => {
-          match game.save_value(saved, "best") {
-            some(value) => { if value > best { best = value } }
-            none => { }
-          }
-        }
+        success(saved) => { data = game.save_data_from_saved(saved) }
         failure(ignored) => { }
       }
     }
   }
+  apply_data()
 }
-function save_best() -> Unit {
-  if score > best { best = score }
-  match game.save_to_slot(1, ["best", "score"], [best, score]) {
-    success(done) => { }
-    failure(problem) => { }
+function persist(done_message: Text) -> Unit {
+  match game.save_save_data(1, data, score) {
+    success(done) => { message = done_message }
+    failure(problem) => { message = "Saves are off - tap Allow saves" }
   }
+  panel_dirty = true
 }
-load_best()
-
+function fold_score() -> Unit {
+  change best = data.best
+  if score > best { best = score }
+  data = game.SaveData { best: best, sound: data.sound, name_code: data.name_code, top: game.top_scores(data.top, score) }
+}
+load_data()
 function reset_game() -> Unit {
   hero_x = 40
   hero_y = 364
@@ -90,35 +98,45 @@ function reset_game() -> Unit {
   camera = 0
   score = 0
   lives = 3
-  scene = game.scene("title")
+  scene = "title"
   tick = 0
   accumulator = 0
-  goblin = game.entity("goblin", 820, 368, 28, 32, 2, 0, 3)
+  goblin_x = 820
+  goblin_vx = 2
   hurt_cooldown = 0
-  gems = fresh_gems()
+  gem_active = [true, true, true, true, true, true]
   particles = []
   checkpoint = false
-  checkpoint_trigger = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
+  message = ""
 }
 function step() -> Unit {
   tick = tick + 1
   if length(particles) > 0 { particles = game.particles_step(particles, 1) }
-  scene = game.Scene { name: scene.name, tick: scene.tick + 1 }
   define previous_x = hero_x
-  define previous_y = hero_y
-  define move = game.held_direction(left_held, right_held, drag_dir)
+  change move = drag_dir
+  if left_held { move = move - 1 }
+  if right_held { move = move + 1 }
+  if move < 0 - 1 { move = 0 - 1 }
+  if move > 1 { move = 1 }
   if move < 0 { facing = 0 - 1 }
   if move > 0 { facing = 1 }
-  # Riding the moving platform carries the hero with it.
-  if grounded and hero_x > 560 and hero_x < 840 and game.platform_riding(game.box(hero_x, hero_y, 24, 36), lift, tick - 1) {
-    hero_x = hero_x + game.platform_delta(lift, tick).x
+  # Moving platform (x 600..680 at y 300, ping-pong 1px/
+  # tick): riding carries the hero. Phase arithmetic
+  # inline — same numbers as game.platform_at(lift, tick).
+  change lift_phase = tick % 160
+  if lift_phase > 80 { lift_phase = 160 - lift_phase }
+  define lift_x = 600 + lift_phase
+  change lift_phase_before = (tick - 1) % 160
+  if lift_phase_before > 80 { lift_phase_before = 160 - lift_phase_before }
+  if grounded and hero_x > 560 and hero_x < 840 and hero_y + 36 >= 299 and hero_y + 36 <= 301 and hero_x + 24 > 600 + lift_phase_before and hero_x < 720 + lift_phase_before {
+    hero_x = hero_x + lift_phase - lift_phase_before
   }
-  hero_x = game.clamp_value(hero_x + move * 4, 0, 1540)
-  # Buffered jump (1.6.2): a quick Jump tap can be pressed
-  # and released between two frames while another finger
-  # holds Right, so down+up both process before any step
-  # runs and a held-only check never sees it. The press is
-  # latched for 12 steps, consumed on the next grounded step.
+  hero_x = hero_x + move * 4
+  if hero_x < 0 { hero_x = 0 }
+  if hero_x > 1540 { hero_x = 1540 }
+  # Buffered jump (1.6.2): a quick Jump tap can press and
+  # release between frames while another finger holds
+  # Right; the press latches for 12 steps.
   if jump_buffer > 0 and grounded {
     hero_vy = 0 - 13
     grounded = false
@@ -133,29 +151,34 @@ function step() -> Unit {
   hero_y = hero_y + hero_vy
   grounded = false
   if hero_vy >= 0 {
-    define top = game.landing_top(game.box(hero_x, hero_y, 24, 36), previous_feet, platforms)
-    if top > 0 {
-      hero_y = top - 36
+    # Static platforms (360,330,120) (900,330,140)
+    # (1180,290,140): one-way landing, inline.
+    if previous_feet <= 330 and hero_y + 36 >= 330 and hero_x + 24 > 360 and hero_x < 480 {
+      hero_y = 294
+      hero_vy = 0
+      grounded = true
+    } else if previous_feet <= 330 and hero_y + 36 >= 330 and hero_x + 24 > 900 and hero_x < 1040 {
+      hero_y = 294
+      hero_vy = 0
+      grounded = true
+    } else if previous_feet <= 290 and hero_y + 36 >= 290 and hero_x + 24 > 1180 and hero_x < 1320 {
+      hero_y = 254
       hero_vy = 0
       grounded = true
     }
   }
-  # Slope hill: snap onto the surface when falling or
-  # walking into it, only while over the hill.
+  # Slope hill x 180..420, top 400 up to 376 and back:
+  # snap onto the surface, only while over the hill.
   if hero_vy >= 0 and hero_x + 12 >= 180 and hero_x + 12 <= 420 {
-    change hill_top = 0
+    change hill_top = 400
     if hero_x + 12 <= 300 {
-      match game.slope_top_at(hill_up, hero_x + 12) {
-        some(top) => { hill_top = top }
-        none => { }
-      }
+      define scaled = (0 - 24) * (hero_x + 12 - 180)
+      hill_top = 400 + Int((scaled - scaled % 120) / 120)
     } else {
-      match game.slope_top_at(hill_down, hero_x + 12) {
-        some(top) => { hill_top = top }
-        none => { }
-      }
+      define scaled = 24 * (hero_x + 12 - 300)
+      hill_top = 376 + Int((scaled - scaled % 120) / 120)
     }
-    if hill_top > 0 and hero_y + 36 >= hill_top and hero_y + 36 <= hill_top + 16 {
+    if hero_y + 36 >= hill_top and hero_y + 36 <= hill_top + 16 {
       hero_y = hill_top - 36
       hero_vy = 0
       grounded = true
@@ -163,9 +186,8 @@ function step() -> Unit {
   }
   # Moving platform landing, only near the lift.
   if hero_vy >= 0 and not grounded and hero_x > 560 and hero_x < 840 {
-    define lift_top = game.landing_top(game.box(hero_x, hero_y, 24, 36), previous_feet, [game.platform_at(lift, tick)])
-    if lift_top > 0 {
-      hero_y = lift_top - 36
+    if previous_feet <= 300 and hero_y + 36 >= 300 and hero_x + 24 > lift_x and hero_x < lift_x + 120 {
+      hero_y = 264
       hero_vy = 0
       grounded = true
     }
@@ -175,28 +197,29 @@ function step() -> Unit {
     hero_vy = 0
     grounded = true
   }
-  # Checkpoint trigger: one-shot, only checked near it.
+  # Checkpoint trigger at x 500, one-shot, only near it.
   if not checkpoint and hero_x > 440 and hero_x < 580 {
-    if game.trigger_entered(checkpoint_trigger, game.box(previous_x, previous_y, 24, 36), game.box(hero_x, hero_y, 24, 36)) {
+    if previous_x + 24 <= 500 and hero_x + 24 > 500 {
       checkpoint = true
-      checkpoint_trigger = game.trigger_step(checkpoint_trigger, game.box(previous_x, previous_y, 24, 36), game.box(hero_x, hero_y, 24, 36))
       pending_sound = "coin"
       particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y, 12, "green"))
     }
   }
-  goblin = game.patrol_entity(goblin, 780, 940)
+  goblin_x = goblin_x + goblin_vx
+  if goblin_x > 940 and goblin_vx > 0 { goblin_vx = 0 - goblin_vx }
+  if goblin_x < 780 and goblin_vx < 0 { goblin_vx = 0 - goblin_vx }
   if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
   change i = 0
-  while i < length(gems) {
-    if gems[i].active and hero_x + 24 > gems[i].x and hero_x < gems[i].x + 16 and game.overlaps(game.box(hero_x, hero_y, 24, 36), game.entity_box(gems[i])) {
-      gems[i] = game.hurt_entity(gems[i], 1)
+  while i < 6 {
+    if gem_active[i] and hero_x + 24 > gem_x[i] and hero_x < gem_x[i] + 16 and hero_y + 36 > gem_y[i] and hero_y < gem_y[i] + 16 {
+      gem_active[i] = false
       score = score + 10
       pending_sound = "coin"
       particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y + 12, 10, "yellow"))
     }
     i = i + 1
   }
-  if hurt_cooldown == 0 and hero_x + 24 > goblin.x and hero_x < goblin.x + 28 and game.overlaps(game.box(hero_x, hero_y, 24, 36), game.entity_box(goblin)) {
+  if hurt_cooldown == 0 and hero_x + 24 > goblin_x and hero_x < goblin_x + 28 and hero_y + 36 > 368 and hero_y < 400 {
     lives = lives - 1
     hurt_cooldown = 90
     hero_vy = 0 - 8
@@ -204,99 +227,220 @@ function step() -> Unit {
     pending_sound = "hurt"
     particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y + 12, 12, "red"))
     if lives <= 0 {
-      scene = game.scene_go(scene, "over")
+      scene = "over"
       pending_sound = "lose"
-      save_best()
+      fold_score()
+      persist("Game over - score saved")
+      show_panel = true
     }
   }
-  if hero_x >= 1480 {
-    scene = game.scene_go(scene, "won")
+  if hero_x >= 1480 and scene == "playing" {
+    scene = "won"
     pending_sound = "win"
     particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y, 24, "yellow"))
-    save_best()
+    fold_score()
+    persist("Banner reached - score saved")
+    show_panel = true
   }
-  camera = game.camera_x(hero_x + 12, 1600, 360)
+  camera = hero_x + 12 - 180
+  if camera < 0 { camera = 0 }
+  if camera > 1240 { camera = 1240 }
+}
+function background() -> Text {
+  if bg_camera != camera {
+    bg_camera = camera
+    change out = "clear purple;circle 316 58 24 yellow"
+    define parallax = Int((camera - camera % 3) / 3) % 180
+    out = out + ";circle {70 - parallax} 410 95 green"
+    out = out + ";circle {250 - parallax} 410 95 green"
+    # First tree that can be in view, then at most two:
+    # trees stand every 260px from x 120.
+    change tree_x = 120
+    if camera > 170 {
+      define skipped = Int((camera - 170 - (camera - 170) % 260) / 260)
+      tree_x = 120 + skipped * 260
+    }
+    while tree_x - camera < 380 {
+      define sx = tree_x - camera
+      if sx > 0 - 50 {
+        out = out + ";rect {sx + 16} 360 10 42 orange;circle {sx + 21} 348 30 green"
+      }
+      tree_x = tree_x + 260
+    }
+    # Ground: one gray band (the 80px tiles were all the
+    # same colour, so the seams never showed).
+    out = out + ";rect 0 400 360 80 gray"
+    if camera < 420 {
+      out = out + ";rect {180 - camera} 400 60 12 gray;rect {240 - camera} 388 60 12 gray;rect {300 - camera} 376 60 12 gray;rect {360 - camera} 388 60 12 gray;rect {420 - camera} 400 60 12 gray"
+    }
+    if 480 > camera and 360 < camera + 360 {
+      out = out + ";rect {360 - camera} 330 120 12 orange"
+    }
+    if 1040 > camera and 900 < camera + 360 {
+      out = out + ";rect {900 - camera} 330 140 12 orange"
+    }
+    if 1320 > camera and 1180 < camera + 360 {
+      out = out + ";rect {1180 - camera} 290 140 12 orange"
+    }
+    if 1500 - camera > 0 - 60 and 1500 - camera < 380 {
+      out = out + ";rect {1500 - camera} 300 6 100 gray;rect {1506 - camera} 304 48 28 red"
+    }
+    bg_text = out
+  }
+  bg_text
+}
+function hud() -> Text {
+  if hud_score != score or hud_lives != lives or hud_best != data.best {
+    hud_score = score
+    hud_lives = lives
+    hud_best = data.best
+    change out = "text 10 25 white Score {score} Lives {lives}"
+    if data.best > 0 { out = out + ";text 10 48 white Best {data.best}" }
+    hud_text = out
+  }
+  hud_text
+}
+function panel() -> Text {
+  if panel_dirty {
+    panel_dirty = false
+    change sound_word = "off"
+    if sound_on { sound_word = "on" }
+    change out = "rect 30 120 300 190 black"
+    out = out + ";text 45 148 white Player {player_name}"
+    out = out + ";text 45 172 white Sound {sound_word}"
+    out = out + ";text 45 196 yellow Top scores"
+    out = out + ";text 45 220 white 1 {data.top[0]}  2 {data.top[1]}  3 {data.top[2]}"
+    out = out + ";text 45 244 white 4 {data.top[3]}  5 {data.top[4]}"
+    if export_text != "" {
+      out = out + ";text 45 272 white Code {export_text}"
+    } else {
+      out = out + ";text 45 272 gray Tap Export for a code"
+    }
+    out = out + ";text 45 296 gray Sound Scores Export below"
+    panel_text = out
+  }
+  panel_text
 }
 function draw() -> Unit {
-  change commands = "clear purple"
-  commands = commands + ";circle 316 58 24 yellow"
-  # Parallax hills move slower than the world camera.
-  commands = commands + ";" + "circle {70 - Int((camera - camera % 3) / 3) % 180} 410 95 green"
-  commands = commands + ";" + "circle {250 - Int((camera - camera % 3) / 3) % 180} 410 95 green"
-  change tree_x = 120
-  while tree_x < 1600 {
-    define sx = game.screen_x(tree_x, camera)
-    if sx > 0 - 50 and sx < 380 {
-      commands = commands + ";" + game.sprite(sx, 318, "tree", 0)
-    }
-    tree_x = tree_x + 260
-  }
-  define ground = game.tilemap_draw(ground_rows, 80, camera, 0 - 400, 360, 480)
-  if ground != "" { commands = commands + ";" + ground }
-  if camera < 420 {
-    define hill_drawn = game.slope_draw(hill_up, camera, 360, "gray")
-    if hill_drawn != "" { commands = commands + ";" + hill_drawn }
-    define hill_down_drawn = game.slope_draw(hill_down, camera, 360, "gray")
-    if hill_down_drawn != "" { commands = commands + ";" + hill_down_drawn }
-  }
-  # Lift drawn inline (frame budget): same ping-pong
-  # arithmetic as game.platform_at, no call per frame.
-  # The reusable word still drives landing and riding.
+  change commands = background()
   change lift_phase = tick % 160
   if lift_phase > 80 { lift_phase = 160 - lift_phase }
   define lift_x = 600 + lift_phase
   if lift_x + 120 > camera and lift_x < camera + 360 {
-    commands = commands + ";" + "rect {lift_x - camera} 300 120 12 orange"
+    commands = commands + ";rect {lift_x - camera} 300 120 12 orange"
   }
-  for each platform in platforms {
-    if platform.x + platform.width > camera and platform.x < camera + 360 {
-      commands = commands + ";" + game.box_draw(platform, camera, "orange")
+  change shine = "blue"
+  if Int((tick - tick % 10) / 10) % 2 == 1 { shine = "yellow" }
+  change i = 0
+  while i < 6 {
+    if gem_active[i] and gem_x[i] + 16 > camera and gem_x[i] < camera + 360 {
+      commands = commands + ";circle {gem_x[i] - camera + 8} {gem_y[i] + 8} 8 {shine}"
+    }
+    i = i + 1
+  }
+  # Goblin sprite inline (black outline + eyes, 1.6.2).
+  define goblin_sx = goblin_x - camera
+  change goblin_leg = 0
+  if Int((tick - tick % 8) / 8) % 2 == 1 { goblin_leg = 4 }
+  commands = commands + ";circle {goblin_sx + 14} 377 10 black;circle {goblin_sx + 14} 377 9 green;rect {goblin_sx + 9} 375 3 3 black;rect {goblin_sx + 16} 375 3 3 black;rect {goblin_sx + 5} 384 18 12 red;rect {goblin_sx + 4 + goblin_leg} 396 20 8 black"
+  # Knight sprite inline; legs move while running.
+  define hero_sx = hero_x - camera
+  change leg = 0
+  if grounded and (left_held or right_held or drag_dir != 0) and Int((tick - tick % 6) / 6) % 2 == 1 { leg = 5 }
+  commands = commands + ";rect {hero_sx + 5} {hero_y + 12} 14 16 blue;circle {hero_sx + 12} {hero_y + 8} 8 gray;rect {hero_sx + 3 + leg} {hero_y + 28} {18 - leg} 8 black;rect {hero_sx + 19} {hero_y + 14} 12 3 white"
+  if length(particles) > 0 {
+    # Inline particle draw (1.11.0): same circles as
+    # game.particles_draw, no per-spark function calls.
+    change spark_i = 0
+    while spark_i < length(particles) {
+      define spark = particles[spark_i]
+      if spark.life > 0 {
+        change radius = 1
+        if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
+        commands = commands + ";circle {spark.x - camera} {spark.y} {radius} {spark.colour}"
+      }
+      spark_i = spark_i + 1
     }
   }
-  define gems_drawn = game.entities_draw(gems, camera, 360, Int((tick - tick % 10) / 10))
-  if gems_drawn != "" { commands = commands + ";" + gems_drawn }
-  commands = commands + ";" + game.entity_draw(goblin, camera, Int((tick - tick % 8) / 8))
-  commands = commands + ";" + game.sprite(game.screen_x(1500, camera), 300, "banner", 0)
-  change hero_frame = 0
-  if not grounded { hero_frame = 2 } else if left_held or right_held or drag_dir != 0 { hero_frame = Int((tick - tick % 6) / 6) }
-  commands = commands + ";" + game.sprite(game.screen_x(hero_x, camera), hero_y, "knight", hero_frame)
-  if length(particles) > 0 {
-    define particles_drawn = game.particles_draw(particles, camera)
-    if particles_drawn != "" { commands = commands + ";" + particles_drawn }
-  }
-  commands = commands + ";" + "text 10 25 white Score {score} Lives {lives}"
-  if scene.name == "won" {
-    commands = commands + ";" + "text 105 220 white Banner Reached"
-  } else if scene.name == "over" {
-    commands = commands + ";" + "text 120 220 white Game Over"
-  } else if scene.name == "paused" {
-    commands = commands + ";" + "text 140 220 white Paused"
-  } else if scene.name != "playing" {
-    commands = commands + ";" + "text 105 220 white Tap Start"
+  commands = commands + ";" + hud()
+  if scene == "won" {
+    commands = commands + ";text 105 220 white Banner Reached"
+  } else if scene == "over" {
+    commands = commands + ";text 120 220 white Game Over"
+  } else if scene == "paused" {
+    commands = commands + ";text 140 220 white Paused"
+  } else if scene != "playing" {
+    commands = commands + ";text 105 220 white Tap Start"
   }
   if checkpoint {
-    commands = commands + ";" + "text 10 71 white Checkpoint"
+    commands = commands + ";text 10 71 white Checkpoint"
   }
-  if best > 0 {
-    commands = commands + ";" + "text 10 48 white Best {best}"
+  if message != "" {
+    commands = commands + ";text 10 470 white {message}"
+  }
+  if show_panel {
+    commands = commands + ";" + panel()
   }
   if pending_sound != "" {
-    define effect = game.sound_effect(pending_sound)
-    if effect != "" { commands = commands + ";" + effect }
+    if sound_on {
+      define effect = game.sound_effect(pending_sound)
+      if effect != "" { commands = commands + ";" + effect }
+    }
     pending_sound = ""
   }
   show("draw:" + commands)
 }
 function on_tap(label: Text) -> Unit {
   if label == "start" {
-    if scene.name == "over" or scene.name == "won" { reset_game() }
-    scene = game.scene_go(scene, "playing")
+    if scene == "over" or scene == "won" { reset_game() }
+    scene = "playing"
     draw()
   } else if label == "pause" {
-    if scene.name == "playing" {
-      scene = game.scene_go(scene, "paused")
-    } else if scene.name == "paused" {
-      scene = game.scene_go(scene, "playing")
+    if scene == "playing" {
+      scene = "paused"
+    } else if scene == "paused" {
+      scene = "playing"
+    }
+    draw()
+  } else if label == "sound" {
+    sound_on = not sound_on
+    change sound_value = 0
+    if sound_on { sound_value = 1 }
+    data = game.SaveData { best: data.best, sound: sound_value, name_code: data.name_code, top: data.top }
+    show_panel = true
+    if sound_on { persist("Sound on") } else { persist("Sound off") }
+    draw()
+  } else if label == "scores" {
+    show_panel = not show_panel
+    panel_dirty = true
+    draw()
+  } else if label == "export" {
+    export_text = game.save_data_code(data)
+    show_panel = true
+    panel_dirty = true
+    message = "Copy your code below"
+    draw()
+  } else if starts_with(label, "profile:") {
+    match game.name_to_code(replace(label, "profile:", "")) {
+      success(code) => {
+        data = game.SaveData { best: data.best, sound: data.sound, name_code: code, top: data.top }
+        apply_data()
+        show_panel = true
+        persist("Name saved {player_name}")
+      }
+      failure(problem) => { message = problem; show_panel = true }
+    }
+    draw()
+  } else if starts_with(label, "import:") {
+    match game.save_data_from_code(replace(label, "import:", "")) {
+      success(imported) => {
+        data = imported
+        apply_data()
+        export_text = ""
+        show_panel = true
+        persist("Code imported")
+      }
+      failure(problem) => { message = problem; show_panel = true }
     }
     draw()
   } else if label == "down:left" or label == "left" {
@@ -329,14 +473,14 @@ function on_tap(label: Text) -> Unit {
         failure(problem) => { elapsed = 16 }
       }
     }
-    if scene.name == "playing" {
+    if scene == "playing" {
       define plan = game.steps_for(elapsed, accumulator)
       accumulator = plan.accumulator
       change steps = 0
       while steps < plan.steps {
         step()
         steps = steps + 1
-        if scene.name != "playing" { accumulator = 0; steps = plan.steps }
+        if scene != "playing" { accumulator = 0; steps = plan.steps }
       }
     }
     draw()
