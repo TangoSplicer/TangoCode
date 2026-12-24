@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.0 — Wordfall miss fix, save-store layers, frame speed (local, not pushed/tagged)
+
+- Jason 24 Dec 2026: Wordfall 1.10.2 works, speed better, but a letter reaching the bottom without a catch crashes. Two root causes reproduced and fixed: (1) a final if/else gave Unit at runtime (checker accepted it) in both runtimes — Wordfall's needed letter became `()`; else-if chains now check and run as the function result. (2) The lives bar `lives * 100 / 3` is Decimal (66.66...), so after the first miss the whole draw line failed shell validation and the canvas froze. Table tests: miss x3 to game over with decoy dodged between, wrong catch, tail-if named/else-if/closure.
+- 1.10.2 verified: CI #683 head 2a82d00, Jason works/speed better (supersedes local/not-pushed claims).
+- Save-store layers visible in both games (ADR 0040): sound setting, top-5 high scores, profile name, export/import code text (mirrored into the page input), delete-my-data two-tap shell flow; reusable `SaveData` words in stdlib/game.tc, consent-gated failure values, own folder per game, legacy saves upgrade.
+- Frame speed measured (shell frame-cost probe, frame:33, release VM): Wordfall 76-132 -> 22-26 ms/frame, Emberfall 388-436 -> 74-95 ms/frame. Cached word/HUD/panel/background, inlined frame path, bucketed global/function lookup (the Map index was a linear scan in the meta runtime), small-int interning, fast name hashing, shell draw-diff, host-measured FPS line on the page. Phone fps unverified until device test.
+- Jason decisions 24 Dec: breadcrumbs keep permanently (open closed); Memory Room phone overlap fixed, Jason verified (open closed).
+
 ## 1.10.2 — Wordfall slower letters (local, not pushed/tagged)
 
 - 1.10.2 (24 Dec 2026, Jason: letters drop too fast): sub-pixel fall, first word ~4.1s to fall (was ~0.9s), cap rises per completed word to ~2.45s, HUD Speed 1-6 visible. 1.10.1 verified: Jason second pull reached a3b5736, tango 1.10.1, wordfall-ok (earlier pull predated push landing in his clone view; discrepancy resolved).
