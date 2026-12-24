@@ -75,3 +75,29 @@ show(game.platform_delta(lift, 100).x)
 define gate = game.trigger("checkpoint", game.box(500, 300, 40, 100), true)
 show(game.trigger_entered(gate, game.box(470, 364, 24, 36), game.box(490, 364, 24, 36)))
 show(game.state_checksum([40, 364, 0, 3]))
+
+# Save-store layers (1.11.0): top-5, name, export code.
+change data = game.SaveData { best: 90, sound: 0, name_code: 0, top: game.top_scores([90, 40, 0, 0, 0], 55) }
+show(data.top)
+match game.name_to_code("Jason") {
+  success(code) => {
+    data = game.SaveData { best: data.best, sound: data.sound, name_code: code, top: data.top }
+    show(game.save_data_name(data))
+  }
+  failure(problem) => show(problem)
+}
+define code = game.save_data_code(data)
+show(code)
+match game.save_data_from_code(code) {
+  success(imported) => show(game.save_data_name(imported))
+  failure(problem) => show(problem)
+}
+match game.save_data_from_code("TANGO1-1-1-0-0-0-0-0-0-9999") {
+  success(imported) => show("accepted")
+  failure(problem) => show(problem)
+}
+function pick(flag: Bool) -> Text {
+  if flag { "yes" } else { "no" }
+}
+show(pick(true))
+show(pick(false))
