@@ -72,12 +72,14 @@ pub fn emberfall_html_with_status(status: &str) -> String {
          <h1 id=title>{title}</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
          <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div><div class=saves><button id=allow-saves>Allow saves</button><button id=no-saves>No saves</button></div>\
-         <p class=status id=status>{status}</p>\
+         <div class=saves><button id=sound>Sound on/off</button><button id=scores>Scores</button><button id=export>Export</button><button id=delete-data>Delete my data</button></div>\
+         <div class=saves><input id=code size=18 maxlength=90 placeholder='Name or code'><button id=save-name>Save name</button><button id=import>Import code</button></div>\
+         <p class=status id=fps>Frame not measured yet</p><p class=status id=status>{status}</p>\
          <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;var pendingButtons=[];function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}if(busy&&l.indexOf('frame:')!=0){{pendingButtons.push(l);return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
          window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
          function hold(id,name){{var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){{e.preventDefault();if(pid!==null){{return}}pid=e.pointerId;try{{b.setPointerCapture(pid)}}catch(err){{}}sendTap('down:'+name)}});['pointerup','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(e){{if(e.pointerId!==pid){{return}}pid=null;sendTap('up:'+name)}})}})}}\
-         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});function consentTap(l){{pendingFrameMs=0;pendingDrag=null;pendingButtons=[];if(timer){{clearInterval(timer);timer=null}}sendTap(l)}}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
+         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});document.getElementById('sound').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('sound')}});document.getElementById('scores').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('scores')}});document.getElementById('export').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('export')}});document.getElementById('save-name').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))}});document.getElementById('import').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())}});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){{e.preventDefault();if(!deleteArmed){{deleteArmed=true;e.target.textContent='Tap again to delete';return}}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')}});function consentTap(l){{pendingFrameMs=0;pendingDrag=null;pendingButtons=[];if(timer){{clearInterval(timer);timer=null}}sendTap(l)}}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
          document.addEventListener('keyup',function(e){{if(e.key=='ArrowLeft'){{sendTap('up:left')}}else if(e.key=='ArrowRight'){{sendTap('up:right')}}else if(e.key=='ArrowUp'||e.key==' '){{sendTap('up:jump')}}}});\
          var cv=document.getElementById('game');var dragPid=null;function drag(e){{var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
@@ -151,6 +153,20 @@ pub fn draw_script(line: &str) -> Option<String> {
                     js.push_str(&format!(
                         "document.getElementById('display').textContent=\"Score {score} Lives {lives}\";"
                     ));
+                }
+                // Export code (1.11.0): mirror it into the
+                // page input so it can be copied, not just
+                // read off the canvas. Code words are plain
+                // letters/digits/dashes from the game.
+                if let ["Code", code] = words {
+                    if code.len() <= 90
+                        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    {
+                        js.push_str(&format!(
+                            "document.getElementById('code').value=\"{}\";",
+                            escape_js(code)
+                        ));
+                    }
                 }
             }
             ["beep", freq] => {
@@ -617,6 +633,78 @@ fn consent_tap_script(
     }
 }
 
+/// Delete-my-data (1.11.0): remove the game's whole save
+/// folder and its remembered consent, then restart denied.
+/// A folder replaced by a link loses only the link, never
+/// the target. Intercepted like consent, never program
+/// input; the page asks twice before sending it.
+pub fn delete_game_data(root: &std::path::Path, game: &str) -> std::io::Result<()> {
+    let Some(dir) = game_save_dir(root, game) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid game id",
+        ));
+    };
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            std::fs::remove_file(&dir)?;
+        }
+        Ok(_) => std::fs::remove_dir_all(&dir)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(path) = consent_path(root, game) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn delete_tap_script(bundled: &mut BundledSession, root: Option<&std::path::Path>) -> String {
+    let Some(game) = bundled.game else {
+        return status_script("saves not available for this program");
+    };
+    let Some(root) = root else {
+        return status_script("saves unavailable - no save folder found");
+    };
+    // Stop the old session first (1.7.1 lesson): it may
+    // hold the folder open, and a fresh denied session is
+    // the only proof the data is really gone.
+    drop(bundled.session.take());
+    bundled.last_draw = None;
+    match delete_game_data(root, game.id) {
+        Ok(()) => {
+            bundled.session = start_game_session(Some(root), game.id, game.source);
+            if bundled.session.is_some() {
+                status_script("your data is deleted - game restarted")
+            } else {
+                status_script("your data is deleted - restart the app to play")
+            }
+        }
+        Err(_) => {
+            bundled.session = start_game_session(Some(root), game.id, game.source);
+            status_script("delete failed - your data may still be there")
+        }
+    }
+}
+
+/// Host-measured frame time for the page FPS line: how
+/// long the game tap took in the shell (the bottleneck),
+/// stated plainly. Canvas paint is not included.
+fn fps_script(frame_ms: f64) -> String {
+    let fps = if frame_ms > 0.5 {
+        (1000.0 / frame_ms).round()
+    } else {
+        1000.0
+    };
+    format!(
+        "document.getElementById('fps').textContent=\"Game frame {frame_ms:.0}ms - about {fps:.0} fps\";"
+    )
+}
+
 /// One tap, start to finish, as a page script. Pure apart from
 /// the session: unit-tested without a webview. A panic or a
 /// diagnostic becomes the plain error line; the session is kept.
@@ -626,6 +714,7 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
     let mut bundled = BundledSession {
         session: session.take(),
         game: Some(BUNDLED_GAME),
+        last_draw: None,
     };
     let script = tap_script_bundled(&mut bundled, label);
     *session = bundled.session;
@@ -637,19 +726,26 @@ pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> 
 pub struct BundledSession {
     pub session: Option<tango_runtime::Session>,
     pub game: Option<BundledGame>,
+    /// Last draw line sent to the canvas (1.11.0 draw-diff:
+    /// an identical frame is ack-only, no canvas redraw).
+    pub last_draw: Option<String>,
 }
 impl Default for BundledSession {
     fn default() -> Self {
         Self {
             session: None,
             game: Some(BUNDLED_GAME),
+            last_draw: None,
         }
     }
 }
 
 pub fn tap_script_bundled(bundled: &mut BundledSession, label: &str) -> String {
     let needs_root = bundled.game.is_some()
-        && (label == "consent:allow" || label == "consent:deny" || label == "C");
+        && (label == "consent:allow"
+            || label == "consent:deny"
+            || label == "delete-data"
+            || label == "C");
     let root = needs_root.then(save_root).flatten();
     tap_script_with_root(bundled, label, root.as_deref())
 }
@@ -659,7 +755,9 @@ fn tap_script_with_root(
     label: &str,
     root: Option<&std::path::Path>,
 ) -> String {
-    if label.is_empty() || label.chars().count() > 64 {
+    // 128, not 64: an import code label is longer than a
+    // button tap (1.11.0). The game validates the code.
+    if label.is_empty() || label.chars().count() > 128 {
         return status_script("tap ignored");
     }
     // No in-app game switch (1.10.1, Jason): one game per
@@ -668,7 +766,11 @@ fn tap_script_with_root(
     if label.starts_with("game:") {
         return status_script("one game per app - install the other game app");
     }
+    if label == "delete-data" {
+        return delete_tap_script(bundled, root);
+    }
     if label == "consent:allow" || label == "consent:deny" {
+        bundled.last_draw = None;
         return match bundled.game {
             Some(game) => consent_tap_script(
                 &mut bundled.session,
@@ -681,6 +783,8 @@ fn tap_script_with_root(
         };
     }
     let game = bundled.game;
+    let is_frame = label == "frame" || label.starts_with("frame:");
+    let began = std::time::Instant::now();
     let session = &mut bundled.session;
     let mut host = CaptureHost::default();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -701,10 +805,20 @@ fn tap_script_with_root(
             None => Err("program did not start".to_string()),
         })
     }));
-    match outcome {
+    let frame_ms = began.elapsed().as_secs_f64() * 1000.0;
+    let mut script = match outcome {
         Ok(Some(Ok(()))) => match host.lines.last() {
             Some(line) if line.starts_with("draw:") => {
-                draw_script(line).unwrap_or_else(|| status_script("draw ignored"))
+                // Draw-diff (1.11.0): an identical frame
+                // (title/paused) is ack-only — the canvas
+                // already shows it, and a beep in it must
+                // not replay. Any change redraws in full.
+                if bundled.last_draw.as_deref() == Some(line.as_str()) {
+                    status_script("tap received")
+                } else {
+                    bundled.last_draw = Some(line.clone());
+                    draw_script(line).unwrap_or_else(|| status_script("draw ignored"))
+                }
             }
             Some(line) => display_script(line),
             None => status_script("tap received, no output"),
@@ -717,7 +831,11 @@ fn tap_script_with_root(
             eprintln!("tap panicked; session kept");
             display_and_status_script("Something went wrong — press C", "error — press C")
         }
+    };
+    if is_frame {
+        script.push_str(&fps_script(frame_ms));
     }
+    script
 }
 
 // ---- Breadcrumb diagnostic (0.96.0) ----
@@ -917,6 +1035,7 @@ pub fn run(html: String, program_source: String) {
     let mut bundled = BundledSession {
         session: None,
         game,
+        last_draw: None,
     };
     bundled.session = match game {
         Some(game) => start_game_session(save_root().as_deref(), game.id, &program_source),
@@ -977,6 +1096,7 @@ pub fn run(html: String, program_source: String) {
 static ANDROID_SESSION: std::sync::Mutex<BundledSession> = std::sync::Mutex::new(BundledSession {
     session: None,
     game: Some(BUNDLED_GAME),
+    last_draw: None,
 });
 
 #[cfg(target_os = "android")]
@@ -1071,9 +1191,6 @@ mod tests {
         }
     }
 
-    /// A fresh save root under the temp dir, unique per test
-    /// name so parallel tests cannot share consent or saves.
-
     fn tap_with_root(
         session: &mut Option<tango_runtime::Session>,
         label: &str,
@@ -1083,12 +1200,15 @@ mod tests {
         let mut bundled = BundledSession {
             session: session.take(),
             game,
+            last_draw: None,
         };
         let script = tap_script_with_root(&mut bundled, label, root);
         *session = bundled.session;
         script
     }
 
+    /// A fresh save root under the temp dir, unique per test
+    /// name so parallel tests cannot share consent or saves.
     fn save_test_root(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("tango-save-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1739,6 +1859,7 @@ mod tests {
         let mut bundled = BundledSession {
             session: start_game_session(Some(&root), BUNDLED_GAME.id, BUNDLED_GAME.source),
             game: Some(BUNDLED_GAME),
+            last_draw: None,
         };
         let html = emberfall_html();
         assert!(html.contains(BUNDLED_GAME.title), "{html}");
@@ -1757,6 +1878,7 @@ mod tests {
         let mut wordfall = BundledSession {
             session: start_game_session(Some(&root), WORDFALL_GAME_ID, WORDFALL_SOURCE),
             game: Some(WORDFALL),
+            last_draw: None,
         };
         let script = tap_script_with_root(&mut wordfall, "start", Some(&root));
         assert!(script.contains("Word CAT"), "{script}");
@@ -1772,6 +1894,292 @@ mod tests {
         assert!(script.contains("Speed 1"), "{script}");
         drop(bundled);
         drop(wordfall);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Letter tile x from a Wordfall draw script: the orange
+    /// 28x28 rect. None when no letter is drawn (title/over
+    /// still draw it in Wordfall; kept total anyway).
+    fn wordfall_letter_x(script: &str) -> Option<i64> {
+        let marker = "fillStyle='orange';x.fillRect(";
+        let start = script.find(marker)? + marker.len();
+        let rest = &script[start..];
+        let comma = rest.find(',')?;
+        rest[..comma].parse().ok()
+    }
+
+    /// Drive Wordfall frames (frame:100 = five fixed steps,
+    /// the shell's capped catch-up) until `marker` appears in
+    /// a draw script or `max_frames` run out. `follow` steers
+    /// the basket under the letter each frame (catch);
+    /// otherwise the basket parks at the left edge (miss /
+    /// decoy dodge). Returns (last script, frames run).
+    fn wordfall_drive(
+        wordfall: &mut BundledSession,
+        root: &std::path::Path,
+        marker: &str,
+        lives: &str,
+        follow: bool,
+        max_frames: usize,
+    ) -> (String, usize) {
+        let mut script = tap_script_with_root(wordfall, "start", Some(root));
+        for frame in 1..=max_frames {
+            if follow {
+                if let Some(x) = wordfall_letter_x(&script) {
+                    let _ = tap_script_with_root(wordfall, &format!("drag:{}", x + 14), Some(root));
+                }
+            } else {
+                let _ = tap_script_with_root(wordfall, "drag:30", Some(root));
+            }
+            script = tap_script_with_root(wordfall, "frame:100", Some(root));
+            assert!(
+                !script.contains("Something went wrong"),
+                "frame {frame} marker {marker}: {script}"
+            );
+            if script.contains(marker) && (lives.is_empty() || script.contains(lives)) {
+                return (script, frame);
+            }
+        }
+        (script, max_frames)
+    }
+
+    #[test]
+    fn wordfall_miss_decoy_wrong_catch_and_game_over() {
+        // Jason 24 Dec 2026 (1.10.2): a letter reaching the
+        // bottom without a catch crashes. Table: park the
+        // basket and let letters land (needed miss x3 with a
+        // decoy dodged between), then follow letters to catch
+        // a decoy (wrong catch). Every row must keep the
+        // session alive with the plain message/lives shown.
+        let root = save_test_root("wordfall-miss");
+        let mut wordfall = BundledSession {
+            session: start_game_session(Some(&root), WORDFALL_GAME_ID, WORDFALL_SOURCE),
+            game: Some(WORDFALL),
+            last_draw: None,
+        };
+        // Rows 1-4 in one parked run: Missed (Lives 2),
+        // Missed (Lives 1), Decoy dodged, Missed -> Game Over.
+        for (marker, lives) in [
+            ("Missed C", "Lives 2"),
+            ("Missed C", "Lives 1"),
+            ("Decoy dodged", "Lives 1"),
+            ("Game Over", "Lives 0"),
+        ] {
+            let (script, frames) = wordfall_drive(&mut wordfall, &root, marker, lives, false, 400);
+            assert!(script.contains(marker), "{marker} after {frames}: {script}");
+            assert!(script.contains(lives), "{marker} {lives}: {script}");
+            assert!(wordfall.session.is_some());
+        }
+        // Restart after game over, then catch everything:
+        // C and A are good catches, the third spawn is a
+        // decoy, so following it is a wrong catch (Lives 2).
+        let (script, _) = wordfall_drive(&mut wordfall, &root, "Good catch", "Lives 3", true, 400);
+        assert!(script.contains("Lives 3"), "{script}");
+        let (script, _) =
+            wordfall_drive(&mut wordfall, &root, "Wrong letter", "Lives 2", true, 800);
+        assert!(script.contains("Wrong letter"), "{script}");
+        assert!(script.contains("Lives 2"), "{script}");
+        assert!(wordfall.session.is_some());
+        drop(wordfall);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_layers_visible_in_both_games() {
+        // 1.11.0 table, both games: sound setting, scores
+        // panel, profile name, export code mirrored to the
+        // page input, bad import refused, good import lands.
+        // Consent denied throughout: layers still work for
+        // the session and saving is a plain message.
+        for game in [EMBERFALL, WORDFALL] {
+            let root = save_test_root(&format!("layers-{}", game.id));
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let script = tap_script_with_root(&mut bundled, "start", Some(&root));
+            assert!(script.contains("Score 0 Lives 3"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "sound", Some(&root));
+            assert!(script.contains("Sound off"), "{} {script}", game.id);
+            assert!(script.contains("Top scores"), "{} {script}", game.id);
+            assert!(script.contains("Saves are off"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
+            assert!(script.contains("Player JASON"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "export", Some(&root));
+            assert!(script.contains("Code TANGO1-"), "{} {script}", game.id);
+            assert!(
+                script.contains("getElementById('code').value=\"TANGO1-"),
+                "{} {script}",
+                game.id
+            );
+            // Pull the code back out and import it after a
+            // name change: the imported name wins.
+            let marker = "value=\"";
+            let start = script.find(marker).expect("code mirror") + marker.len();
+            let code = script[start..].split('"').next().expect("code").to_string();
+            let _ = tap_script_with_root(&mut bundled, "profile:OTHER", Some(&root));
+            let script = tap_script_with_root(&mut bundled, &format!("import:{code}"), Some(&root));
+            assert!(script.contains("Player JASON"), "{} {script}", game.id);
+            let script = tap_script_with_root(
+                &mut bundled,
+                "import:TANGO1-1-1-0-0-0-0-0-0-9999",
+                Some(&root),
+            );
+            assert!(
+                script.contains("that code is not right"),
+                "{} {script}",
+                game.id
+            );
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            assert!(bundled.session.is_some());
+            drop(bundled);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let html = emberfall_html();
+        for id in [
+            "sound",
+            "scores",
+            "export",
+            "delete-data",
+            "code",
+            "save-name",
+            "import",
+            "fps",
+        ] {
+            assert!(html.contains(&format!("id={id}")), "missing {id}: {html}");
+        }
+        assert!(html.contains("Tap again to delete"), "{html}");
+        assert!(!html.contains('#') && !html.contains('%'));
+    }
+
+    #[test]
+    fn delete_my_data_removes_folder_and_consent() {
+        for game in [EMBERFALL, WORDFALL] {
+            let root = save_test_root(&format!("delete-{}", game.id));
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
+            assert!(script.contains("saves allowed"), "{} {script}", game.id);
+            let _ = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
+            assert!(
+                root.join(game.id).join("slot1.save").exists(),
+                "{}",
+                game.id
+            );
+            assert!(read_consent(&root, game.id));
+            let script = tap_script_with_root(&mut bundled, "delete-data", Some(&root));
+            assert!(
+                script.contains("your data is deleted - game restarted"),
+                "{} {script}",
+                game.id
+            );
+            assert!(!root.join(game.id).exists(), "{} folder gone", game.id);
+            assert!(!read_consent(&root, game.id), "{} consent gone", game.id);
+            assert!(bundled.session.is_some());
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
+            assert!(script.contains("Player Player"), "{} {script}", game.id);
+            drop(bundled);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn save_during_play_persists_across_restart() {
+        // Allow saves, play, change settings mid-game, then
+        // a fresh session on the same root sees them: the
+        // 1.8.0 save-crash path, both games.
+        for game in [EMBERFALL, WORDFALL] {
+            let root = save_test_root(&format!("persist-{}", game.id));
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
+            assert!(script.contains("saves allowed"), "{} {script}", game.id);
+            let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
+            for _ in 0..10 {
+                let script = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
+                assert!(
+                    !script.contains("Something went wrong"),
+                    "{} {script}",
+                    game.id
+                );
+                assert!(script.contains("Game frame"), "{} fps {script}", game.id);
+            }
+            let script = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
+            assert!(script.contains("Name saved JASON"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "sound", Some(&root));
+            assert!(script.contains("Sound off"), "{} {script}", game.id);
+            drop(bundled);
+            let mut fresh = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let script = tap_script_with_root(&mut fresh, "scores", Some(&root));
+            assert!(script.contains("Player JASON"), "{} {script}", game.id);
+            assert!(script.contains("Sound off"), "{} {script}", game.id);
+            drop(fresh);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn identical_frame_is_ack_only_with_fps() {
+        // Draw-diff: title frames repeat exactly, so the
+        // second is ack + fps only, no canvas redraw.
+        let root = save_test_root("draw-diff");
+        let mut bundled = BundledSession {
+            session: start_game_session(Some(&root), WORDFALL_GAME_ID, WORDFALL_SOURCE),
+            game: Some(WORDFALL),
+            last_draw: None,
+        };
+        let first = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
+        assert!(first.contains("fillRect"), "{first}");
+        assert!(first.contains("Game frame"), "{first}");
+        let second = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
+        assert!(!second.contains("fillRect"), "{second}");
+        assert!(second.contains("Game frame"), "{second}");
+        assert!(second.contains("tangoAck"), "{second}");
+        drop(bundled);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Frame-cost probe (1.11.0 speed pass): run with
+    /// --ignored --nocapture. Times tap_script frame:33
+    /// (the shell timer) for both games, Emberfall split
+    /// into start-area and moving-platform-area frames.
+    #[test]
+    #[ignore]
+    fn frame_cost_probe() {
+        let root = save_test_root("frame-cost");
+        for (game, name) in [(WORDFALL, "wordfall"), (EMBERFALL, "emberfall")] {
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
+            if name == "emberfall" {
+                let _ = tap_script_with_root(&mut bundled, "down:right", Some(&root));
+            }
+            for segment in 0..3 {
+                let frames = 120;
+                let began = std::time::Instant::now();
+                for _ in 0..frames {
+                    let _ = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
+                }
+                let ms = began.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+                eprintln!("frame-cost {name} segment {segment}: {ms:.2} ms/frame");
+            }
+            drop(bundled);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
