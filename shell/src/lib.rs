@@ -1281,9 +1281,16 @@ mod tests {
         }
         let script = tap_script(&mut session, "=");
         assert!(script.contains("\"15\""), "{script}");
-        // Malformed labels are ignored, never crash.
+        // Malformed labels are ignored, never crash. The cap
+        // is 128 chars since 1.11.0 (import-code labels are
+        // longer than button taps); 65 chars is now a valid
+        // label reaching the program, 129 is ignored. CI #696
+        // Windows caught this test still asserting the old
+        // 64-char cap.
         assert!(tap_script(&mut session, "").contains("tap ignored"));
-        assert!(tap_script(&mut session, &"x".repeat(65)).contains("tap ignored"));
+        assert!(!tap_script(&mut session, &"x".repeat(65)).contains("tap ignored"));
+        assert!(!tap_script(&mut session, &"x".repeat(128)).contains("tap ignored"));
+        assert!(tap_script(&mut session, &"x".repeat(129)).contains("tap ignored"));
         // No session: plain error line, still a script.
         let mut none: Option<tango_runtime::Session> = None;
         assert!(tap_script(&mut none, "7").contains("error"));
