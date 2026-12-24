@@ -1760,6 +1760,16 @@ mod tests {
         };
         let script = tap_script_with_root(&mut wordfall, "start", Some(&root));
         assert!(script.contains("Word CAT"), "{script}");
+        assert!(script.contains("Speed 1"), "{script}");
+        // 1.10.2 slow fall: 60 frames (1s) must not reach
+        // basket/miss (old 7px/step fell in ~0.9s).
+        let mut script = String::new();
+        for _ in 0..60 {
+            script = tap_script_with_root(&mut wordfall, "frame:16", Some(&root));
+        }
+        assert!(!script.contains("Missed"), "{script}");
+        assert!(!script.contains("Good catch"), "{script}");
+        assert!(script.contains("Speed 1"), "{script}");
         drop(bundled);
         drop(wordfall);
         let _ = std::fs::remove_dir_all(&root);
