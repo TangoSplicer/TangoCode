@@ -139,7 +139,7 @@ Exit gate: met — v1.1.0 cfaa56f CI green, Jason Termux-verified, tagged Latest
   Rust keeps process, filesystem and terminal edges.
 - [x] **Shell glue audit**: re-check ADR 0018 narrow boundary after
   the runtime move; calculator/Breakout pages generated from
-  `screen.tc`, no Rust/JS drift; breadcrumb keep/remove decision
+  `screen.tc`, no Rust/JS drift; breadcrumb keep decision (Jason 24 Dec 2026: keep permanently)
   (Jason's call, open since 0.96.0) settled here at the latest.
 
 Exit gate: met — v1.2.0 1d53394 CI green, Jason-verified, tagged
@@ -342,9 +342,10 @@ Jason decision) — settled.
   text scaling, reduced motion, sound-cue subtitles);
   performance overlay + measured phone fps; deterministic
   replay/input recording.
-- [ ] **Save-store layers**: settings/high-score tables,
-  profiles, export/import save file, delete-my-data on the
-  1.7.0 store. No cloud/account.
+- [x] **Save-store layers** (1.11.0 local): settings/
+  high-score tables, profiles, export/import code text,
+  delete-my-data on the 1.7.0 store, visible in both
+  games. No cloud/account.
 - [~] **Proof games**: Emberfall side-scroller built and
   Jason-verified; second genre **word game** (Jason, 22 Dec)
   built only on reusable words, using enhanced physics,
@@ -634,3 +635,5 @@ before reporting — not claimed from intention.
 1.10.1 (24 Dec 2026, Jason): Wordfall switch crashed on device; one game per APK build, no switch — CI builds Emberfall and Wordfall APK artifacts separately, distinct labels/packages/save folders.
 
 1.10.2 (24 Dec 2026, Jason: letters drop too fast): sub-pixel fall, first word ~4.1s to fall (was ~0.9s), cap rises per completed word to ~2.45s, HUD Speed 1-6 visible. 1.10.1 verified: Jason second pull reached a3b5736, tango 1.10.1, wordfall-ok (earlier pull predated push landing in his clone view; discrepancy resolved).
+
+1.11.0 (24 Dec 2026, local, not pushed/tagged): Wordfall miss crash fixed (tail if/else gave Unit; Decimal lives bar froze canvas), save-store layers visible in both games (sound, top-5, profile name, export/import code, delete-my-data), frame cost Wordfall 76-132 -> 22-26ms and Emberfall 388-436 -> 74-95ms per frame:33 on the build VM, FPS line in both APKs. Jason: breadcrumbs keep permanently; Memory Room phone overlap fixed and verified by Jason. 1.10.2 CI #683 head 2a82d00 Jason verified works/speed better.

@@ -39,3 +39,19 @@ gate for heavier physics. A spatial-hash broad-phase
 over Map values was measured far slower than
 sweep-and-prune here (map copies on insert), so the
 sweep is what shipped.
+
+## Frame cost (1.11.0, build VM, release, stripped shell probe)
+
+Shell frame-cost probe: 120 frame:33 taps per segment
+(the shell timer; two fixed steps + draw), tap_script
+end to end. Emberfall segment 3 is past the banner
+(draw-only), the first two are running/platform area.
+
+| Game | Before 1.11.0 | After 1.11.0 |
+|---|---|---|
+| Wordfall | 76 / 126 / 132 ms per frame | 22 / 26 / 26 ms per frame |
+| Emberfall | 436 / 403 / 388 ms per frame | 95 / 91 / 74 ms per frame |
+
+Phone fps is still unverified; both APKs now show a
+host-measured "Game frame Nms - about M fps" line so
+Jason can read the device number directly.
