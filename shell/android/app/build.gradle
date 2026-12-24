@@ -9,13 +9,21 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 11101
-        versionName '1.11.1'
+        versionCode 11200
+        versionName '1.12.0'
         // One game per APK (1.10.1): CI passes -PtangoLabel /
         // -PtangoSuffix per game so both apps install side by
         // side with distinct labels and save folders.
         applicationIdSuffix project.hasProperty('tangoSuffix') ? project.property('tangoSuffix') : ''
-        manifestPlaceholders = [tangoLabel: project.hasProperty('tangoLabel') ? project.property('tangoLabel') : 'Emberfall']
+        // The same label feeds the manifest (launcher name)
+        // and BuildConfig.TANGO_LABEL (loading/error page in
+        // MainActivity), so a Wordfall APK never shows an
+        // Emberfall loading page (1.12.0). Escape for the
+        // generated Java string literal.
+        def tangoLabelValue = project.hasProperty('tangoLabel') ? project.property('tangoLabel').toString() : 'Emberfall'
+        def tangoLabelEscaped = tangoLabelValue.replace('\\', '\\\\').replace('"', '\\"')
+        manifestPlaceholders = [tangoLabel: tangoLabelValue]
+        buildConfigField 'String', 'TANGO_LABEL', "\"${tangoLabelEscaped}\""
     }
     // Consistent signing (0.95.0): when CI provides all four
     // TANGO_* secrets it decodes the keystore to a temp file,
