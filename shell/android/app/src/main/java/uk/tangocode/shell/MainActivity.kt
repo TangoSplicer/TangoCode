@@ -31,7 +31,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var destroyed = false
     private var pendingFrameMs = 0
     private var pendingDrag: String? = null
-    private var consentQueued = false
+    private var restartQueued = false
     private var suppressCoalescible = false
 
     external fun nativeStart(filesDir: String): String?
@@ -86,8 +86,8 @@ class MainActivity : AppCompatActivity() {
         if (destroyed) return
         synchronized(lock) {
             if (label.startsWith("consent:")) {
-                if (consentQueued) return
-                consentQueued = true
+                if (restartQueued) return
+                restartQueued = true
                 suppressCoalescible = true
                 pendingFrameMs = 0
                 pendingDrag = null
@@ -126,7 +126,7 @@ class MainActivity : AppCompatActivity() {
         // Drain one coalesced tap, frame before drag (1.4.2).
         val next: String?
         synchronized(lock) {
-            if (label.startsWith("consent:")) consentQueued = false
+            if (label.startsWith("consent:")) restartQueued = false
             // A coalesced tap takes over this tap's in-flight
             // slot; only decrement when nothing replaces it.
             // Queued buttons keep inFlight > 0, so frame/drag
