@@ -64,19 +64,20 @@ pub fn calculator_html_with_status(status: &str) -> String {
 /// No '#' or '%' (page rule). Colours are names, never hex.
 pub fn emberfall_html_with_status(status: &str) -> String {
     let status = sanitise_breadcrumb_limit(status, 240);
+    let title = BUNDLED_GAME.title;
     format!(
         "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>\
-         <title>Emberfall</title>\
+         <title>{title}</title>\
          <style>body{{font-family:sans-serif;margin:0;text-align:center;background:purple;color:white}}h1{{margin:.4rem;font-size:1.4rem}}canvas{{background:purple;width:100vw;max-width:480px;touch-action:none;display:block;margin:auto}}.status{{color:lightgray;margin:.2rem}}button{{font-size:1.2rem;padding:.9rem 0;border-radius:.6rem;touch-action:none;user-select:none;-webkit-user-select:none}}.top{{display:flex;gap:.5rem;justify-content:center;padding:.4rem}}.top button{{width:42vw;max-width:200px}}.pad{{display:flex;justify-content:space-between;align-items:center;padding:.5rem}}.move{{display:flex;gap:.5rem}}.move button{{width:22vw;max-width:110px;height:4.5rem}}.jump{{width:30vw;max-width:150px;height:4.5rem}}.saves{{display:flex;gap:.5rem;justify-content:center;padding:.2rem}}.saves button{{font-size:1rem;padding:.5rem 1rem}}h2{{margin:.2rem;font-size:1.1rem}}</style>\
-         <h1 id=title>Emberfall</h1><canvas id=game width=360 height=480></canvas>\
+         <h1 id=title>{title}</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
-         <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div><div class=saves><button id=game-emberfall>Emberfall</button><button id=game-wordfall>Wordfall</button></div><div class=saves><button id=allow-saves>Allow saves</button><button id=no-saves>No saves</button></div>\
+         <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div><div class=saves><button id=allow-saves>Allow saves</button><button id=no-saves>No saves</button></div>\
          <p class=status id=status>{status}</p>\
          <script>var busy=false;var pendingDrag=null;var pendingFrameMs=0;var pendingButtons=[];function sendTap(l){{if(l.indexOf('frame:')==0&&busy){{pendingFrameMs=Math.min(100,pendingFrameMs+parseInt(l.slice(6)));return}}if(l.indexOf('drag:')==0&&busy){{pendingDrag=l;return}}if(busy&&l.indexOf('frame:')!=0){{pendingButtons.push(l);return}}busy=true;if(window.Tango){{Tango.tap(l)}}else if(window.ipc){{window.ipc.postMessage('tap:'+l)}}}}\
          window.tangoAck=function(){{busy=false;if(pendingButtons.length){{sendTap(pendingButtons.shift())}}else if(pendingFrameMs>0){{var ms=pendingFrameMs;pendingFrameMs=0;sendTap('frame:'+ms)}}else if(pendingDrag){{var d=pendingDrag;pendingDrag=null;sendTap(d)}}}};\
          var timer=null;var last=0;function startGame(){{sendTap('start');if(!timer){{last=Date.now();timer=setInterval(function(){{var now=Date.now();sendTap('frame:'+(now-last));last=now}},33)}}}}\
          function hold(id,name){{var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){{e.preventDefault();if(pid!==null){{return}}pid=e.pointerId;try{{b.setPointerCapture(pid)}}catch(err){{}}sendTap('down:'+name)}});['pointerup','pointercancel'].forEach(function(ev){{b.addEventListener(ev,function(e){{if(e.pointerId!==pid){{return}}pid=null;sendTap('up:'+name)}})}})}}\
-         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});function consentTap(l){{pendingFrameMs=0;pendingDrag=null;pendingButtons=[];if(timer){{clearInterval(timer);timer=null}}sendTap(l)}}document.getElementById('game-emberfall').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('game:emberfall')}});document.getElementById('game-wordfall').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('game:wordfall')}});document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
+         document.getElementById('start').addEventListener('pointerdown',function(e){{e.preventDefault();startGame()}});document.getElementById('pause').addEventListener('pointerdown',function(e){{e.preventDefault();sendTap('pause')}});function consentTap(l){{pendingFrameMs=0;pendingDrag=null;pendingButtons=[];if(timer){{clearInterval(timer);timer=null}}sendTap(l)}}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:allow')}});document.getElementById('no-saves').addEventListener('pointerdown',function(e){{e.preventDefault();consentTap('consent:deny')}});hold('left','left');hold('right','right');hold('jump','jump');\
          document.addEventListener('keydown',function(e){{if(e.repeat){{return}}if(e.key=='ArrowLeft'){{sendTap('down:left')}}else if(e.key=='ArrowRight'){{sendTap('down:right')}}else if(e.key=='ArrowUp'||e.key==' '){{e.preventDefault();sendTap('down:jump')}}else if(e.key=='p'){{sendTap('pause')}}}});\
          document.addEventListener('keyup',function(e){{if(e.key=='ArrowLeft'){{sendTap('up:left')}}else if(e.key=='ArrowRight'){{sendTap('up:right')}}else if(e.key=='ArrowUp'||e.key==' '){{sendTap('up:jump')}}}});\
          var cv=document.getElementById('game');var dragPid=null;function drag(e){{var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){{x=0}}if(x>360){{x=360}}sendTap('drag:'+x)}}\
@@ -304,6 +305,17 @@ pub const WORDFALL: BundledGame = BundledGame {
     source: WORDFALL_SOURCE,
     title: "Wordfall",
 };
+/// One game per APK build (Jason, 24 Dec 2026): the switch
+/// crashed on device, so each APK bundles exactly one game
+/// chosen at build time by Cargo feature. No switch restart.
+#[cfg(all(feature = "emberfall", feature = "wordfall"))]
+compile_error!("build one game per APK: emberfall xor wordfall");
+#[cfg(not(any(feature = "emberfall", feature = "wordfall")))]
+compile_error!("build one game per APK: enable emberfall or wordfall");
+#[cfg(feature = "wordfall")]
+pub const BUNDLED_GAME: BundledGame = WORDFALL;
+#[cfg(not(feature = "wordfall"))]
+pub const BUNDLED_GAME: BundledGame = EMBERFALL;
 pub fn bundled_game(id: &str) -> Option<BundledGame> {
     match id {
         "emberfall" => Some(EMBERFALL),
@@ -539,10 +551,9 @@ fn restart_game_session(
     breadcrumb("stage consent restart begin");
     drop(session.take());
     breadcrumb("stage consent old session dropped");
+    // No retry: a second meta-circular start doubles the
+    // heap/time peak that crashed Android restarts.
     *session = start_game_session(root, game, source);
-    if session.is_none() {
-        *session = start_game_session(root, game, source);
-    }
     breadcrumb("stage consent restart done");
     session.is_some()
 }
@@ -614,7 +625,7 @@ fn consent_tap_script(
 pub fn tap_script(session: &mut Option<tango_runtime::Session>, label: &str) -> String {
     let mut bundled = BundledSession {
         session: session.take(),
-        game: Some(EMBERFALL),
+        game: Some(BUNDLED_GAME),
     };
     let script = tap_script_bundled(&mut bundled, label);
     *session = bundled.session;
@@ -631,17 +642,14 @@ impl Default for BundledSession {
     fn default() -> Self {
         Self {
             session: None,
-            game: Some(EMBERFALL),
+            game: Some(BUNDLED_GAME),
         }
     }
 }
 
 pub fn tap_script_bundled(bundled: &mut BundledSession, label: &str) -> String {
     let needs_root = bundled.game.is_some()
-        && (label == "consent:allow"
-            || label == "consent:deny"
-            || label == "C"
-            || label.starts_with("game:"));
+        && (label == "consent:allow" || label == "consent:deny" || label == "C");
     let root = needs_root.then(save_root).flatten();
     tap_script_with_root(bundled, label, root.as_deref())
 }
@@ -654,26 +662,11 @@ fn tap_script_with_root(
     if label.is_empty() || label.chars().count() > 64 {
         return status_script("tap ignored");
     }
-    // Game switch buttons are shell UI, never program input.
-    // Stop-old-first restart (1.7.1 lesson), each game keeps
-    // its own save folder/consent.
-    if let Some(id) = label.strip_prefix("game:") {
-        return match (bundled.game, bundled_game(id)) {
-            (Some(_), Some(next)) => {
-                let live = restart_game_session(&mut bundled.session, root, next.id, next.source);
-                bundled.game = Some(next);
-                let status = if live {
-                    format!("{} loaded - tap Start", next.title)
-                } else {
-                    format!("{} failed to start - restart the app", next.title)
-                };
-                format!(
-                    "document.title=\"{0}\";document.getElementById('title').textContent=\"{0}\";document.getElementById('display').textContent=\"Score 0 Lives 3\";document.getElementById('status').textContent=\"{1}\";if(window.tangoAck){{window.tangoAck()}}",
-                    next.title, escape_js(&status)
-                )
-            }
-            _ => status_script("game switch not available"),
-        };
+    // No in-app game switch (1.10.1, Jason): one game per
+    // APK build. A stale game: tap is refused, never a
+    // session restart.
+    if label.starts_with("game:") {
+        return status_script("one game per app - install the other game app");
     }
     if label == "consent:allow" || label == "consent:deny" {
         return match bundled.game {
@@ -983,7 +976,7 @@ pub fn run(html: String, program_source: String) {
 #[cfg(target_os = "android")]
 static ANDROID_SESSION: std::sync::Mutex<BundledSession> = std::sync::Mutex::new(BundledSession {
     session: None,
-    game: Some(EMBERFALL),
+    game: Some(BUNDLED_GAME),
 });
 
 #[cfg(target_os = "android")]
@@ -992,10 +985,10 @@ fn android_start(files_dir: &str) -> String {
         let _ = ANDROID_FILES_DIR.set(std::path::PathBuf::from(files_dir));
     }
     let status = begin_breadcrumbs();
-    let session = start_game_session(save_root().as_deref(), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
+    let session = start_game_session(save_root().as_deref(), BUNDLED_GAME.id, BUNDLED_GAME.source);
     if let Ok(mut guard) = ANDROID_SESSION.lock() {
         guard.session = session;
-        guard.game = Some(EMBERFALL);
+        guard.game = Some(BUNDLED_GAME);
     }
     breadcrumb("stage 0 native start done");
     emberfall_html_with_status(&status)
@@ -1741,31 +1734,34 @@ mod tests {
     }
 
     #[test]
-    fn game_switch_wordfall_and_back_is_visible() {
-        let root = save_test_root("game-switch");
+    fn one_game_per_apk_no_switch() {
+        let root = save_test_root("one-game");
         let mut bundled = BundledSession {
-            session: start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE),
-            game: Some(EMBERFALL),
+            session: start_game_session(Some(&root), BUNDLED_GAME.id, BUNDLED_GAME.source),
+            game: Some(BUNDLED_GAME),
         };
         let html = emberfall_html();
-        assert!(html.contains("game-wordfall"), "{html}");
-        assert!(html.contains("consentTap('game:wordfall')"), "{html}");
-        assert!(!html.contains('#') && !html.contains('%'));
+        assert!(html.contains(BUNDLED_GAME.title), "{html}");
+        assert!(!html.contains("game-wordfall") && !html.contains("game-emberfall"));
+        assert!(!html.contains("game:wordfall") && !html.contains("game:emberfall"));
+        assert!(!WORDFALL_SOURCE.contains("use stdlib engine"));
+        assert!(!WORDFALL_SOURCE.contains("engine."));
+        // Stale switch tap refused, session kept (no restart).
         let script = tap_script_with_root(&mut bundled, "game:wordfall", Some(&root));
-        assert!(script.contains("Wordfall loaded"), "{script}");
-        assert_eq!(bundled.game.map(|g| g.id), Some(WORDFALL_GAME_ID));
+        assert!(script.contains("one game per app"), "{script}");
+        assert!(bundled.session.is_some());
+        assert_eq!(bundled.game.map(|g| g.id), Some(BUNDLED_GAME.id));
         let script = tap_script_with_root(&mut bundled, "start", Some(&root));
-        assert!(script.contains("Word CAT"), "{script}");
         assert!(script.contains("fillRect"), "{script}");
-        for _ in 0..10 {
-            let _ = tap_script_with_root(&mut bundled, "frame:100", Some(&root));
-        }
-        let script = tap_script_with_root(&mut bundled, "game:emberfall", Some(&root));
-        assert!(script.contains("Emberfall loaded"), "{script}");
-        assert!(tap_script_with_root(&mut bundled, "start", Some(&root)).contains("fillRect"));
-        let script = tap_script_with_root(&mut bundled, "game:nope", Some(&root));
-        assert!(script.contains("not available"), "{script}");
+        // Wordfall itself still loads standalone (its APK).
+        let mut wordfall = BundledSession {
+            session: start_game_session(Some(&root), WORDFALL_GAME_ID, WORDFALL_SOURCE),
+            game: Some(WORDFALL),
+        };
+        let script = tap_script_with_root(&mut wordfall, "start", Some(&root));
+        assert!(script.contains("Word CAT"), "{script}");
         drop(bundled);
+        drop(wordfall);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
