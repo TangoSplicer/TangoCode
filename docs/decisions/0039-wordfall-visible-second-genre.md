@@ -22,3 +22,6 @@ score/best. Emberfall remains accessible via switch.
 
 Deferred, untouched: 1.8.0 moving-platform speed and save
 crash (Jason deferred); 1.8.0/1.9.0 untagged.
+
+
+1.10.1 (24 Dec 2026, Jason): Wordfall switch crashed on device; one game per APK build, no switch — CI builds Emberfall and Wordfall APK artifacts separately, distinct labels/packages/save folders.
