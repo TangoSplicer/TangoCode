@@ -2955,6 +2955,28 @@ function last_kind(statements: List<Int>) -> Text {
   kind_at(statements[length(statements) - 1])
 }
 
+# A final if/else (or else-if chain) whose branches end
+# in expressions or return supplies the function result
+# (1.11.0: runtime now honours it; checker must too).
+function tail_if_returns(at: Int) -> Bool {
+  define children = children_of(at)
+  if not is_list_at(children[2]) {
+    return false
+  }
+  define then_last = last_kind(list_children(children[1]))
+  if then_last != "return" and then_last != "expr" {
+    return false
+  }
+  define else_statements = list_children(children[2])
+  define else_last = last_kind(else_statements)
+  if else_last == "return" or else_last == "expr" {
+    return true
+  }
+  if else_last == "if" and length(else_statements) > 0 {
+    return tail_if_returns(else_statements[length(else_statements) - 1])
+  }
+  false
+}
 function check_function_body(statements: List<Int>, result_type: Text, display_name: Text, line: Int, col: Int) -> Bool {
   change ok = true
   change i = 0
@@ -2984,15 +3006,8 @@ function check_function_body(statements: List<Int>, result_type: Text, display_n
   if last_kind(statements) == "return" {
     return true
   }
-  if last_kind(statements) == "if" {
-    define children = children_of(statements[length(statements) - 1])
-    if is_list_at(children[2]) {
-      define then_last = last_kind(list_children(children[1]))
-      define else_last = last_kind(list_children(children[2]))
-      if (then_last == "return" or then_last == "expr") and (else_last == "return" or else_last == "expr") {
-        return true
-      }
-    }
+  if last_kind(statements) == "if" and tail_if_returns(statements[length(statements) - 1]) {
+    return true
   }
   if result_type == "Unit" {
     return true
@@ -5337,13 +5352,15 @@ change rt_env_len = 0
 change rt_scope_depth = 0
 change rt_global_names: List<Text> = []
 change rt_global_values: List<Int> = []
-# Name -> position index (1.8.0 frame budget): global
-# lookup/assign were linear scans, so every stdlib word
-# added taxed every later global access in a game loop.
-change rt_global_index: Map<Text, Int> = {}
+# Name -> position index, bucketed by name length
+# (1.11.0: the 1.8.0 Map index was still a linear scan
+# in this runtime — map lookup walks entries — so every
+# global access scanned every global. Buckets by length
+# keep the scan to same-length names only.)
+change rt_global_buckets: List<List<Int>> = []
 change rt_fn_names: List<Text> = []
 change rt_fn_at: List<Int> = []
-change rt_fn_index_map: Map<Text, Int> = {}
+change rt_fn_buckets: List<List<Int>> = []
 change rt_depth = 0
 change rt_fuel = 0
 change rt_flow = "normal"
@@ -5376,6 +5393,7 @@ change rt_cl_body: List<Int> = []
 change rt_cl_names: List<List<Text>> = []
 change rt_cl_values: List<List<Int>> = []
 change rt_cl_depths: List<List<Int>> = []
+change rt_small_ints: List<Int> = []
 change rt_true_id = -1
 change rt_false_id = -1
 change rt_unit_id = -1
@@ -6048,6 +6066,31 @@ function rt_bool_value(flag: Bool) -> Int {
 }
 
 function rt_int_value(payload: Text) -> Int {
+  # Intern small ints (1.11.0 speed pass): a game frame
+  # makes hundreds of small whole numbers, and each one
+  # was nine heap-list appends. Values are immutable, so
+  # sharing one heap entry per small value is safe. A
+  # direct array, not a map: map lookup here is a linear
+  # scan, which taxed every frame more as the cache grew.
+  if length(payload) <= 4 {
+    define number = rt_host_index(payload)
+    if number >= 0 - 512 and number < 1536 {
+      if length(rt_small_ints) == 0 {
+        change i = 0
+        while i < 2048 {
+          rt_small_ints = append(rt_small_ints, 0 - 1)
+          i = i + 1
+        }
+      }
+      define at = number + 512
+      if rt_small_ints[at] >= 0 {
+        return rt_small_ints[at]
+      }
+      define id = rt_new_simple("int", payload)
+      rt_small_ints[at] = id
+      return id
+    }
+  }
   rt_new_simple("int", payload)
 }
 
@@ -6365,11 +6408,31 @@ function rt_lookup_env(name: Text) -> Int {
   -1
 }
 
-function rt_lookup_global(name: Text) -> Int {
-  match rt_global_index[name] {
-    success(at) => { return rt_global_values[at] }
-    failure(problem) => { return -1 }
+function rt_bucket_at(name: Text) -> Int {
+  change size = length(name)
+  if size > 32 { size = 32 }
+  size
+}
+function rt_global_position(name: Text) -> Int {
+  if length(rt_global_buckets) == 0 {
+    return -1
   }
+  define bucket = rt_global_buckets[rt_bucket_at(name)]
+  change i = 0
+  while i < length(bucket) {
+    if rt_global_names[bucket[i]] == name {
+      return bucket[i]
+    }
+    i = i + 1
+  }
+  -1
+}
+function rt_lookup_global(name: Text) -> Int {
+  define at = rt_global_position(name)
+  if at >= 0 {
+    return rt_global_values[at]
+  }
+  -1
 }
 
 function rt_lookup(name: Text) -> Int {
@@ -6381,13 +6444,22 @@ function rt_lookup(name: Text) -> Int {
 }
 
 function rt_global_define(name: Text, id: Int) -> Unit {
-  match rt_global_index[name] {
-    success(at) => { rt_global_values[at] = id }
-    failure(problem) => {
-      rt_global_index = put(rt_global_index, name, length(rt_global_names))
-      rt_global_names = append(rt_global_names, name)
-      rt_global_values = append(rt_global_values, id)
+  if length(rt_global_buckets) == 0 {
+    define empty: List<Int> = []
+    change i = 0
+    while i < 33 {
+      rt_global_buckets = append(rt_global_buckets, empty)
+      i = i + 1
     }
+  }
+  define at = rt_global_position(name)
+  if at >= 0 {
+    rt_global_values[at] = id
+  } else {
+    define bucket_at = rt_bucket_at(name)
+    rt_global_buckets[bucket_at] = append(rt_global_buckets[bucket_at], length(rt_global_names))
+    rt_global_names = append(rt_global_names, name)
+    rt_global_values = append(rt_global_values, id)
   }
 }
 
@@ -6440,18 +6512,16 @@ function rt_assign(name: Text, id: Int) -> Unit {
     i = i - 1
   }
   if not done {
-    match rt_global_index[name] {
-      success(j) => {
-        change stored = id
-        if rt_kind(rt_global_values[j]) == "dec" and rt_kind(id) == "int" {
-          stored = rt_dec_value(rt_payload(id) + ":0")
-        }
-        if rt_kind(rt_global_values[j]) == "float" and (rt_kind(id) == "int" or rt_kind(id) == "dec") {
-          stored = rt_float_value(rt_as_float(id))
-        }
-        rt_global_values[j] = stored
+    define j = rt_global_position(name)
+    if j >= 0 {
+      change stored = id
+      if rt_kind(rt_global_values[j]) == "dec" and rt_kind(id) == "int" {
+        stored = rt_dec_value(rt_payload(id) + ":0")
       }
-      failure(problem) => { }
+      if rt_kind(rt_global_values[j]) == "float" and (rt_kind(id) == "int" or rt_kind(id) == "dec") {
+        stored = rt_float_value(rt_as_float(id))
+      }
+      rt_global_values[j] = stored
     }
   }
 }
@@ -6482,22 +6552,26 @@ function rt_rebind_kind(name: Text, kind: Text, id: Int) -> Unit {
     i = i - 1
   }
   if not done {
-    match rt_global_index[name] {
-      success(j) => {
-        if rt_kind(rt_global_values[j]) == kind {
-          rt_global_values[j] = id
-        }
-      }
-      failure(problem) => { }
+    define j = rt_global_position(name)
+    if j >= 0 and rt_kind(rt_global_values[j]) == kind {
+      rt_global_values[j] = id
     }
   }
 }
 
 function rt_fn_index(name: Text) -> Int {
-  match rt_fn_index_map[name] {
-    success(at) => { return at }
-    failure(problem) => { return -1 }
+  if length(rt_fn_buckets) == 0 {
+    return -1
   }
+  define bucket = rt_fn_buckets[rt_bucket_at(name)]
+  change i = 0
+  while i < length(bucket) {
+    if rt_fn_names[bucket[i]] == name {
+      return bucket[i]
+    }
+    i = i + 1
+  }
+  -1
 }
 
 # Display, with a character budget so a shared, repeatedly
@@ -8722,7 +8796,38 @@ function rt_cached_atom(at: Int) -> Text {
 # Calls. Named functions and closures share rt_exec_body:
 # the final expression statement is the result, return and
 # a failing try unwind to it, and the result is promoted
-# to the declared return type, as in Rust.
+# to the declared return type, as in Rust. A final if/else
+# whose branches end in expressions is also the result
+# (the checker has always accepted that shape): 1.11.0
+# fix — Wordfall's needed_letter/spelled ended that way,
+# so they silently gave Unit, the falling letter became
+# (), and a miss at the bottom looked like a crash.
+
+function rt_exec_if_tail(at: Int, return_type: Text) -> Int {
+  define children = rt_cached_children(at)
+  define condition = rt_eval(children[0])
+  if error_code != "" or rt_flow == "return" {
+    return -1
+  }
+  change branch = -1
+  if rt_kind(condition) == "bool" and rt_payload(condition) == "true" {
+    branch = children[1]
+  } else if is_list_at(children[2]) {
+    branch = children[2]
+  }
+  if branch < 0 {
+    return rt_unit()
+  }
+  # Branch scope, as rt_exec_block: names defined in the
+  # branch do not leak into the rest of the function.
+  define saved_len = rt_env_len
+  define saved_depth = rt_scope_depth
+  rt_scope_depth = rt_scope_depth + 1
+  define result = rt_exec_body(branch, return_type)
+  rt_env_len = saved_len
+  rt_scope_depth = saved_depth
+  result
+}
 
 function rt_exec_body(body_at: Int, return_type: Text) -> Int {
   define statements = rt_cached_children(body_at)
@@ -8732,6 +8837,13 @@ function rt_exec_body(body_at: Int, return_type: Text) -> Int {
   while i < length(statements) and not done {
     if i + 1 == length(statements) and rt_cached_kind(statements[i]) == "expr" {
       result = rt_eval(rt_cached_children(statements[i])[0])
+      if rt_flow == "return" {
+        result = rt_return_value
+        rt_flow = "normal"
+      }
+      done = true
+    } else if i + 1 == length(statements) and rt_cached_kind(statements[i]) == "if" {
+      result = rt_exec_if_tail(statements[i], return_type)
       if rt_flow == "return" {
         result = rt_return_value
         rt_flow = "normal"
@@ -9799,6 +9911,14 @@ function rt_init(ast: Text) -> List<Int> {
   rt_false_id = rt_new_simple("bool", "false")
   rt_unit_id = rt_new_simple("unit", "")
   rt_none_id = rt_new_simple("none", "")
+  if length(rt_fn_buckets) == 0 {
+    define empty: List<Int> = []
+    change bucket_i = 0
+    while bucket_i < 33 {
+      rt_fn_buckets = append(rt_fn_buckets, empty)
+      bucket_i = bucket_i + 1
+    }
+  }
   define statements = rt_cached_children(0)
   for each statement_at in statements {
     if rt_cached_kind(statement_at) == "function" {
@@ -9810,23 +9930,22 @@ function rt_init(ast: Text) -> List<Int> {
         params = append(params, param_name(param_at))
         types = append(types, param_type_name(param_at))
       }
-      match rt_fn_index_map[name] {
-        success(i) => {
-          rt_fn_at[i] = statement_at
-          rt_fn_params[i] = params
-          rt_fn_types[i] = types
-          rt_fn_return[i] = rt_cached_atom(children[2])
-          rt_fn_body[i] = children[3]
-        }
-        failure(problem) => {
-          rt_fn_index_map = put(rt_fn_index_map, name, length(rt_fn_names))
-          rt_fn_names = append(rt_fn_names, name)
-          rt_fn_at = append(rt_fn_at, statement_at)
-          rt_fn_params = append(rt_fn_params, params)
-          rt_fn_types = append(rt_fn_types, types)
-          rt_fn_return = append(rt_fn_return, rt_cached_atom(children[2]))
-          rt_fn_body = append(rt_fn_body, children[3])
-        }
+      define existing = rt_fn_index(name)
+      if existing >= 0 {
+        rt_fn_at[existing] = statement_at
+        rt_fn_params[existing] = params
+        rt_fn_types[existing] = types
+        rt_fn_return[existing] = rt_cached_atom(children[2])
+        rt_fn_body[existing] = children[3]
+      } else {
+        define bucket_at = rt_bucket_at(name)
+        rt_fn_buckets[bucket_at] = append(rt_fn_buckets[bucket_at], length(rt_fn_names))
+        rt_fn_names = append(rt_fn_names, name)
+        rt_fn_at = append(rt_fn_at, statement_at)
+        rt_fn_params = append(rt_fn_params, params)
+        rt_fn_types = append(rt_fn_types, types)
+        rt_fn_return = append(rt_fn_return, rt_cached_atom(children[2]))
+        rt_fn_body = append(rt_fn_body, children[3])
       }
     }
   }

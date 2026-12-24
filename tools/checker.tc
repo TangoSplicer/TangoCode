@@ -2448,6 +2448,28 @@ function last_kind(statements: List<Int>) -> Text {
   kind_at(statements[length(statements) - 1])
 }
 
+# A final if/else (or else-if chain) whose branches end
+# in expressions or return supplies the function result
+# (1.11.0: runtime now honours it; checker must too).
+function tail_if_returns(at: Int) -> Bool {
+  define children = children_of(at)
+  if not is_list_at(children[2]) {
+    return false
+  }
+  define then_last = last_kind(list_children(children[1]))
+  if then_last != "return" and then_last != "expr" {
+    return false
+  }
+  define else_statements = list_children(children[2])
+  define else_last = last_kind(else_statements)
+  if else_last == "return" or else_last == "expr" {
+    return true
+  }
+  if else_last == "if" and length(else_statements) > 0 {
+    return tail_if_returns(else_statements[length(else_statements) - 1])
+  }
+  false
+}
 function check_function_body(statements: List<Int>, result_type: Text, display_name: Text, line: Int, col: Int) -> Bool {
   change ok = true
   change i = 0
@@ -2477,15 +2499,8 @@ function check_function_body(statements: List<Int>, result_type: Text, display_n
   if last_kind(statements) == "return" {
     return true
   }
-  if last_kind(statements) == "if" {
-    define children = children_of(statements[length(statements) - 1])
-    if is_list_at(children[2]) {
-      define then_last = last_kind(list_children(children[1]))
-      define else_last = last_kind(list_children(children[2]))
-      if (then_last == "return" or then_last == "expr") and (else_last == "return" or else_last == "expr") {
-        return true
-      }
-    }
+  if last_kind(statements) == "if" and tail_if_returns(statements[length(statements) - 1]) {
+    return true
   }
   if result_type == "Unit" {
     return true
