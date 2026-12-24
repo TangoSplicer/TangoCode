@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.11.0 — Wordfall miss fix, save-store layers, frame speed (local, not pushed/tagged)
+## 1.11.1 — CI #696 Windows shell test fix (local, not pushed/tagged)
+
+- CI #696 red only Windows shell test tap_script_runs_on_big_stack_and_reports: 1.11.0 raised tap-label cap 64->128 chars for import codes, test still asserted 65-char label ignored (Windows job is where shell tests run; other jobs green, APKs built, per parent report). Not a Windows path difference — stale assertion. Fixed test boundary table: empty ignored, 65 and 128 reach program, 129 ignored. Version 1.11.1.
+
+## 1.11.0 — Wordfall miss fix, save-store layers, frame speed (pushed, CI #696 red Windows shell test only; superseded by 1.11.1 fix)
 
 - Jason 24 Dec 2026: Wordfall 1.10.2 works, speed better, but a letter reaching the bottom without a catch crashes. Two root causes reproduced and fixed: (1) a final if/else gave Unit at runtime (checker accepted it) in both runtimes — Wordfall's needed letter became `()`; else-if chains now check and run as the function result. (2) The lives bar `lives * 100 / 3` is Decimal (66.66...), so after the first miss the whole draw line failed shell validation and the canvas froze. Table tests: miss x3 to game over with decoy dodged between, wrong catch, tail-if named/else-if/closure.
 - 1.10.2 verified: CI #683 head 2a82d00, Jason works/speed better (supersedes local/not-pushed claims).
