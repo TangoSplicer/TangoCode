@@ -55,3 +55,15 @@ end to end. Emberfall segment 3 is past the banner
 Phone fps is still unverified; both APKs now show a
 host-measured "Game frame Nms - about M fps" line so
 Jason can read the device number directly.
+
+## Frame cost (1.12.0, build VM, release, stripped shell probe)
+
+| Game | Before 1.12.0 | After 1.12.0 |
+|---|---|---|
+| Wordfall | 21.3 / 25.4 / 27.9 ms per frame | 16.9 / 19.3 / 20.0 ms per frame |
+| Emberfall | 96.4 / 91.0 / 74.6 ms per frame | 62.3 / 50.0 / 47.6 ms per frame |
+
+Word-complete frame after: 161-163ms (median frame 16.3-16.6ms).
+Emberfall won/save frame after: 207-247ms (median ~47-49ms).
+Baseline save-frame absolutes were CPU-contended; within-run
+ratios are the evidence. Phone fps unverified.
