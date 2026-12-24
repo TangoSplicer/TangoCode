@@ -5613,6 +5613,100 @@ mod tests {
     }
 
     #[test]
+    fn game_speed_pass_tables_and_save_checksum_compatibility() {
+        // 1.12.0 speed pass: steps_for arithmetic, literal
+        // sound effects, split-index checksum and the
+        // single-parse save loader must give exactly the
+        // values the slower code gave — in particular a
+        // v2 save written before the pass still verifies
+        // (checksum 882630 / 394254 / 3659 / 3667 below are
+        // the old scan's values, stray characters included).
+        let (result, lines) = run(
+            "use stdlib game\ndefine a = game.steps_for(33, 0)\nshow(a.steps)\nshow(a.accumulator)\ndefine b = game.steps_for(16, 15)\nshow(b.steps)\nshow(b.accumulator)\ndefine c = game.steps_for(100, 0)\nshow(c.steps)\nshow(c.accumulator)\ndefine d = game.steps_for(1000, 15)\nshow(d.steps)\nshow(d.accumulator)\ndefine e = game.steps_for(0 - 50, 0)\nshow(e.steps)\nshow(e.accumulator)\nshow(game.sound_effect(\"jump\"))\nshow(game.sound_effect(\"coin\"))\nshow(game.sound_effect(\"hurt\"))\nshow(game.sound_effect(\"win\"))\nshow(game.sound_effect(\"lose\"))\nshow(game.sound_effect(\"click\"))\nshow(game.sound_effect(\"nope\"))\nmatch game.save_text([\"best\", \"score\"], [55, 55]) { success(saved) => show(saved) failure(problem) => show(problem) }\nshow(game.save_ok(\"tango-save-2\\nversion=2\\nbest=55\\nscore=55\\nchecksum=882630\"))\nshow(game.save_ok(\"tango-save-2\\nversion=2\\nbest=56\\nscore=55\\nchecksum=882630\"))\nshow(game.save_ok(\"tango-save-2\\nversion=2\\nbest=5~\\nchecksum=3659\"))\nshow(game.save_ok(\"tango-save-2\\nversion=2\\nbest=5\u{20ac}\\nchecksum=3667\"))\ndefine legacy = game.save_data_from_saved(\"tango-save-1\\nbest=77\\nsound=0\")\nshow(legacy.best)\nshow(legacy.sound)\nshow(legacy.top[0])\ndefine full = game.save_data_from_saved(\"tango-save-2\\nversion=2\\nbest=55\\nscore=55\\nsound=1\\nname_code=0\\ntop1=55\\ntop2=0\\ntop3=0\\ntop4=0\\ntop5=0\\nchecksum=394254\")\nshow(full.best)\nshow(full.top[0])\ndefine dup = game.save_data_from_saved(\"tango-save-1\\nbest=10\\nbest=99\\nsound=7\\nname_code=-5\")\nshow(dup.best)\nshow(dup.sound)\nshow(dup.name_code)\ndefine bad_first = game.save_data_from_saved(\"tango-save-1\\nbest=oops\\nbest=99\")\nshow(bad_first.best)\ndefine no_top1 = game.save_data_from_saved(\"tango-save-1\\nbest=30\\ntop1=0\\ntop2=50\")\nshow(no_top1.best)\nshow(no_top1.top[0])\nshow(no_top1.top[1])\ndefine garbage = game.save_data_from_saved(\"garbage\")\nshow(garbage.best)\nshow(game.save_data_name(garbage))\ndefine sparks = game.particles_add([], game.burst(100, 50, 3, \"yellow\"))\nshow(length(sparks))\nshow(sparks[0].x)\nshow(sparks[0].life)\nmatch game.name_to_code(\"JASON\") { success(code) => { match game.code_to_name(code) { success(name) => show(name) failure(problem) => show(problem) } } failure(problem) => show(problem) }\nmatch game.name_to_code(\"A!\") { success(code) => show(code) failure(problem) => show(problem) }\nmatch game.save_data_from_code(\"TANGO1-9223372036854775807-1-0-0-0-0-0-0-7035\") { success(imported) => show(game.save_data_code(imported)) failure(problem) => show(problem) }\nmatch game.save_data_from_code(\"TANGO1-9223372036854775807-1-0-0-0-0-0-0-0-1\") { success(imported) => show(imported.best) failure(problem) => show(problem) }",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            [
+                "2",
+                "1",
+                "1",
+                "15",
+                "5",
+                "0",
+                "5",
+                "0",
+                "0",
+                "0",
+                "beep 520;beep 780",
+                "beep 880;beep 1320",
+                "beep 220;beep 165",
+                "beep 660;beep 880;beep 990;beep 1320",
+                "beep 392;beep 330;beep 262",
+                "beep 660",
+                "",
+                "tango-save-2\nversion=2\nbest=55\nscore=55\nchecksum=882630",
+                "true",
+                "false",
+                "true",
+                "true",
+                "77",
+                "0",
+                "77",
+                "55",
+                "55",
+                "10",
+                "1",
+                "0",
+                "0",
+                "30",
+                "30",
+                "0",
+                "0",
+                "Player",
+                "3",
+                "100",
+                "14",
+                "JASON",
+                "a name uses letters, digits and spaces",
+                "TANGO1-9223372036854775807-1-0-0-0-0-0-0-7035",
+                "that code is not right",
+            ]
+        );
+        // Whole-number fast path edges: exact results at
+        // the digit-count boundary, overflow still a plain
+        // diagnostic past it, never a host wrap.
+        let (result, lines) = run(
+            "show(999999999 * 999999999)\nshow(999999999999999999 + 999999999999999999)\nshow(0 - 7 % 3)\nshow(7 % (0 - 3))\nchange x = 0 - 9223372036854775807 - 1\nshow(x)\nshow(x + 1)\ndefine xs = [10, 20, 30]\nshow(xs[2])",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            [
+                "999999998000000001",
+                "1999999999999999998",
+                "-1",
+                "1",
+                "-9223372036854775808",
+                "-9223372036854775807",
+                "30",
+            ]
+        );
+        for source in [
+            "show(9223372036854775807 + 1)",
+            "show(9999999999 * 999999999)",
+            "change x = 0 - 9223372036854775807 - 1\nshow(0 - x)",
+            "change x = 0 - 9223372036854775807 - 1\nshow(x % (0 - 1))",
+        ] {
+            let (result, _) = run(source);
+            let err = result.expect_err(source);
+            assert_eq!(err.code, "TC101", "{source}: {err:?}");
+        }
+        let (result, _) = run("show(5 % 0)");
+        assert_eq!(result.expect_err("mod zero").code, "TC104");
+    }
+
+    #[test]
     fn screen_words_escape_html() {
         let (result, lines) = run(
             "use stdlib screen\nshow(screen.heading(\"<script>alert(1)</script>\"))\nshow(screen.paragraph(\"Fish & \\\"chips\\\" <b>\"))\nshow(screen.button(\"<script>\"))\nshow(screen.button(\"it's\"))\nshow(screen.page(\"<script>\", screen.paragraph(\"hi\")))",
