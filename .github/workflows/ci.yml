@@ -197,7 +197,14 @@ jobs:
           echo "SIGNING: cargo-apk intermediate APK uses a throwaway runner keystore (discarded); shipped APK signing is Gradle's, unchanged."
           # cargo-apk has no --locked flag (CI #603/#607 exit 2); shell lock
           # is enforced by the --locked check/test steps above.
-          cargo apk build --lib --release --manifest-path shell/Cargo.toml
+          # One game per APK (1.10.1, Jason): loop builds each
+          # game as its own app (label + package suffix + save
+          # folder), no in-app switch restart.
+          mkdir -p artifacts
+          for game in emberfall wordfall; do
+          echo "== building $game APK =="
+          if [ "$game" = wordfall ]; then FEATURES="--no-default-features --features wordfall"; LABEL="Wordfall"; SUFFIX=".wordfall"; else FEATURES="--features emberfall"; LABEL="Emberfall"; SUFFIX=""; fi
+          cargo apk build --lib --release --manifest-path shell/Cargo.toml $FEATURES
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
           echo "== own Android host (no wry/tao) =="
@@ -231,7 +238,7 @@ jobs:
           # build type without its own slice + device proof.
           # Guard against silent drift back to that task:
           if grep -q 'assemble[R]elease' .github/workflows/ci.yml; then echo "::error::workflow must ship assembleDebug (release .so inside), not the Gradle release build type"; exit 1; fi
-          shell/android/gradlew -p shell/android assembleDebug --stacktrace
+          shell/android/gradlew -p shell/android assembleDebug --stacktrace -PtangoLabel="$LABEL" -PtangoSuffix="$SUFFIX"
           echo "== APK contents =="
           APK=$(ls shell/android/app/build/outputs/apk/debug/*.apk)
           unzip -l "$APK"
@@ -241,18 +248,27 @@ jobs:
           grep -q "uk/tangocode/shell/MainActivity" /tmp/dex-strings.txt
           grep -q "nativeTap" /tmp/dex-strings.txt
           strings shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so > /tmp/so-strings.txt
-          grep -q "Emberfall" /tmp/so-strings.txt
-          grep -q "Wordfall" /tmp/so-strings.txt || { echo "APK missing Wordfall"; exit 1; }
+          grep -q "$LABEL" /tmp/so-strings.txt || { echo "APK missing $LABEL"; exit 1; }
+          if grep -q "game-wordfall" /tmp/so-strings.txt; then echo "switch button must be gone"; exit 1; fi
           grep -q "canvas id=game" /tmp/so-strings.txt
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
           echo "== signing certificate =="
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK"
           if [ -n "$TANGO_KEYSTORE_FILE" ]; then echo "SIGNING: consistent certificate (above) — updates over previous consistently-signed builds."; else echo "::warning::SIGNING: ephemeral debug certificate (above) — uninstall before installing over an old build."; fi
-          echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and Emberfall page"
-      - name: Upload APK
+          echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
+          cp "$APK" "artifacts/tangocode-$game.apk"
+          done
+          ls -l artifacts
+      - name: Upload Emberfall APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: tangocode-shell-debug-apk
-          path: shell/android/app/build/outputs/apk/debug/*.apk
+          name: tangocode-emberfall-apk
+          path: artifacts/tangocode-emberfall.apk
+          if-no-files-found: error
+      - name: Upload Wordfall APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tangocode-wordfall-apk
+          path: artifacts/tangocode-wordfall.apk
           if-no-files-found: error
