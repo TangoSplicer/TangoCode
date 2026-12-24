@@ -35,10 +35,12 @@ change goblin_x = 820
 change goblin_vx = 2
 change hurt_cooldown = 0
 change gem_active: List<Bool> = [true, true, true, true, true, true]
-define gem_x: List<Int> = [292, 560, 700, 980, 1220, 1400]
-define gem_y: List<Int> = [340, 286, 356, 316, 246, 356]
+# Gem places are inline constants in step/draw (1.12.0):
+# (292,340) (560,286) (700,356) (980,316) (1220,246)
+# (1400,356), each 16x16.
 change particles: List<game.Particle> = []
 change checkpoint = false
+change lift_x = 600
 # Cached draw segments (1.11.0).
 change bg_text = ""
 change bg_camera = 0 - 1
@@ -88,6 +90,19 @@ function fold_score() -> Unit {
   data = game.SaveData { best: best, sound: data.sound, name_code: data.name_code, top: game.top_scores(data.top, score) }
 }
 load_data()
+# Inline burst (1.12.0 speed pass): same sparks as
+# game.burst + game.particles_add, appended straight to
+# the held list with no intermediate list or calls on
+# the gem/hurt/win frame. Skipped when the list is
+# already full of sparks, so it cannot grow unbounded.
+function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
+  if length(particles) > 56 { return }
+  change i = 0
+  while i < count {
+    particles = append(particles, game.Particle { x: x, y: y, vx: (i * 37) % 11 - 5, vy: (i * 53) % 9 - 7, life: 14 + (i * 7) % 16, colour: colour })
+    i = i + 1
+  }
+}
 function reset_game() -> Unit {
   hero_x = 40
   hero_y = 364
@@ -107,6 +122,7 @@ function reset_game() -> Unit {
   gem_active = [true, true, true, true, true, true]
   particles = []
   checkpoint = false
+  lift_x = 600
   message = ""
 }
 function step() -> Unit {
@@ -123,9 +139,10 @@ function step() -> Unit {
   # Moving platform (x 600..680 at y 300, ping-pong 1px/
   # tick): riding carries the hero. Phase arithmetic
   # inline — same numbers as game.platform_at(lift, tick).
+  # lift_x is cached for draw (1.12.0).
   change lift_phase = tick % 160
   if lift_phase > 80 { lift_phase = 160 - lift_phase }
-  define lift_x = 600 + lift_phase
+  lift_x = 600 + lift_phase
   change lift_phase_before = (tick - 1) % 160
   if lift_phase_before > 80 { lift_phase_before = 160 - lift_phase_before }
   if grounded and hero_x > 560 and hero_x < 840 and hero_y + 36 >= 299 and hero_y + 36 <= 301 and hero_x + 24 > 600 + lift_phase_before and hero_x < 720 + lift_phase_before {
@@ -202,22 +219,32 @@ function step() -> Unit {
     if previous_x + 24 <= 500 and hero_x + 24 > 500 {
       checkpoint = true
       pending_sound = "coin"
-      particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y, 12, "green"))
+      add_burst(hero_x + 12, hero_y, 12, "green")
     }
   }
   goblin_x = goblin_x + goblin_vx
   if goblin_x > 940 and goblin_vx > 0 { goblin_vx = 0 - goblin_vx }
   if goblin_x < 780 and goblin_vx < 0 { goblin_vx = 0 - goblin_vx }
   if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
-  change i = 0
-  while i < 6 {
-    if gem_active[i] and hero_x + 24 > gem_x[i] and hero_x < gem_x[i] + 16 and hero_y + 36 > gem_y[i] and hero_y < gem_y[i] + 16 {
-      gem_active[i] = false
-      score = score + 10
-      pending_sound = "coin"
-      particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y + 12, 10, "yellow"))
-    }
-    i = i + 1
+  # Gems unrolled (1.12.0): fixed places, so the loop
+  # and its list indexing every step were pure cost.
+  if gem_active[0] and hero_x + 24 > 292 and hero_x < 308 and hero_y + 36 > 340 and hero_y < 356 {
+    gem_active[0] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
+  }
+  if gem_active[1] and hero_x + 24 > 560 and hero_x < 576 and hero_y + 36 > 286 and hero_y < 302 {
+    gem_active[1] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
+  }
+  if gem_active[2] and hero_x + 24 > 700 and hero_x < 716 and hero_y + 36 > 356 and hero_y < 372 {
+    gem_active[2] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
+  }
+  if gem_active[3] and hero_x + 24 > 980 and hero_x < 996 and hero_y + 36 > 316 and hero_y < 332 {
+    gem_active[3] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
+  }
+  if gem_active[4] and hero_x + 24 > 1220 and hero_x < 1236 and hero_y + 36 > 246 and hero_y < 262 {
+    gem_active[4] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
+  }
+  if gem_active[5] and hero_x + 24 > 1400 and hero_x < 1416 and hero_y + 36 > 356 and hero_y < 372 {
+    gem_active[5] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
   }
   if hurt_cooldown == 0 and hero_x + 24 > goblin_x and hero_x < goblin_x + 28 and hero_y + 36 > 368 and hero_y < 400 {
     lives = lives - 1
@@ -225,7 +252,7 @@ function step() -> Unit {
     hero_vy = 0 - 8
     grounded = false
     pending_sound = "hurt"
-    particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y + 12, 12, "red"))
+    add_burst(hero_x + 12, hero_y + 12, 12, "red")
     if lives <= 0 {
       scene = "over"
       pending_sound = "lose"
@@ -237,7 +264,7 @@ function step() -> Unit {
   if hero_x >= 1480 and scene == "playing" {
     scene = "won"
     pending_sound = "win"
-    particles = game.particles_add(particles, game.burst(hero_x + 12, hero_y, 24, "yellow"))
+    add_burst(hero_x + 12, hero_y, 24, "yellow")
     fold_score()
     persist("Banner reached - score saved")
     show_panel = true
@@ -249,10 +276,8 @@ function step() -> Unit {
 function background() -> Text {
   if bg_camera != camera {
     bg_camera = camera
-    change out = "clear purple;circle 316 58 24 yellow"
     define parallax = Int((camera - camera % 3) / 3) % 180
-    out = out + ";circle {70 - parallax} 410 95 green"
-    out = out + ";circle {250 - parallax} 410 95 green"
+    change out = "clear purple;circle 316 58 24 yellow;circle {70 - parallax} 410 95 green;circle {250 - parallax} 410 95 green"
     # First tree that can be in view, then at most two:
     # trees stand every 260px from x 120.
     change tree_x = 120
@@ -323,31 +348,29 @@ function panel() -> Text {
 }
 function draw() -> Unit {
   change commands = background()
-  change lift_phase = tick % 160
-  if lift_phase > 80 { lift_phase = 160 - lift_phase }
-  define lift_x = 600 + lift_phase
   if lift_x + 120 > camera and lift_x < camera + 360 {
     commands = commands + ";rect {lift_x - camera} 300 120 12 orange"
   }
+  # Animation phases as tick ranges (1.12.0): the same
+  # on/off pattern as floor(tick / n) % 2, no division.
   change shine = "blue"
-  if Int((tick - tick % 10) / 10) % 2 == 1 { shine = "yellow" }
-  change i = 0
-  while i < 6 {
-    if gem_active[i] and gem_x[i] + 16 > camera and gem_x[i] < camera + 360 {
-      commands = commands + ";circle {gem_x[i] - camera + 8} {gem_y[i] + 8} 8 {shine}"
-    }
-    i = i + 1
-  }
-  # Goblin sprite inline (black outline + eyes, 1.6.2).
+  if tick % 20 >= 10 { shine = "yellow" }
+  if gem_active[0] and 308 > camera and 292 < camera + 360 { commands = commands + ";circle {300 - camera} 348 8 {shine}" }
+  if gem_active[1] and 576 > camera and 560 < camera + 360 { commands = commands + ";circle {568 - camera} 294 8 {shine}" }
+  if gem_active[2] and 716 > camera and 700 < camera + 360 { commands = commands + ";circle {708 - camera} 364 8 {shine}" }
+  if gem_active[3] and 996 > camera and 980 < camera + 360 { commands = commands + ";circle {988 - camera} 324 8 {shine}" }
+  if gem_active[4] and 1236 > camera and 1220 < camera + 360 { commands = commands + ";circle {1228 - camera} 254 8 {shine}" }
+  if gem_active[5] and 1416 > camera and 1400 < camera + 360 { commands = commands + ";circle {1408 - camera} 364 8 {shine}" }
+  # Goblin sprite inline (black outline + eyes, 1.6.2),
+  # knight sprite inline; legs move while running. One
+  # interpolated string for both (1.12.0), same bytes.
   define goblin_sx = goblin_x - camera
   change goblin_leg = 0
-  if Int((tick - tick % 8) / 8) % 2 == 1 { goblin_leg = 4 }
-  commands = commands + ";circle {goblin_sx + 14} 377 10 black;circle {goblin_sx + 14} 377 9 green;rect {goblin_sx + 9} 375 3 3 black;rect {goblin_sx + 16} 375 3 3 black;rect {goblin_sx + 5} 384 18 12 red;rect {goblin_sx + 4 + goblin_leg} 396 20 8 black"
-  # Knight sprite inline; legs move while running.
+  if tick % 16 >= 8 { goblin_leg = 4 }
   define hero_sx = hero_x - camera
   change leg = 0
-  if grounded and (left_held or right_held or drag_dir != 0) and Int((tick - tick % 6) / 6) % 2 == 1 { leg = 5 }
-  commands = commands + ";rect {hero_sx + 5} {hero_y + 12} 14 16 blue;circle {hero_sx + 12} {hero_y + 8} 8 gray;rect {hero_sx + 3 + leg} {hero_y + 28} {18 - leg} 8 black;rect {hero_sx + 19} {hero_y + 14} 12 3 white"
+  if grounded and (left_held or right_held or drag_dir != 0) and tick % 12 >= 6 { leg = 5 }
+  commands = commands + ";circle {goblin_sx + 14} 377 10 black;circle {goblin_sx + 14} 377 9 green;rect {goblin_sx + 9} 375 3 3 black;rect {goblin_sx + 16} 375 3 3 black;rect {goblin_sx + 5} 384 18 12 red;rect {goblin_sx + 4 + goblin_leg} 396 20 8 black;rect {hero_sx + 5} {hero_y + 12} 14 16 blue;circle {hero_sx + 12} {hero_y + 8} 8 gray;rect {hero_sx + 3 + leg} {hero_y + 28} {18 - leg} 8 black;rect {hero_sx + 19} {hero_y + 14} 12 3 white"
   if length(particles) > 0 {
     # Inline particle draw (1.11.0): same circles as
     # game.particles_draw, no per-spark function calls.
@@ -382,9 +405,14 @@ function draw() -> Unit {
     commands = commands + ";" + panel()
   }
   if pending_sound != "" {
+    # Inline tones (1.12.0): the exact game.sound_effect
+    # strings, no call on the gem/hurt/win frame.
     if sound_on {
-      define effect = game.sound_effect(pending_sound)
-      if effect != "" { commands = commands + ";" + effect }
+      if pending_sound == "coin" { commands = commands + ";beep 880;beep 1320" }
+      else if pending_sound == "jump" { commands = commands + ";beep 520;beep 780" }
+      else if pending_sound == "hurt" { commands = commands + ";beep 220;beep 165" }
+      else if pending_sound == "win" { commands = commands + ";beep 660;beep 880;beep 990;beep 1320" }
+      else if pending_sound == "lose" { commands = commands + ";beep 392;beep 330;beep 262" }
     }
     pending_sound = ""
   }
@@ -474,13 +502,20 @@ function on_tap(label: Text) -> Unit {
       }
     }
     if scene == "playing" {
-      define plan = game.steps_for(elapsed, accumulator)
-      accumulator = plan.accumulator
+      # Inline game.steps_for (1.12.0): same plan, no
+      # record built on every frame.
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      change total = accumulator + elapsed
+      change plan_steps = Int((total - total % 16) / 16)
+      if plan_steps > 5 { plan_steps = 5 }
+      accumulator = total - plan_steps * 16
+      if accumulator >= 16 { accumulator = 0 }
       change steps = 0
-      while steps < plan.steps {
+      while steps < plan_steps {
         step()
         steps = steps + 1
-        if scene != "playing" { accumulator = 0; steps = plan.steps }
+        if scene != "playing" { accumulator = 0; steps = plan_steps }
       }
     }
     draw()
