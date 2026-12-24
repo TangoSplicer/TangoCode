@@ -629,3 +629,6 @@ final head, Jason device-verified where the slice touches the
 device, coverage numbers restated and not regressed,
 CURRENT-STATE/reference/protocol/Memory Room updated and read back
 before reporting — not claimed from intention.
+
+
+1.10.1 (24 Dec 2026, Jason): Wordfall switch crashed on device; one game per APK build, no switch — CI builds Emberfall and Wordfall APK artifacts separately, distinct labels/packages/save folders.
