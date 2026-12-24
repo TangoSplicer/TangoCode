@@ -9,8 +9,13 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 11000
-        versionName '1.10.0'
+        versionCode 11001
+        versionName '1.10.1'
+        // One game per APK (1.10.1): CI passes -PtangoLabel /
+        // -PtangoSuffix per game so both apps install side by
+        // side with distinct labels and save folders.
+        applicationIdSuffix project.hasProperty('tangoSuffix') ? project.property('tangoSuffix') : ''
+        manifestPlaceholders = [tangoLabel: project.hasProperty('tangoLabel') ? project.property('tangoLabel') : 'Emberfall']
     }
     // Consistent signing (0.95.0): when CI provides all four
     // TANGO_* secrets it decodes the keystore to a temp file,
