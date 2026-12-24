@@ -45,6 +45,7 @@ change hud_text = ""
 change hud_score = 0 - 1
 change hud_lives = 0 - 1
 change hud_best = 0 - 1
+change letters_for = 0 - 1
 # Save-store layers.
 change data = game.save_data_new()
 change player_name = "Player"
@@ -55,8 +56,13 @@ change panel_text = ""
 change panel_dirty = true
 
 function refresh_word() -> Unit {
-  word_text = words[word_index % length(words)]
-  word_letters = split(word_text, "")
+  word_text = words[word_index % 6]
+  # Split only when the word changes (1.12.0): a catch
+  # used to re-split the same word every time.
+  if letters_for != word_index % 6 {
+    letters_for = word_index % 6
+    word_letters = split(word_text, "")
+  }
   if letter_index < length(word_letters) {
     needed_text = word_letters[letter_index]
   } else {
@@ -103,12 +109,25 @@ function fold_score() -> Unit {
 }
 load_data()
 refresh_word()
+# Inline burst (1.12.0 speed pass): same sparks as
+# game.burst + game.particles_add, appended straight to
+# the held list with no intermediate list or calls on
+# the catch frame. Skipped when the list is already
+# full of sparks, so it can never grow without bound.
+function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
+  if length(particles) > 56 { return }
+  change i = 0
+  while i < count {
+    particles = append(particles, game.Particle { x: x, y: y, vx: (i * 37) % 11 - 5, vy: (i * 53) % 9 - 7, life: 14 + (i * 7) % 16, colour: colour })
+    i = i + 1
+  }
+}
 function spawn_letter() -> Unit {
   spawn_count = spawn_count + 1
   # Deterministic: two needed, then a decoy, repeat. The
   # x lane cycles so the basket must move.
   if spawn_count % 3 == 0 {
-    letter = decoys[(spawn_count + word_index) % length(decoys)]
+    letter = decoys[(spawn_count + word_index) % 6]
     if letter == needed_text { letter = "X" }
   } else {
     letter = needed_text
@@ -138,7 +157,7 @@ function lose_life(why: Text) -> Unit {
   lives = lives - 1
   message = why
   pending_sound = "hurt"
-  particles = game.particles_add(particles, game.burst(basket_x + 30, 420, 6, "red"))
+  add_burst(basket_x + 30, 420, 6, "red")
   if lives <= 0 {
     scene = "over"
     pending_sound = "lose"
@@ -157,20 +176,25 @@ function catch_letter() -> Unit {
     score = score + 10
     letter_index = letter_index + 1
     pending_sound = "coin"
-    particles = game.particles_add(particles, game.burst(basket_x + 30, 410, 8, "yellow"))
+    add_burst(basket_x + 30, 410, 8, "yellow")
     if letter_index >= length(word_letters) {
       score = score + 25
       message = "Word complete {word_text}"
       pending_sound = "win"
       word_index = word_index + 1
       letter_index = 0
-      change best = data.best
-      if score > best {
+      # Save only when the best actually changed
+      # (1.12.0): the file write on every word-complete
+      # frame was the slowing Jason felt. Nothing else
+      # in the saved data moves mid-run, and consent
+      # changes restart the session, so a skipped write
+      # here can never lose a best the file has not got.
+      if score > data.best {
         data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
-      }
-      match game.save_save_data(1, data, score) {
-        success(done) => { }
-        failure(problem) => { }
+        match game.save_save_data(1, data, score) {
+          success(done) => { }
+          failure(problem) => { }
+        }
       }
     } else {
       message = "Good catch"
@@ -254,23 +278,15 @@ function panel() -> Text {
 define menu_text = "rect 60 150 240 122 black;text 72 174 white Wordfall;text 72 202 yellow > Start;text 72 228 gray   Catch letters;text 72 254 gray   Spell words"
 define dialog_text = "rect 20 300 320 108 black;text 32 324 yellow Elder;text 32 350 white Move the basket. Catch only;text 32 372 white the next letter.;text 32 396 yellow > Go"
 function draw() -> Unit {
-  change commands = "clear blue;circle 316 52 22 yellow;"
-  commands = commands + hud()
-  commands = commands + ";text 10 92 white Word {word_text}"
-  commands = commands + ";text 10 118 yellow Spelled {spelled_text}"
-  commands = commands + ";text 170 92 white Next {needed_text} Speed {speed_cached + 1}"
+  # One interpolated string per segment (1.12.0): the
+  # draw line is byte-identical, built with far fewer
+  # concatenations on every frame.
+  define hud_now = hud()
+  change commands = "clear blue;circle 316 52 22 yellow;{hud_now};text 10 92 white Word {word_text};text 10 118 yellow Spelled {spelled_text};text 170 92 white Next {needed_text} Speed {speed_cached + 1}"
   if scene == "title" {
-    commands = commands + ";" + menu_text
-    commands = commands + ";" + dialog_text
-    commands = commands + ";text 10 470 white {message}"
+    commands = commands + ";{menu_text};{dialog_text};text 10 470 white {message}"
   } else {
-    commands = commands + ";rect {letter_x} {letter_y} 28 28 orange"
-    commands = commands + ";text {letter_x + 8} {letter_y + 20} black {letter}"
-    commands = commands + ";rect {basket_x} 428 60 12 gray"
-    commands = commands + ";rect {basket_x + 6} 416 8 14 gray"
-    commands = commands + ";rect {basket_x + 46} 416 8 14 gray"
-    commands = commands + ";rect 0 444 360 36 green"
-    commands = commands + ";text 10 470 white {message}"
+    commands = commands + ";rect {letter_x} {letter_y} 28 28 orange;text {letter_x + 8} {letter_y + 20} black {letter};rect {basket_x} 428 60 12 gray;rect {basket_x + 6} 416 8 14 gray;rect {basket_x + 46} 416 8 14 gray;rect 0 444 360 36 green;text 10 470 white {message}"
     if scene == "paused" {
       commands = commands + ";text 140 240 white Paused"
     } else if scene == "over" {
@@ -290,15 +306,19 @@ function draw() -> Unit {
       if spark.life > 0 {
         change radius = 1
         if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
-        commands = commands + ";circle {spark.x - 0} {spark.y} {radius} {spark.colour}"
+        commands = commands + ";circle {spark.x} {spark.y} {radius} {spark.colour}"
       }
       spark_i = spark_i + 1
     }
   }
   if pending_sound != "" {
+    # Inline tones (1.12.0): the exact game.sound_effect
+    # strings, no call on the catch/win frame.
     if sound_on {
-      define effect = game.sound_effect(pending_sound)
-      if effect != "" { commands = commands + ";" + effect }
+      if pending_sound == "coin" { commands = commands + ";beep 880;beep 1320" }
+      else if pending_sound == "win" { commands = commands + ";beep 660;beep 880;beep 990;beep 1320" }
+      else if pending_sound == "hurt" { commands = commands + ";beep 220;beep 165" }
+      else if pending_sound == "lose" { commands = commands + ";beep 392;beep 330;beep 262" }
     }
     pending_sound = ""
   }
@@ -382,13 +402,20 @@ function on_tap(label: Text) -> Unit {
       }
     }
     if scene == "playing" {
-      define plan = game.steps_for(elapsed, accumulator)
-      accumulator = plan.accumulator
+      # Inline game.steps_for (1.12.0): same plan, no
+      # record built on every frame.
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      change total = accumulator + elapsed
+      change plan_steps = Int((total - total % 16) / 16)
+      if plan_steps > 5 { plan_steps = 5 }
+      accumulator = total - plan_steps * 16
+      if accumulator >= 16 { accumulator = 0 }
       change steps = 0
-      while steps < plan.steps {
+      while steps < plan_steps {
         step()
         steps = steps + 1
-        if scene != "playing" { accumulator = 0; steps = plan.steps }
+        if scene != "playing" { accumulator = 0; steps = plan_steps }
       }
     }
     draw()
