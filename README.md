@@ -96,3 +96,6 @@ Core crates have **no external dependencies**. Shell uses wry/tao on desktop and
   all of: time-to-first-program, build speed, code readability, and
   completing the calculator.
 
+
+
+1.10.1 (24 Dec 2026, Jason): Wordfall switch crashed on device; one game per APK build, no switch — CI builds Emberfall and Wordfall APK artifacts separately, distinct labels/packages/save folders.

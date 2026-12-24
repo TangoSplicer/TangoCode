@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.10.1 — One game per APK (local, not pushed/tagged)
+
+- Jason device: clicking Wordfall switch crashed APK.
+  Approved fix: no in-app switch. CI builds two APK
+  artifacts (tangocode-emberfall-apk, tangocode-wordfall-apk),
+  each single bundled game via Cargo feature, distinct app
+  label/package suffix/save folder, install side by side.
+- Wordfall no longer imports full stdlib engine for five
+  draw calls (local menu/HUD/dialog); stale game: taps
+  refused, session kept; restart retry removed.
+
 ## 1.10.0 — Wordfall visible second genre (local, not pushed/tagged)
 
 - New bundled word game `apps/wordfall/screen.tc`, visible
