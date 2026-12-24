@@ -442,14 +442,16 @@ function save_key_ok(key: Text) -> Bool {
 # million and never strains Int. Letter values are places
 # in this alphabet; anything outside it counts as 97, so
 # an edited-in stray character still moves the checksum.
+# Split once at import, not on every save/load (1.11.0
+# speed pass: saving during play must not stall a frame).
+define save_alphabet = split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_=- \n\r!#$%^&*()[]:;,.?/<>+~", "")
 function save_checksum(body: Text) -> Int {
-  define alphabet = split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_=- \n\r!#$%^&*()[]:;,.?/<>+~", "")
   change hash = 7
   for each letter in split(body, "") {
     change value = 97
     change i = 0
-    while i < length(alphabet) {
-      if alphabet[i] == letter { value = i + 1 }
+    while i < length(save_alphabet) {
+      if save_alphabet[i] == letter { value = i + 1; break }
       i = i + 1
     }
     hash = (hash * 31 + value) % 1000003
@@ -624,6 +626,198 @@ public function load_from_slot(slot: Int) -> Result<Text, Text> {
       }
     }
   }
+}
+
+# ---- Save-store layers (1.11.0) ----
+# Settings, a top-5 high-score table, a profile name and
+# an export/import code, on the slot store above. One
+# record holds the lot; a game loads it once at start,
+# changes fields, and saves it back. Every failure is a
+# value (consent denied, a code that is not right), never
+# a crash. The name rides as one whole number because
+# save values are whole numbers: letters, digits and
+# spaces packed base 37, at most 8 characters.
+public record SaveData {
+  best: Int
+  sound: Int
+  name_code: Int
+  top: List<Int>
+}
+public function save_data_new() -> SaveData {
+  SaveData { best: 0, sound: 1, name_code: 0, top: [0, 0, 0, 0, 0] }
+}
+# Insert a score into the table, best first, five kept.
+# A score of 0 or less never enters the table.
+public function top_scores(top: List<Int>, score: Int) -> List<Int> {
+  change out: List<Int> = []
+  change placed = false
+  change i = 0
+  while i < length(top) and length(out) < 5 {
+    if not placed and score > top[i] {
+      out = append(out, score)
+      placed = true
+    }
+    if length(out) < 5 { out = append(out, top[i]) }
+    i = i + 1
+  }
+  if not placed and score > 0 and length(out) < 5 {
+    out = append(out, score)
+  }
+  while length(out) < 5 { out = append(out, 0) }
+  out
+}
+define name_alphabet = split(" ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "")
+public function name_to_code(name: Text) -> Result<Int, Text> {
+  define clean = trim(upper(name))
+  if clean == "" or length(clean) > 8 {
+    return failure("a name is 1 to 8 letters")
+  }
+  change code = 1
+  for each letter in split(clean, "") {
+    change value = 0 - 1
+    change i = 0
+    while i < length(name_alphabet) {
+      if name_alphabet[i] == letter { value = i; break }
+      i = i + 1
+    }
+    if value < 0 {
+      return failure("a name uses letters, digits and spaces")
+    }
+    code = code * 37 + value
+  }
+  success(code)
+}
+public function code_to_name(code: Int) -> Result<Text, Text> {
+  if code <= 1 {
+    return failure("that name code is not right")
+  }
+  change rest = code
+  change name = ""
+  change count = 0
+  while rest > 1 and count < 9 {
+    define value = rest % 37
+    name = name_alphabet[value] + name
+    rest = Int((rest - value) / 37)
+    count = count + 1
+  }
+  if rest != 1 or count > 8 or trim(name) == "" {
+    return failure("that name code is not right")
+  }
+  success(trim(name))
+}
+# The name to show: the saved name, or Player when none
+# is saved yet (or the saved code is not right).
+public function save_data_name(data: SaveData) -> Text {
+  change shown = "Player"
+  match code_to_name(data.name_code) {
+    success(name) => { shown = name }
+    failure(problem) => { }
+  }
+  shown
+}
+function save_data_check(best: Int, sound: Int, name_code: Int, top: List<Int>) -> Int {
+  change check = best * 3 + sound * 5 + name_code % 9973
+  change i = 0
+  while i < length(top) {
+    check = check + top[i] * (i + 7)
+    i = i + 1
+  }
+  check % 9973
+}
+# One line of text the player can copy out and paste back
+# in (another phone, a reinstall): best, sound, name and
+# the table, with a check number so a mistyped code is a
+# plain failure, not a half-applied save.
+public function save_data_code(data: SaveData) -> Text {
+  define top = top_scores(data.top, 0)
+  define check = save_data_check(data.best, data.sound, data.name_code, top)
+  "TANGO1-{data.best}-{data.sound}-{data.name_code}-{top[0]}-{top[1]}-{top[2]}-{top[3]}-{top[4]}-{check}"
+}
+public function save_data_from_code(code: Text) -> Result<SaveData, Text> {
+  define parts = split(trim(upper(code)), "-")
+  if length(parts) != 10 or parts[0] != "TANGO1" {
+    return failure("that code is not right")
+  }
+  change values: List<Int> = []
+  change i = 1
+  while i < 10 {
+    match parse_int(parts[i]) {
+      success(value) => { values = append(values, value) }
+      failure(problem) => { return failure("that code is not right") }
+    }
+    i = i + 1
+  }
+  if values[0] < 0 or values[1] < 0 or values[1] > 1 or values[2] < 0 {
+    return failure("that code is not right")
+  }
+  define top = [values[3], values[4], values[5], values[6], values[7]]
+  change j = 0
+  while j < 5 {
+    if top[j] < 0 { return failure("that code is not right") }
+    if j > 0 and top[j] > top[j - 1] { return failure("that code is not right") }
+    j = j + 1
+  }
+  if values[8] != save_data_check(values[0], values[1], values[2], top) {
+    return failure("that code is not right")
+  }
+  if values[2] > 1 {
+    match code_to_name(values[2]) {
+      success(name) => { }
+      failure(problem) => { return failure("that code is not right") }
+    }
+  }
+  success(SaveData { best: values[0], sound: values[1], name_code: values[2], top: top })
+}
+# Read the layers back out of slot text. Older saves hold
+# only best/score: the table starts from best, sound is
+# on, no name — an upgrade, not a reset.
+public function save_data_from_saved(saved: Text) -> SaveData {
+  change data = save_data_new()
+  match save_value(saved, "best") {
+    some(value) => { if value > 0 { data = SaveData { best: value, sound: data.sound, name_code: data.name_code, top: top_scores(data.top, value) } } }
+    none => { }
+  }
+  match save_value(saved, "sound") {
+    some(value) => { data = SaveData { best: data.best, sound: clamp_value(value, 0, 1), name_code: data.name_code, top: data.top } }
+    none => { }
+  }
+  match save_value(saved, "name_code") {
+    some(value) => { if value >= 0 { data = SaveData { best: data.best, sound: data.sound, name_code: value, top: data.top } } }
+    none => { }
+  }
+  change top: List<Int> = []
+  change i = 1
+  while i <= 5 {
+    change entry = 0
+    match save_value(saved, "top{i}") {
+      some(value) => { if value > 0 { entry = value } }
+      none => { }
+    }
+    top = append(top, entry)
+    i = i + 1
+  }
+  if top[0] > 0 {
+    change best = data.best
+    if top[0] > best { best = top[0] }
+    data = SaveData { best: best, sound: data.sound, name_code: data.name_code, top: top_scores(top, 0) }
+  }
+  data
+}
+public function load_save_data(slot: Int) -> Result<SaveData, Text> {
+  change loaded: Result<SaveData, Text> = failure("no save yet")
+  match load_from_slot(slot) {
+    success(saved) => { loaded = success(save_data_from_saved(saved)) }
+    failure(problem) => { loaded = failure(problem) }
+  }
+  loaded
+}
+# Save the layers plus the current score in one slot
+# write. The caller folds a finished score into best/top
+# first (top_scores), so saving settings mid-game never
+# enters a half-finished score into the table twice.
+public function save_save_data(slot: Int, data: SaveData, score: Int) -> Result<Text, Text> {
+  define top = top_scores(data.top, 0)
+  save_to_slot(slot, ["best", "score", "sound", "name_code", "top1", "top2", "top3", "top4", "top5"], [data.best, score, clamp_value(data.sound, 0, 1), data.name_code, top[0], top[1], top[2], top[3], top[4]])
 }
 
 # ---- Slopes, moving platforms, triggers (1.8.0) ----
