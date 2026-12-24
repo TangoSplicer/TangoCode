@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 mod driver;
@@ -345,7 +346,7 @@ pub enum Value {
         params: Vec<tango_syntax::Param>,
         return_type: TypeName,
         body: Vec<Stmt>,
-        captured: Vec<HashMap<String, Value>>,
+        captured: Scopes,
     },
 }
 
@@ -670,7 +671,6 @@ thread_local! {
     static LIMITS: std::cell::Cell<Limits> = const { std::cell::Cell::new(Limits::BOOTSTRAP) };
     static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU64>>> =
         const { std::cell::RefCell::new(None) };
-    static PROGRESS_LOCAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Session progress heartbeat (CI #635): the watchdog used to
@@ -696,13 +696,8 @@ impl Drop for ProgressGuard {
     }
 }
 
-fn note_progress() {
-    let local = PROGRESS_LOCAL.with(|cell| {
-        let n = cell.get() + 1;
-        cell.set(n);
-        n
-    });
-    if local.is_multiple_of(4096) {
+fn note_progress(fuel: usize) {
+    if fuel.is_multiple_of(4096) {
         PROGRESS.with(|cell| {
             if let Some(counter) = cell.borrow().as_ref() {
                 counter.fetch_add(4096, std::sync::atomic::Ordering::Relaxed);
@@ -797,7 +792,27 @@ fn memory_limit(span: Span, what: &str) -> Diagnostic {
     )
 }
 
-type Scopes = Vec<HashMap<String, Value>>;
+/// Fast hasher for name maps (1.11.0 frame speed): the
+/// bootstrap interpreter looks up a name for nearly every
+/// meta statement, and SipHash on short names was a real
+/// share of frame time. Keys are program identifiers from
+/// our own embedded tools, not untrusted input, so a
+/// simple multiply-rotate hash is the right trade.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct FastHasher(u64);
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+type Scopes = Vec<FastMap<String, Value>>;
 
 /// Evaluation can stop with a diagnostic, or unwind via `try`
 /// returning a failure from the enclosing function (ADR 0007).
@@ -833,8 +848,8 @@ struct Timer<'e> {
     sequence: u64,
     body: Vec<Stmt>,
     captured: Scopes,
-    globals: Arc<Mutex<HashMap<String, Value>>>,
-    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
+    globals: Arc<Mutex<FastMap<String, Value>>>,
+    functions: Arc<FastMap<String, Arc<FunctionDef>>>,
     host: SharedHost<'e>,
     cancel: Arc<AtomicBool>,
 }
@@ -845,8 +860,8 @@ struct PendingTask<'e> {
     args: Vec<Value>,
     span: Span,
     sender: mpsc::Sender<Result<Value, Diagnostic>>,
-    globals: Arc<Mutex<HashMap<String, Value>>>,
-    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
+    globals: Arc<Mutex<FastMap<String, Value>>>,
+    functions: Arc<FastMap<String, Arc<FunctionDef>>>,
     host: SharedHost<'e>,
     cancel: Arc<AtomicBool>,
 }
@@ -907,8 +922,8 @@ impl<'e> Scheduler<'e> {
 /// and the current call depth. Function bodies see top-level
 /// names and their own locals, never a caller's locals.
 struct Interpreter<'s, 'e> {
-    globals: Arc<Mutex<HashMap<String, Value>>>,
-    functions: Arc<HashMap<String, Arc<FunctionDef>>>,
+    globals: Arc<Mutex<FastMap<String, Value>>>,
+    functions: Arc<FastMap<String, Arc<FunctionDef>>>,
     depth: usize,
     cancel: Arc<AtomicBool>,
     tasks: Vec<Arc<TaskState>>,
@@ -964,7 +979,7 @@ pub(crate) fn execute_with_limits(
     execute_with_globals_scheduled(
         program,
         host,
-        Arc::new(Mutex::new(HashMap::new())),
+        Arc::new(Mutex::new(FastMap::default())),
         scheduler,
         caps,
     )
@@ -973,7 +988,7 @@ pub(crate) fn execute_with_limits(
 fn execute_with_globals_scheduled<'a>(
     program: &Program,
     host: &'a mut (dyn Host + Send),
-    globals: Arc<Mutex<HashMap<String, Value>>>,
+    globals: Arc<Mutex<FastMap<String, Value>>>,
     scheduler: Arc<Scheduler<'a>>,
     caps: Limits,
 ) -> Result<(), Diagnostic> {
@@ -981,7 +996,7 @@ fn execute_with_globals_scheduled<'a>(
     // guard restores the caller's caps afterwards, and spawned
     // task/`when` threads install the same caps themselves.
     let _caps_guard = install_limits(caps);
-    let mut functions: HashMap<String, Arc<FunctionDef>> = HashMap::new();
+    let mut functions: FastMap<String, Arc<FunctionDef>> = FastMap::default();
     for statement in &program.statements {
         if let Stmt::Function {
             name,
@@ -1021,7 +1036,7 @@ fn execute_with_globals_scheduled<'a>(
             retained,
             limits: caps,
         };
-        let mut scopes: Scopes = vec![HashMap::new()];
+        let mut scopes: Scopes = vec![FastMap::default()];
         let mut result = Ok(());
         for statement in &program.statements {
             if let Err(error) = interpreter.execute_statement(statement, &mut scopes, &host, true) {
@@ -1142,8 +1157,23 @@ impl<'s, 'e> Interpreter<'s, 'e> {
     /// `memory::EXACT_CHECK_INTERVAL_BYTES` charged since
     /// the last walk (see `memory::HeapAccounting`).
     fn check_if_large(&self, value: &Value, scopes: &Scopes, span: Span) -> Result<(), Diagnostic> {
-        let mut seen = std::collections::HashSet::new();
-        let est = Self::estimate_value(value, &mut seen, self.budget.limit());
+        // Fast path (1.11.0): most stores are scalars or
+        // text; a HashSet + deep walk per store taxed every
+        // meta statement in a game frame.
+        let est = match value {
+            Value::Text(text) => std::mem::size_of::<Value>() + text.len(),
+            Value::List(_)
+            | Value::Map(_)
+            | Value::Record(_, _)
+            | Value::Success(_)
+            | Value::Failure(_)
+            | Value::Some(_)
+            | Value::Closure { .. } => {
+                let mut seen = std::collections::HashSet::new();
+                Self::estimate_value(value, &mut seen, self.budget.limit())
+            }
+            _ => std::mem::size_of::<Value>(),
+        };
         let decision = self
             .retained
             .lock()
@@ -1304,6 +1334,65 @@ impl<'s, 'e> Interpreter<'s, 'e> {
         true
     }
 
+    /// Execute a function/closure body: the final expression
+    /// is the result, and a final if/else whose branches end
+    /// in expressions is too (checker-accepted shape; 1.11.0
+    /// fix — it silently gave Unit, Wordfall's letter became
+    /// ()). Mirrors rt_exec_body in tools/runtime.tc.
+    fn exec_body_tail(
+        &mut self,
+        body: &[Stmt],
+        scopes: &mut Scopes,
+        host: &SharedHost<'e>,
+    ) -> Result<Value, Diagnostic> {
+        let last = body.len().saturating_sub(1);
+        for (index, statement) in body.iter().enumerate() {
+            if index == last {
+                match statement {
+                    Stmt::Expression(expr) => {
+                        return match self.evaluate(expr, scopes, host) {
+                            Ok(value) => Ok(value),
+                            Err(EvalError::Return(value)) => Ok(value),
+                            Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
+                        };
+                    }
+                    Stmt::If {
+                        condition,
+                        then_block,
+                        else_block,
+                    } => {
+                        let condition = match self.evaluate(condition, scopes, host) {
+                            Ok(value) => value,
+                            Err(EvalError::Return(value)) => return Ok(value),
+                            Err(EvalError::Diagnostic(diagnostic)) => return Err(diagnostic),
+                        };
+                        let branch = if matches!(condition, Value::Bool(true)) {
+                            Some(then_block)
+                        } else {
+                            else_block.as_ref()
+                        };
+                        return match branch {
+                            Some(branch) => {
+                                scopes.push(FastMap::default());
+                                let result = self.exec_body_tail(branch, scopes, host);
+                                scopes.pop();
+                                result
+                            }
+                            None => Ok(Value::Unit),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            match self.execute_statement(statement, scopes, host, false) {
+                Ok(Flow::Return(value)) => return Ok(value),
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Value::Unit)
+    }
+
     fn call_closure(
         &mut self,
         closure: &Value,
@@ -1328,37 +1417,13 @@ impl<'s, 'e> Interpreter<'s, 'e> {
             ));
         }
         let mut scopes = captured.clone();
-        let mut local: HashMap<String, Value> = HashMap::new();
+        let mut local: FastMap<String, Value> = FastMap::default();
         for (param, value) in params.iter().zip(args) {
             local.insert(param.name.clone(), promote(value, param.ty.clone()));
         }
         scopes.push(local);
         self.depth += 1;
-        let mut result = Ok(Value::Unit);
-        let last = body.len().saturating_sub(1);
-        for (index, statement) in body.iter().enumerate() {
-            if index == last {
-                if let Stmt::Expression(expr) = statement {
-                    result = match self.evaluate(expr, &mut scopes, host) {
-                        Ok(value) => Ok(value),
-                        Err(EvalError::Return(value)) => Ok(value),
-                        Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
-                    };
-                    break;
-                }
-            }
-            match self.execute_statement(statement, &mut scopes, host, false) {
-                Ok(Flow::Return(value)) => {
-                    result = Ok(value);
-                    break;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            }
-        }
+        let result = self.exec_body_tail(body, &mut scopes, host);
         self.depth -= 1;
         result.map(|value| promote(value, return_type.clone()))
     }
@@ -1394,37 +1459,13 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 ));
             }
         };
-        let mut local: HashMap<String, Value> = HashMap::new();
+        let mut local: FastMap<String, Value> = FastMap::default();
         for (param, value) in def.params.iter().zip(args) {
             local.insert(param.name.clone(), promote(value, param.ty.clone()));
         }
         let mut scopes: Scopes = vec![local];
         self.depth += 1;
-        let mut result = Ok(Value::Unit);
-        let last = def.body.len().saturating_sub(1);
-        for (index, statement) in def.body.iter().enumerate() {
-            if index == last {
-                if let Stmt::Expression(expr) = statement {
-                    result = match self.evaluate(expr, &mut scopes, host) {
-                        Ok(value) => Ok(value),
-                        Err(EvalError::Return(value)) => Ok(value),
-                        Err(EvalError::Diagnostic(diagnostic)) => Err(diagnostic),
-                    };
-                    break;
-                }
-            }
-            match self.execute_statement(statement, &mut scopes, host, false) {
-                Ok(Flow::Return(value)) => {
-                    result = Ok(value);
-                    break;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            }
-        }
+        let result = self.exec_body_tail(&def.body, &mut scopes, host);
         self.depth -= 1;
         result.map(|value| promote(value, def.return_type.clone()))
     }
@@ -1454,7 +1495,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
         scopes: &mut Scopes,
         host: &SharedHost<'e>,
     ) -> Result<Flow, Diagnostic> {
-        scopes.push(HashMap::new());
+        scopes.push(FastMap::default());
         let mut flow = Flow::Normal;
         let mut result = Ok(());
         for statement in statements {
@@ -1493,14 +1534,16 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 statement.span(),
             ));
         }
-        if self.cancel.load(Ordering::SeqCst) {
+        // Relaxed: a stop flag, checked every statement;
+        // seeing it a few statements late is harmless.
+        if self.cancel.load(Ordering::Relaxed) {
             return Err(Diagnostic::new(
                 codes::TASK_MISUSE,
                 "this task was stopped",
                 statement.span(),
             ));
         }
-        note_progress();
+        note_progress(fuel);
         match statement {
             Stmt::Define {
                 name,
@@ -1733,7 +1776,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     return Err(type_error(*span));
                 };
                 for item in items.iter().cloned() {
-                    scopes.push(HashMap::from([(name.clone(), item)]));
+                    scopes.push([(name.clone(), item)].into_iter().collect());
                     let result = self.execute_block(body, scopes, host);
                     scopes.pop();
                     match result? {
@@ -1945,7 +1988,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                     let Some((branch, bindings)) = chosen else {
                         return Err(type_error(value.span()).into());
                     };
-                    let mut frame = HashMap::new();
+                    let mut frame = FastMap::default();
                     for (name, inner) in bindings {
                         frame.insert(name, inner);
                     }
@@ -6209,6 +6252,83 @@ mod tests {
     }
 
     #[test]
+    fn tail_if_and_save_layers_table() {
+        // 1.11.0: a final if/else is the function result
+        // (Wordfall miss crash root cause), plus save-store
+        // layers: top-5, profile name, export/import code,
+        // legacy upgrade, denied consent as a value.
+        let (result, lines) = run(
+            "use stdlib game\n\
+             function pick(flag: Bool) -> Text { if flag { \"yes\" } else { \"no\" } }\n\
+             show(pick(true))\n\
+             show(pick(false))\n\
+             function grade(score: Int) -> Text { if score >= 90 { \"A\" } else if score >= 60 { \"B\" } else { \"C\" } }\n\
+             show(grade(95))\n\
+             show(grade(60))\n\
+             show(grade(12))\n\
+             define choose = function(flag: Bool) -> Int { if flag { 1 } else { 2 } }\n\
+             show(choose(true) + choose(false))\n\
+             show(game.top_scores([90, 40, 0, 0, 0], 55))\n\
+             show(game.top_scores([90, 40, 0, 0, 0], 0))\n\
+             show(game.top_scores([50, 40, 30, 20, 10], 5))\n\
+             show(game.top_scores([50, 40, 30, 20, 10], 60))\n\
+             match game.name_to_code(\"Jason\") { success(code) => { match game.code_to_name(code) { success(name) => show(name) failure(problem) => show(problem) } } failure(problem) => show(problem) }\n\
+             match game.name_to_code(\"A!\") { success(code) => show(code) failure(problem) => show(problem) }\n\
+             match game.name_to_code(\"123456789\") { success(code) => show(code) failure(problem) => show(problem) }\n\
+             match game.code_to_name(1) { success(name) => show(name) failure(problem) => show(problem) }\n\
+             show(game.save_data_name(game.save_data_new()))\n\
+             change data = game.SaveData { best: 90, sound: 0, name_code: 0, top: [90, 55, 40, 0, 0] }\n\
+             define code = game.save_data_code(data)\n\
+             show(code)\n\
+             match game.save_data_from_code(code) { success(imported) => { show(imported.best); show(imported.sound); show(imported.top) } failure(problem) => show(problem) }\n\
+             match game.save_data_from_code(\"TANGO1-90-0-0-90-55-40-0-0-9999\") { success(imported) => show(\"accepted\") failure(problem) => show(problem) }\n\
+             match game.save_data_from_code(\"hello\") { success(imported) => show(\"accepted\") failure(problem) => show(problem) }\n\
+             define legacy = game.save_data_from_saved(\"tango-save-1\\nbest=70\")\n\
+             show(legacy.best)\n\
+             show(legacy.sound)\n\
+             show(legacy.top)\n\
+             match game.load_save_data(1) { success(loaded) => show(\"loaded\") failure(problem) => show(contains(problem, \"not allowed\")) }\n\
+             match game.save_save_data(1, data, 10) { success(done) => show(done) failure(problem) => show(contains(problem, \"not allowed\")) }\n",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        let expected = [
+            "yes",
+            "no",
+            "A",
+            "B",
+            "C",
+            "3",
+            "[90, 55, 40, 0, 0]",
+            "[90, 40, 0, 0, 0]",
+            "[50, 40, 30, 20, 10]",
+            "[60, 50, 40, 30, 20]",
+            "JASON",
+            "a name uses letters, digits and spaces",
+            "a name is 1 to 8 letters",
+            "that name code is not right",
+            "Player",
+            "TANGO1-90-0-0-90-55-40-0-0-1700",
+            "90",
+            "0",
+            "[90, 55, 40, 0, 0]",
+            "that code is not right",
+            "that code is not right",
+            "70",
+            "1",
+            "[70, 0, 0, 0, 0]",
+            "true",
+            "true",
+        ];
+        assert_eq!(
+            lines,
+            expected
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn game_engine_table() {
         // 1.9.0 engine words: failure values, caps, cleaning,
         // generated levels solvable with contiguous paths for
@@ -6555,6 +6675,13 @@ mod tests {
                     "-1",
                     "true",
                     "6070",
+                    "[90, 55, 40, 0, 0]",
+                    "JASON",
+                    "TANGO1-90-0-88162800-90-55-40-0-0-3180",
+                    "JASON",
+                    "that code is not right",
+                    "yes",
+                    "no",
                 ],
             ),
             (
