@@ -1,12 +1,13 @@
 allow files
 use stdlib game
-use stdlib engine
 use stdlib text
 # Wordfall (1.10.0): second genre proof, VISIBLE in the
 # bundled APK beside Emberfall (shell switch buttons).
 # Falling letters use gravity/bounce physics words; catch
 # the next needed letter in the basket to spell the word.
-# Engine menu/HUD/dialog/scene-stack words draw the UI.
+# Menu/HUD/dialog drawn locally: importing the full
+# 1,364-line engine for five draw calls made the switch
+# load heavy enough to crash the APK (1.10.1 fix).
 # Best score saves slot 1 in wordfall's own save folder;
 # denied consent is a failure value, never fatal.
 change scene = "title"
@@ -149,22 +150,34 @@ function step() -> Unit {
     }
   }
 }
+function hud_draw() -> Text {
+  change out = "text 10 25 white Score {score} Lives {lives}"
+  if best > 0 { out = out + ";text 10 48 white Best {best}" }
+  define filled = game.clamp_value(lives, 0, 3) * 100 / 3
+  out = out + ";rect 10 58 100 8 gray"
+  if filled > 0 {
+    change colour = "green"
+    if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
+    out = out + ";rect 10 58 {filled} 8 {colour}"
+  }
+  out
+}
+function menu_draw() -> Text {
+  "rect 60 150 240 122 black;text 72 174 white Wordfall;text 72 202 yellow > Start;text 72 228 gray   Catch letters;text 72 254 gray   Spell words"
+}
+function dialog_draw() -> Text {
+  "rect 20 300 320 108 black;text 32 324 yellow Elder;text 32 350 white Move the basket. Catch only;text 32 372 white the next letter.;text 32 396 yellow > Go"
+}
 function draw() -> Unit {
   change commands = "clear blue"
   commands = commands + ";circle 316 52 22 yellow"
-  commands = commands + ";" + engine.hud_draw(score, lives, best, lives, 3)
+  commands = commands + ";" + hud_draw()
   commands = commands + ";" + "text 10 92 white Word {target_word()}"
   commands = commands + ";" + "text 10 118 yellow Spelled {spelled()}"
   commands = commands + ";" + "text 170 92 white Next {needed_letter()}"
   if scene == "title" {
-    match engine.menu_new("Wordfall", ["Start", "Catch letters", "Spell words"]) {
-      success(menu) => { commands = commands + ";" + engine.menu_draw(menu, 60, 150, 240) }
-      failure(problem) => { }
-    }
-    match engine.dialog_new("Elder", "Move the basket. Catch only the next letter.", ["Go"]) {
-      success(dialog) => { commands = commands + ";" + engine.dialog_draw(dialog, 20, 300, 320) }
-      failure(problem) => { }
-    }
+    commands = commands + ";" + menu_draw()
+    commands = commands + ";" + dialog_draw()
   } else {
     # Falling letter tile, basket, ground.
     commands = commands + ";" + "rect {letter_x} {letter_y} 28 28 orange"
