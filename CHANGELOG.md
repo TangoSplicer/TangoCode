@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.10.1 — One game per APK (local, not pushed/tagged)
+## 1.10.2 — Wordfall slower letters (local, not pushed/tagged)
+
+- 1.10.2 (24 Dec 2026, Jason: letters drop too fast): sub-pixel fall, first word ~4.1s to fall (was ~0.9s), cap rises per completed word to ~2.45s, HUD Speed 1-6 visible. 1.10.1 verified: Jason second pull reached a3b5736, tango 1.10.1, wordfall-ok (earlier pull predated push landing in his clone view; discrepancy resolved).
+
+## 1.10.1 — One game per APK (a3b5736, Jason pull verified tango 1.10.1/wordfall-ok; CI #676 browser-reported)
 
 - Jason device: clicking Wordfall switch crashed APK.
   Approved fix: no in-app switch. CI builds two APK
