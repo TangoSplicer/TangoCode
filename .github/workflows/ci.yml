@@ -160,7 +160,11 @@ jobs:
             echo "TANGO_KEYSTORE_FILE=$RUNNER_TEMP/tango.keystore" >> "$GITHUB_ENV"
             echo "SIGNING: consistent keystore from secrets — this APK will update over previous consistently-signed builds."
           elif [ "$present" -eq 0 ]; then
-            echo "::warning::SIGNING: no TANGO_* secrets set — falling back to ephemeral debug keystore. This APK will NOT update over previous installs; uninstall first. See shell/android/README.md."
+            # 1.13.0 (deep dive): ephemeral fallback shipped
+            # green and broke update-over on device. Fail loud:
+            # no secrets, no APK artefact presented as proof.
+            echo "::error::SIGNING: no TANGO_* secrets set — refusing ephemeral debug keystore (breaks update-over). Set all four secrets."
+            exit 1
           else
             echo "::error::SIGNING: only $present of 4 TANGO_* secrets are set. Set all four or none; refusing to silently fall back."
             exit 1
@@ -253,9 +257,29 @@ jobs:
           grep -q "canvas id=game" /tmp/so-strings.txt
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
-          echo "== signing certificate =="
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK"
-          if [ -n "$TANGO_KEYSTORE_FILE" ]; then echo "SIGNING: consistent certificate (above) — updates over previous consistently-signed builds."; else echo "::warning::SIGNING: ephemeral debug certificate (above) — uninstall before installing over an old build."; fi
+          echo "== signing certificate (asserted, 1.13.0) =="
+          CERTS=$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK")
+          echo "$CERTS"
+          # Known consistent cert (CI #676 log, 24 Dec 2026).
+          # A different cert means update-over will fail on
+          # Jason's phone: fail here, naming both fingerprints.
+          EXPECTED_CERT="8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50"
+          ACTUAL_CERT=$(echo "$CERTS" | grep -i "SHA-256 digest" | head -1 | sed 's/.*: //' | tr -d ': ' | tr 'A-F' 'a-f')
+          echo "cert expected $EXPECTED_CERT"
+          echo "cert actual   $ACTUAL_CERT"
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then echo "::error::SIGNING: certificate mismatch — APK will NOT update over Jason's install. Expected $EXPECTED_CERT got $ACTUAL_CERT"; exit 1; fi
+          echo "== package + versionCode (asserted, 1.13.0) =="
+          BADGING=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | head -1)
+          echo "$BADGING"
+          EXPECTED_PKG="uk.tangocode.shell$SUFFIX"
+          echo "$BADGING" | grep -q "package: name='$EXPECTED_PKG'" || { echo "::error::package mismatch, expected $EXPECTED_PKG"; exit 1; }
+          VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          GRADLE_CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' shell/android/app/build.gradle | head -1)
+          echo "versionCode apk=$VERSION_CODE gradle=$GRADLE_CODE"
+          if [ "$VERSION_CODE" != "$GRADLE_CODE" ]; then echo "::error::versionCode mismatch apk vs gradle"; exit 1; fi
+          if [ "$VERSION_CODE" -le 11200 ]; then echo "::error::versionCode $VERSION_CODE not above 1.12.0 (11200): update-over would be refused as downgrade"; exit 1; fi
+          grep -q "Java_uk_tangocode_shell_MainActivity_nativePrewarm" /tmp/so-strings.txt || nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "nativePrewarm" || { echo "::error::nativePrewarm missing"; exit 1; }
+          echo "SIGNING: asserted consistent certificate + package + versionCode — updates over previous consistently-signed builds."
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
           cp "$APK" "artifacts/tangocode-$game.apk"
           done
