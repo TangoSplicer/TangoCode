@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.13.0 — deep-dive fixes: popup, live consent gate, signing assert, load cache (local, not pushed/tagged)
+## 1.13.1 — signing fingerprint transcription fix (local, not pushed/tagged)
+
+- 1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
+
+## 1.13.0 — deep-dive fixes: popup, live consent gate, signing assert, load cache (signing assert failed: fingerprint transcription; superseded by 1.13.1, untagged)
 
 - 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.
 

@@ -8,11 +8,13 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.13.0 local, not pushed/tagged** (deep-dive fixes,
+> **Status: 1.13.1 local, not pushed/tagged** (1.13.0 deep-dive fixes +
 > ADR 0042; Jason device test owed after push/CI). v1.7.1 tagged
 > Latest 40c390f; 1.8.0-1.12.0 pushed/CI-green/Jason-tested,
 > untagged (save crash, sticky popup, update-over error, long
-> load reported 25 Dec — 1.13.0 addresses, device-unverified).
+> load reported 25 Dec — 1.13.0/1.13.1 address, device-unverified;
+> 1.13.0 signing assert failed on fingerprint transcription,
+> corrected 1.13.1 with 64-hex length guard).
 > Language specified in `docs/spec/language.md`, frozen for 1.0.
 > Proofs: calculator, notes, Emberfall + Wordfall one game per
 > APK, reusable game/physics/engine stdlib. Known limits:
@@ -104,3 +106,5 @@ Core crates have **no external dependencies**. Shell uses wry/tao on desktop and
 1.12.0 (24 Dec 2026, local, not pushed/tagged): Jason 1.11.1 screenshots/report — Wordfall loading page said Emberfall, letter speed good, repeated taps one direction slowed input, full correct word caused slowing, Game Over works (score 69, saves off), Emberfall save still crashes, FPS to improve way further. Fixes: loading/error label per game from CI tangoLabel via BuildConfig; input coalesced/bounded in page JS and Kotlin (duplicate down/up dropped, opposite cancels, cap 8, protected start/pause/consent/delete, frames rotate not starve, movement taps no breadcrumb sync I/O); save checksum single-parse/host split (same checksum values, old saves verify), word-complete saves only when best changed, huge-best import overflow fixed, restart failure falls back to playable file-denied session, staged save/consent breadcrumbs (kind only). Frame frame:33 VM Wordfall 21.3/25.4/27.9 -> 16.9/19.3/20.0ms, Emberfall 96.4/91.0/74.6 -> 62.3/50.0/47.6ms; word-complete ~161-163ms, Emberfall won frame 207-247ms (baseline contended, ratios evidence). Emberfall save crash not reproduced locally; hypothesis seconds-scale save freeze/watchdog or consent-restart peak, device root cause unverified — breadcrumb/status is evidence if recurs. ADR 0041.
 
 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.
+
+1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
