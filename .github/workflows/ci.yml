@@ -257,18 +257,26 @@ jobs:
           grep -q "canvas id=game" /tmp/so-strings.txt
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
-          echo "== signing certificate (asserted, 1.13.0) =="
+          echo "== signing certificate (asserted, 1.13.1) =="
           CERTS=$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK")
           echo "$CERTS"
-          # Known consistent cert (CI #676 log, 24 Dec 2026).
-          # A different cert means update-over will fail on
-          # Jason's phone: fail here, naming both fingerprints.
-          EXPECTED_CERT="8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50"
+          # Known consistent cert (actual fingerprint from the
+          # 1.13.0 assert failure, 25 Dec 2026; the 1.13.0
+          # expected value was a transcription error after the
+          # 8c9814f2 prefix — both strings are 64 hex chars, so
+          # length alone could not catch it). A different cert
+          # means update-over will fail on Jason's phone: fail
+          # here, naming both fingerprints and their lengths.
+          EXPECTED_CERT="8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c"
           ACTUAL_CERT=$(echo "$CERTS" | grep -i "SHA-256 digest" | head -1 | sed 's/.*: //' | tr -d ': ' | tr 'A-F' 'a-f')
-          echo "cert expected $EXPECTED_CERT"
-          echo "cert actual   $ACTUAL_CERT"
+          echo "cert expected $EXPECTED_CERT (${#EXPECTED_CERT} chars)"
+          echo "cert actual   $ACTUAL_CERT (${#ACTUAL_CERT} chars)"
+          if [ "${#EXPECTED_CERT}" -ne 64 ]; then echo "::error::SIGNING: expected fingerprint is ${#EXPECTED_CERT} chars, must be exactly 64 hex chars (SHA-256)"; exit 1; fi
+          if [ "${#ACTUAL_CERT}" -ne 64 ]; then echo "::error::SIGNING: actual fingerprint is ${#ACTUAL_CERT} chars, must be exactly 64 hex chars (SHA-256): $ACTUAL_CERT"; exit 1; fi
+          case "$EXPECTED_CERT" in *[!0-9a-f]*) echo "::error::SIGNING: expected fingerprint is not lowercase hex: $EXPECTED_CERT"; exit 1;; esac
+          case "$ACTUAL_CERT" in *[!0-9a-f]*) echo "::error::SIGNING: actual fingerprint is not lowercase hex: $ACTUAL_CERT"; exit 1;; esac
           if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then echo "::error::SIGNING: certificate mismatch — APK will NOT update over Jason's install. Expected $EXPECTED_CERT got $ACTUAL_CERT"; exit 1; fi
-          echo "== package + versionCode (asserted, 1.13.0) =="
+          echo "== package + versionCode (asserted, 1.13.1) =="
           BADGING=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | head -1)
           echo "$BADGING"
           EXPECTED_PKG="uk.tangocode.shell$SUFFIX"
@@ -277,7 +285,7 @@ jobs:
           GRADLE_CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' shell/android/app/build.gradle | head -1)
           echo "versionCode apk=$VERSION_CODE gradle=$GRADLE_CODE"
           if [ "$VERSION_CODE" != "$GRADLE_CODE" ]; then echo "::error::versionCode mismatch apk vs gradle"; exit 1; fi
-          if [ "$VERSION_CODE" -le 11200 ]; then echo "::error::versionCode $VERSION_CODE not above 1.12.0 (11200): update-over would be refused as downgrade"; exit 1; fi
+          if [ "$VERSION_CODE" -le 11300 ]; then echo "::error::versionCode $VERSION_CODE not above 1.13.0 (11300): update-over would be refused as downgrade"; exit 1; fi
           grep -q "Java_uk_tangocode_shell_MainActivity_nativePrewarm" /tmp/so-strings.txt || nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "nativePrewarm" || { echo "::error::nativePrewarm missing"; exit 1; }
           echo "SIGNING: asserted consistent certificate + package + versionCode — updates over previous consistently-signed builds."
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
