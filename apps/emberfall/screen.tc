@@ -104,6 +104,8 @@ function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
   }
 }
 function reset_game() -> Unit {
+  show_panel = false
+  panel_dirty = true
   hero_x = 40
   hero_y = 364
   hero_vy = 0
@@ -419,8 +421,27 @@ function draw() -> Unit {
   show("draw:" + commands)
 }
 function on_tap(label: Text) -> Unit {
-  if label == "start" {
-    if scene == "over" or scene == "won" { reset_game() }
+  if label == "consent-applied:allow" {
+    load_data()
+    show_panel = true
+    panel_dirty = true
+    message = "Saves allowed - no restart"
+    draw()
+  } else if label == "consent-applied:deny" {
+    show_panel = true
+    panel_dirty = true
+    message = "Saves denied - no restart"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = true
+    panel_dirty = true
+    message = "Your data is deleted"
+    draw()
+  } else if label == "start" {
+    if scene == "over" or scene == "won" or scene == "title" { reset_game() }
     scene = "playing"
     draw()
   } else if label == "pause" {
