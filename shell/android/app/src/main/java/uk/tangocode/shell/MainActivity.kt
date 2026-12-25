@@ -36,8 +36,8 @@ import java.util.concurrent.Executors
 // distinct entries, and up: releases are never cap-dropped,
 // so a held control can never stick. Consent/delete/start/
 // pause are never cap- or coalesce-dropped; consent/delete
-// queue once and clear stale frame/drag/button work (a queued
-// start/pause is kept and runs after the restart). Buttons no
+// queue once (1.13.0 live gate, no restart, frames keep
+// running). Buttons no
 // longer clear the pending frame: the drain rotates
 // buttons/frame/drag so no lane starves another. The loading
 // and error pages use BuildConfig.TANGO_LABEL (the per-game
@@ -54,9 +54,9 @@ class MainActivity : AppCompatActivity() {
     // Rotation cursor for the drain: 0 buttons, 1 frame,
     // 2 drag. Starts at drag so buttons serve first.
     private var lastServed = 2
-    private var restartQueued = false
-    private var suppressCoalescible = false
+    private var consentQueued = false
 
+    external fun nativePrewarm()
     external fun nativeStart(filesDir: String): String?
     external fun nativeTap(label: String): String?
 
@@ -72,6 +72,9 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 1.13.0 load cache: parse+check embedded runtime.tc
+        // in background while loading page shows.
+        try { nativePrewarm() } catch (e: Throwable) { }
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.addJavascriptInterface(TapBridge(), "Tango")
@@ -119,11 +122,11 @@ class MainActivity : AppCompatActivity() {
     private fun isCoalescible(label: String): Boolean =
         label == "frame" || label.startsWith("frame:") || label.startsWith("drag:")
 
-    private fun isRestart(label: String): Boolean =
+    private fun isConsent(label: String): Boolean =
         label.startsWith("consent:") || label == "delete-data"
 
     private fun isProtected(label: String): Boolean =
-        label == "start" || label == "pause" || isRestart(label)
+        label == "start" || label == "pause" || isConsent(label)
 
     private fun opposite(label: String): String? = when {
         label.startsWith("down:") -> "up:" + label.removePrefix("down:")
@@ -154,7 +157,7 @@ class MainActivity : AppCompatActivity() {
         }
         // Consent/delete queue once: a second restart tap
         // while one is pending or running is dropped.
-        if (isRestart(label) && pendingButtons.any { isRestart(it) }) return false
+        if (isConsent(label) && pendingButtons.any { isConsent(it) }) return false
         if (!isProtected(label) && !label.startsWith("up:")) {
             val counted = pendingButtons.count {
                 !isProtected(it) && !it.startsWith("up:")
@@ -169,19 +172,13 @@ class MainActivity : AppCompatActivity() {
     private fun submitTap(label: String) {
         if (destroyed) return
         synchronized(lock) {
-            if (isRestart(label)) {
-                if (restartQueued) return
-                restartQueued = true
-                suppressCoalescible = true
-                pendingFrameMs = 0
-                pendingDrag = null
-                // Stale held/save input must not cross the
-                // restart; a queued start/pause still runs,
-                // after it.
-                pendingButtons.retainAll { it == "start" || it == "pause" }
+            // 1.13.0: consent/delete toggle the live file
+            // gate, no session restart: frames keep running,
+            // queued input stays valid. Queue once only.
+            if (isConsent(label)) {
+                if (consentQueued) return
+                consentQueued = true
             }
-            if (label == "start") suppressCoalescible = false
-            if (suppressCoalescible && isCoalescible(label)) return
             if (!enqueueLocked(label)) return
             if (busy) return
             busy = true
@@ -194,7 +191,7 @@ class MainActivity : AppCompatActivity() {
                 pendingButtons.clear()
                 pendingFrameMs = 0
                 pendingDrag = null
-                restartQueued = false
+                consentQueued = false
             }
         }
     }
@@ -211,31 +208,25 @@ class MainActivity : AppCompatActivity() {
             busy = false
             return null
         }
-        val restart = pendingButtons.firstOrNull { isRestart(it) }
+        val restart = pendingButtons.firstOrNull { isConsent(it) }
         if (restart != null) {
             pendingButtons.remove(restart)
             return restart
         }
         if (pendingButtons.remove("start")) return "start"
-        if (suppressCoalescible) {
-            // Frames/drags stay suppressed until start; drop
-            // any that slipped in so they cannot stick pending.
-            pendingFrameMs = 0
-            pendingDrag = null
-        }
         for (step in 1..3) {
             when ((lastServed + step) % 3) {
                 0 -> if (pendingButtons.isNotEmpty()) {
                     lastServed = 0
                     return pendingButtons.removeFirst()
                 }
-                1 -> if (pendingFrameMs > 0 && !suppressCoalescible) {
+                1 -> if (pendingFrameMs > 0) {
                     lastServed = 1
                     val ms = pendingFrameMs
                     pendingFrameMs = 0
                     return "frame:$ms"
                 }
-                else -> if (pendingDrag != null && !suppressCoalescible) {
+                else -> if (pendingDrag != null) {
                     lastServed = 2
                     val drag = pendingDrag
                     pendingDrag = null
@@ -254,10 +245,7 @@ class MainActivity : AppCompatActivity() {
             val label = synchronized(lock) { pickLocked() } ?: return
             runTap(label)
             synchronized(lock) {
-                if (isRestart(label)) restartQueued = false
-                // A start kept across a restart also ends the
-                // frame suppression when it executes.
-                if (label == "start") suppressCoalescible = false
+                if (isConsent(label)) consentQueued = false
             }
         }
     }
