@@ -11,6 +11,9 @@ plan asset support/management for later, and make full-coverage
 testing a standing programme rather than a one-off measurement. This file replaces
 the "after 1.0" parking list in `docs/roadmap-to-1.0.md` as the
 working plan; that file stays as the record of how 1.0 was cut.
+Status 25 Dec 2026: 1.13.0 local (deep-dive fixes, ADR 0042),
+not pushed/tagged; v1.7.1 tagged Latest; Jason device test owed
+after push/CI. Deep-dive section below maps every finding.
 
 ## Where 1.0 stands (audit evidence)
 
@@ -587,6 +590,100 @@ native/JIT on speculation; user generics/overloads/dynamic
 objects on symmetry; paywalled beginner features; AI-required
 anything; framework-style mega-stdlib modules.
 
+## Deep dive 25 Dec 2026 — everything mapped, nothing dropped
+
+Jason ordered (25 Dec evening): insert everything in the
+comprehensive deep dive
+(`tangocode-reference/reviews/2026-12-25-comprehensive-deep-dive.md`)
+into this roadmap, and fix popup/save-restart/update-over/load
+now (1.13.0, ADR 0042). Verdict carried forward: language core +
+self-hosted runtime + 2D games real and device-proven in parts;
+deviations below are roadmap work, not footnotes.
+
+### Deviations vs asks, and where each lands
+
+| Deviation (deep dive) | Lands | Proof gate |
+|---|---|---|
+| Save consent restart crashes on device, local non-reproduction, repeated hypothesis slices | Phase 5 fix-first: 1.13.0 live file gate, no restart; breadcrumb evidence if recurs, no more hypothesis slices without it | Jason APK Allow/No/Delete both games, persistence force-close/reopen |
+| Speed/startup traded for meta-circular purity; fps/load weak | Phase 5 frame budget + Phase 6 bytecode/cache + Phase 8 performance; startup budget in benchmarks | Measured frame/startup numbers each slice; phone FPS line; load time Jason-reported |
+| Records/Memory Room lag, stale headers | Standing: headers+tails audit every slice, CURRENT-STATE/reference/protocol/README/CHANGELOG/roadmap/guide/spec/errors/benchmarks/ADR index | Grep-verify + read-back before reporting; owed named honestly |
+| Invisible engine slice 1.9 violated visible rule | Standing rule (Jason 23 Dec): visible/testable in game/APK or say why not, named slice that shows it | Jason can see/test each slice |
+| Update-over broken despite consistent-signing claims; CI printed cert, never asserted | 1.13.0 CI asserts fingerprint + package + versionCode monotonic, no-secrets fails loud | CI green with asserted cert; Jason update-over install both APKs |
+| Popup remains into next game (reset never cleared panel) | 1.13.0 fix + permanent test both games | Game Over -> Start, panel gone, Jason device |
+| Load screen long since beginning (runtime.tc parse/check every launch/restart) | 1.13.0 prewarm + OnceLock cache + no consent restart; Phase 6 snapshot/bytecode/lazy stdlib; progress on loading page | Startup probe numbers; Jason load report |
+| Beginner friction: install/load/save, no playground/templates/guide v0.4, CLI dispatch Rust | Phase 6 CLI logic; Phase 7 DX (below) | Newcomer path timed: install -> first program -> game |
+| engine.tc largely unused by games; local menu/HUD duplication | Phase 5: games consume engine or engine shrinks to what games use; reusable-first audit | Both games on shared words, no duplicated panel/menu logic |
+| Coverage shell/.tc/Kotlin ungated, no branch | Coverage programme: shell/Kotlin/JNI + .tc stdlib/tools/examples gates, branch when toolchain allows | CI gate numbers restated, floors never lowered |
+| Bundle-mode `allow files` recheck gap | 1.13.0: bundle bit = declaration only, host gate authoritative per operation; undeclared denied | Driver live-gate test incl. undeclared row |
+| Signing assertion gap, release signing untested | 1.13.0 assert; Phase 8 release route own slice + device proof | Asserted cert in CI; release APK device-verified before claim |
+| Save persistence / phone fps / keystore backup / Memory Room counts unverified | Standing opens; Jason device + backup confirmation | Named unverified until evidence; never claimed |
+| No compiler/bytecode, tests/CLI/GUI not in TangoCode, Rust not minimal | Phase 6 self-hosting, Phase 7 GUI; honest claim gate | Parity tests; Do-Not-Claim list below |
+
+### Newcomer friendliness (deep dive query)
+
+Phase 7 DX, in order, each visible: error fix-suggestions
+(plain-words, one-tap apply where safe), proper formatter +
+linter, REPL depth, project templates (calculator/game/app),
+doctests in guide, guide v0.4 with runnable examples,
+playground ONLY after sandbox super-hardening vs outside
+threats (Jason 22 Dec), LSP + debugger on parity-proven front
+end/checker, local-first package manager with capability
+declarations. Stdlib completion feeding friendliness: nested
+JSON, CSV/config, timezones, Unicode graphemes, collections,
+ranges/formatting, structured concurrency, host crypto.
+Fuzz/property in CI standing. Proof gate: a newcomer script
+(install, hello, calculator change, game tweak) timed and
+error-checked; beginner-friendliness decided Jason+Muse only.
+
+### 3D games needs (deep dive query)
+
+Not ready; prerequisites in order: (1) Phase 6 bytecode/draw
+batching measured — interpreter frame cost gates everything;
+(2) Phase 8 asset manifest (mesh/material/texture, hashing,
+licence); (3) GPU host capability: validated command buffer
+like `draw:` to WebGL/Vulkan via shell, program text cannot
+inject shaders unchecked; (4) stdlib Vec3/Mat4/quaternion,
+scene graph, camera, lighting + plain-words shader subset;
+(5) 3D physics (extend ADR 0037 units/materials), pointer
+lock/touch orbit input, spatial audio. Proof gate: spinning
+cube visible slice in its own APK, measured fps, before any
+3D engine claims. 2D genuinely good first (ADR 0003 gate).
+
+### Memory Room in TangoCode needs (deep dive query)
+
+Not buildable today; proof app defined: 100-node graph,
+drag/search/save/reopen. Needs: Phase 7 GUI toolkit
+(widgets/layout/text input/scroll), canvas graph with
+pan/zoom/drag nodes + hit-testing + force layout, pinch
+gestures, accessibility, undo; persistent storage beyond
+save store (embedded DB or JSON files + migrations, search/
+index, import/export — save store 1MiB/slots too small);
+Phase 9 sync later. Current screen/game words insufficient:
+no text-input widgets, no drag-node state, no DB. Proof
+gate: Memory Room proof app in own APK, Jason drags/searches/
+saves/reopens 100 nodes.
+
+### Action register (deep dive A1-A10)
+
+A1 popup reset+test — 1.13.0. A2 consent no-restart +
+breadcrumb evidence — 1.13.0. A3 signing fingerprint/package/
+version assert CI — 1.13.0. A4 startup cache+budget —
+1.13.0 prewarm/budget, Phase 6 snapshot/bytecode. A5 records/
+Memory Room recount — parent, standing. A6 keystore backup —
+Jason, standing. A7 tag decision after device pass — Jason.
+A8 Phase 6 tests/CLI/dedupe/bytecode. A9 GUI toolkit proof
+(Phase 7, Memory Room proof app). A10 assets manifest
+(Phase 8). Nothing dropped: every deep-dive finding is a row
+above or an existing phase item.
+
+### Do Not Claim (deep dive, standing)
+
+Save works, update-over works, 60fps, compiler exists,
+tests/CLI/GUI in TangoCode, Rust minimal/start-only, records
+current, keystore backed up, 3D ready, Memory Room buildable
+today — until each has its proof gate evidence above.
+
+
 ## Open-items register (everything open, and where it lands)
 
 Nothing open lives only in chat or memory; each item has a phase
@@ -598,7 +695,7 @@ or a named trigger. New opens get a row here the day they appear.
 | ~~Front-end depth 63 vs Rust 127; self-parse speed~~ | Closed Phase 1, v1.1.0 tagged |
 | ~~Async tests use real waits~~ (deterministic scheduler landed; timing flakes at 0.111/1.2 cause still unverified) | Closed Phase 1, v1.1.0 tagged; flake cause standing |
 | ~~Total-heap budget; memory collector decision~~ (ADR 0032, TC108; aggregate-heap trigger bypass is A4 in 1.6.1) | Closed Phase 2, v1.2.0 tagged |
-| Breadcrumb keep/remove (Jason's call, since 0.96.0) | Phase 2 at latest |
+| ~~Breadcrumb keep/remove~~ — keep permanently (Jason 24 Dec) | Settled |
 | Shell local compile (no GTK); Kotlin host device-only proof | Coverage programme |
 | ~~No JSON/dates/random~~ (landed 1.3.0, json flat); no network or FFI | Closed Phase 3, v1.3.0 tagged; network/FFI only with security design + real demand |
 | ~~Packages/registry~~ (scale proof did not demand; ADR 0033) | Closed Phase 3 — revisit only on real demand |
@@ -617,7 +714,7 @@ or a named trigger. New opens get a row here the day they appear.
 | ~~CLA parked (Jason, 13 Dec)~~ — simple CLA adopted 22 Dec 2026 (CLA.md/CONTRIBUTING.md); MIT now, money later | Settled — PR sign-off required before merge |
 | Tag cleanup / milestones-only from 1.0 undecided | Standing — delete nothing without Jason's say-so |
 | CI #365 `BadPaddingException` cause unverified | Standing — signing works; do not claim the `GITHUB_ENV` export as proven fix |
-| ~~Memory Room through v1.4.2~~ (138 nodes/51 edges through 1.6.2, 22 Dec); Jason phone overlap check unverified | Standing |
+| Memory Room counts lag (owed parent many slices); phone overlap fixed, Jason verified 24 Dec | Standing — recount owed parent |
 | Second genre word game + physics super-enhancement (Jason 22 Dec) | Phase 5, 2.0 gate |
 | Playground sandbox super-hardening vs outside threats (Jason 22 Dec) | Phase 7, before playground |
 | Phase 9 connected/distribution; 3.0 gate (Jason 22 Dec) | Phase 9 |
@@ -639,3 +736,5 @@ before reporting — not claimed from intention.
 1.11.0 (24 Dec 2026, local, not pushed/tagged): Wordfall miss crash fixed (tail if/else gave Unit; Decimal lives bar froze canvas), save-store layers visible in both games (sound, top-5, profile name, export/import code, delete-my-data), frame cost Wordfall 76-132 -> 22-26ms and Emberfall 388-436 -> 74-95ms per frame:33 on the build VM, FPS line in both APKs. Jason: breadcrumbs keep permanently; Memory Room phone overlap fixed and verified by Jason. 1.10.2 CI #683 head 2a82d00 Jason verified works/speed better.
 
 1.12.0 (24 Dec 2026, local, not pushed/tagged): Jason 1.11.1 screenshots/report — Wordfall loading page said Emberfall, letter speed good, repeated taps one direction slowed input, full correct word caused slowing, Game Over works (score 69, saves off), Emberfall save still crashes, FPS to improve way further. Fixes: loading/error label per game from CI tangoLabel via BuildConfig; input coalesced/bounded in page JS and Kotlin (duplicate down/up dropped, opposite cancels, cap 8, protected start/pause/consent/delete, frames rotate not starve, movement taps no breadcrumb sync I/O); save checksum single-parse/host split (same checksum values, old saves verify), word-complete saves only when best changed, huge-best import overflow fixed, restart failure falls back to playable file-denied session, staged save/consent breadcrumbs (kind only). Frame frame:33 VM Wordfall 21.3/25.4/27.9 -> 16.9/19.3/20.0ms, Emberfall 96.4/91.0/74.6 -> 62.3/50.0/47.6ms; word-complete ~161-163ms, Emberfall won frame 207-247ms (baseline contended, ratios evidence). Emberfall save crash not reproduced locally; hypothesis seconds-scale save freeze/watchdog or consent-restart peak, device root cause unverified — breadcrumb/status is evidence if recurs. ADR 0041.
+
+1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.

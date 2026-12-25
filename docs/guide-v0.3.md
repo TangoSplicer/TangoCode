@@ -1,12 +1,12 @@
-# TangoCode Guide v0.3 (from evidence, refreshed v1.6.0, 22 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed 1.13.0 local, 25 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
-rules are `docs/spec/language.md`; decisions are ADRs 0002-0035
+rules are `docs/spec/language.md`; decisions are ADRs 0001-0042 (index `docs/decisions/README.md`)
 in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (v1.6.0, tagged Latest b3bee7a)
+## What exists (1.13.0 local; v1.7.1 tagged Latest 40c390f)
 
 Since 1.4.0 user programs are parsed, checked and executed by
 TangoCode itself (`tools/runtime.tc`) via a thin Rust host;
@@ -97,3 +97,5 @@ failure — shortcuts never again; 0.80 `//` comments beside `#`
 0.98 consistent signing; 0.99-0.100 Breakout; 0.101-0.107
 stability slices; 0.108 lives heading fix; 0.109 game-over
 reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell shrink; 0.112 front end in TangoCode; 0.113 Stage 1 super-hardening.
+
+1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest. Guide v0.4 (runnable examples/doctests) is Phase 7 roadmap work, not this file yet.

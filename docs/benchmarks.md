@@ -67,3 +67,18 @@ Word-complete frame after: 161-163ms (median frame 16.3-16.6ms).
 Emberfall won/save frame after: 207-247ms (median ~47-49ms).
 Baseline save-frame absolutes were CPU-contended; within-run
 ratios are the evidence. Phone fps unverified.
+
+## Startup budget (1.13.0, build VM, release)
+
+| Path | Measured |
+|---|---|
+| Session start round 0 (runtime.tc parse+check) | 0.071s |
+| Session start cached rounds 1-2 | 0.010s |
+| `tango check apps/wordfall/screen.tc` (process) | ~7.5-7.6s |
+| `tango check apps/emberfall/screen.tc` (process) | ~7.9s |
+
+Budget: consent/delete pay no second load (live gate);
+prewarm overlaps runtime parse with loading page. Game
+lex/parse/check meta cost dominates and remains Phase 6
+snapshot/bytecode work. Phone load time unverified until
+Jason reports; do not claim fast load.
