@@ -140,6 +140,8 @@ function spawn_letter() -> Unit {
   letter_vy_sub = 60 + speed_cached * 10
 }
 function reset_game() -> Unit {
+  show_panel = false
+  panel_dirty = true
   score = 0
   lives = 3
   tick = 0
@@ -325,7 +327,26 @@ function draw() -> Unit {
   show("draw:" + commands)
 }
 function on_tap(label: Text) -> Unit {
-  if label == "start" {
+  if label == "consent-applied:allow" {
+    load_data()
+    show_panel = true
+    panel_dirty = true
+    message = "Saves allowed - no restart"
+    draw()
+  } else if label == "consent-applied:deny" {
+    show_panel = true
+    panel_dirty = true
+    message = "Saves denied - no restart"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = true
+    panel_dirty = true
+    message = "Your data is deleted"
+    draw()
+  } else if label == "start" {
     if scene == "over" or scene == "title" { reset_game() }
     scene = "playing"
     draw()
