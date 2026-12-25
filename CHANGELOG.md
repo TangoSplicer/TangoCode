@@ -1,10 +1,14 @@
 # Changelog
 
-## 1.12.0 — input coalescing, save speed, frame speed (local, not pushed/tagged)
+## 1.13.0 — deep-dive fixes: popup, live consent gate, signing assert, load cache (local, not pushed/tagged)
+
+- 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.
+
+## 1.12.0 — input coalescing, save speed, frame speed (pushed acb5cb3, CI #712 green, Jason tested 25 Dec, untagged)
 
 - 1.12.0 (24 Dec 2026, local, not pushed/tagged): Jason 1.11.1 screenshots/report — Wordfall loading page said Emberfall, letter speed good, repeated taps one direction slowed input, full correct word caused slowing, Game Over works (score 69, saves off), Emberfall save still crashes, FPS to improve way further. Fixes: loading/error label per game from CI tangoLabel via BuildConfig; input coalesced/bounded in page JS and Kotlin (duplicate down/up dropped, opposite cancels, cap 8, protected start/pause/consent/delete, frames rotate not starve, movement taps no breadcrumb sync I/O); save checksum single-parse/host split (same checksum values, old saves verify), word-complete saves only when best changed, huge-best import overflow fixed, restart failure falls back to playable file-denied session, staged save/consent breadcrumbs (kind only). Frame frame:33 VM Wordfall 21.3/25.4/27.9 -> 16.9/19.3/20.0ms, Emberfall 96.4/91.0/74.6 -> 62.3/50.0/47.6ms; word-complete ~161-163ms, Emberfall won frame 207-247ms (baseline contended, ratios evidence). Emberfall save crash not reproduced locally; hypothesis seconds-scale save freeze/watchdog or consent-restart peak, device root cause unverified — breadcrumb/status is evidence if recurs. ADR 0041.
 
-## 1.11.1 — CI #696 Windows shell test fix (local, not pushed/tagged)
+## 1.11.1 — CI #696 Windows shell test fix (pushed 37c3c69, CI #700 green, Jason tested, untagged)
 
 - CI #696 red only Windows shell test tap_script_runs_on_big_stack_and_reports: 1.11.0 raised tap-label cap 64->128 chars for import codes, test still asserted 65-char label ignored (Windows job is where shell tests run; other jobs green, APKs built, per parent report). Not a Windows path difference — stale assertion. Fixed test boundary table: empty ignored, 65 and 128 reach program, 129 ignored. Version 1.11.1.
 
@@ -16,7 +20,7 @@
 - Frame speed measured (shell frame-cost probe, frame:33, release VM): Wordfall 76-132 -> 22-26 ms/frame, Emberfall 388-436 -> 74-95 ms/frame. Cached word/HUD/panel/background, inlined frame path, bucketed global/function lookup (the Map index was a linear scan in the meta runtime), small-int interning, fast name hashing, shell draw-diff, host-measured FPS line on the page. Phone fps unverified until device test.
 - Jason decisions 24 Dec: breadcrumbs keep permanently (open closed); Memory Room phone overlap fixed, Jason verified (open closed).
 
-## 1.10.2 — Wordfall slower letters (local, not pushed/tagged)
+## 1.10.2 — Wordfall slower letters (pushed 2a82d00, CI #683 green, Jason tested, untagged)
 
 - 1.10.2 (24 Dec 2026, Jason: letters drop too fast): sub-pixel fall, first word ~4.1s to fall (was ~0.9s), cap rises per completed word to ~2.45s, HUD Speed 1-6 visible. 1.10.1 verified: Jason second pull reached a3b5736, tango 1.10.1, wordfall-ok (earlier pull predated push landing in his clone view; discrepancy resolved).
 
@@ -42,7 +46,7 @@
 - Standing rule from Jason 1.9.0 feedback: slices visible/
   testable in bundled game/APK or explicitly say why not.
 
-## 1.9.0 — Reusable game engine (local, not pushed/tagged)
+## 1.9.0 — Reusable game engine (pushed 6518b47, CI #658 green, Jason verified, untagged)
 
 - New opt-in `stdlib/engine.tc` (all TangoCode, over
   stdlib game; ADR 0038): shape-sprite sheets, frame
@@ -69,7 +73,7 @@
   (failures/caps/cleaning/denied-save, 12 seeded levels
   solvable with contiguous paths). Core +1 test.
 
-## 1.8.0 — Physics super-enhancement (local, not pushed/tagged)
+## 1.8.0 — Physics super-enhancement (pushed 8b99b91, CI #649 green, Jason tested, untagged per Jason)
 
 - `stdlib/physics.tc` (Float64, all TangoCode): unit types
   Length/Mass/Speed/Acceleration/Force/Energy with plain

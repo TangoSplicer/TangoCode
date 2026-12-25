@@ -8,21 +8,16 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: v1.6.0 reusable game stdlib** (tagged Latest at
-> b3bee7a, CI #594 green, Jason Termux game.tc golden +
-> emberfall-ok and APK opens/works 22 Dec 2026; switch-over
-> complete since v1.4.2, 1.5.0/1.4.0/1.4.1 untagged;
-> 1.6.1 A1-A4 fix batch in progress). The language is specified in
-> `docs/spec/language.md` and frozen for 1.0: define/change,
-> functions and closures, records, lists/maps, Result/Option/match/try,
-> exact Decimal + explicit Float64, modules, async
-> prepare/start/stop/await, `allow files` with a symlink-safe sandbox,
-> and a plain-words CLI. Proofs: scientific calculator, notes app,
-> Android APK (own Kotlin host, consistent signing), Breakout 2D game; Emberfall side-scroller on reusable game stdlib words (scenes/entities/tilemap/collision/sound/save, v1.6.0 tagged Latest; APK save denied until shell file consent).
-> Known limits are named in `docs/decisions/0034-complete-switch-over.md`.
-> 1.9.0 pushed CI #658 Jason verified untagged; local 1.10.0 Wordfall adds opt-in `stdlib/engine.tc`,
-> the reusable game engine layer over `stdlib/game.tc` (ADR 0038);
-> Emberfall does not import it.
+> **Status: 1.13.0 local, not pushed/tagged** (deep-dive fixes,
+> ADR 0042; Jason device test owed after push/CI). v1.7.1 tagged
+> Latest 40c390f; 1.8.0-1.12.0 pushed/CI-green/Jason-tested,
+> untagged (save crash, sticky popup, update-over error, long
+> load reported 25 Dec — 1.13.0 addresses, device-unverified).
+> Language specified in `docs/spec/language.md`, frozen for 1.0.
+> Proofs: calculator, notes, Emberfall + Wordfall one game per
+> APK, reusable game/physics/engine stdlib. Known limits:
+> `docs/decisions/0034-complete-switch-over.md`, roadmap deep-dive
+> section, Do-Not-Claim list. ADR index: `docs/decisions/README.md`.
 
 ## Try it
 
@@ -107,3 +102,5 @@ Core crates have **no external dependencies**. Shell uses wry/tao on desktop and
 1.11.0 (24 Dec 2026, pushed CI #696 red Windows shell test only): Wordfall miss crash fixed (tail if/else gave Unit; Decimal lives bar froze canvas), save-store layers visible in both games (sound, top-5, profile name, export/import code, delete-my-data), frame cost Wordfall 76-132 -> 22-26ms and Emberfall 388-436 -> 74-95ms per frame:33 on the build VM, FPS line in both APKs. Jason: breadcrumbs keep permanently; Memory Room phone overlap fixed and verified by Jason. 1.10.2 CI #683 head 2a82d00 Jason verified works/speed better.
 
 1.12.0 (24 Dec 2026, local, not pushed/tagged): Jason 1.11.1 screenshots/report — Wordfall loading page said Emberfall, letter speed good, repeated taps one direction slowed input, full correct word caused slowing, Game Over works (score 69, saves off), Emberfall save still crashes, FPS to improve way further. Fixes: loading/error label per game from CI tangoLabel via BuildConfig; input coalesced/bounded in page JS and Kotlin (duplicate down/up dropped, opposite cancels, cap 8, protected start/pause/consent/delete, frames rotate not starve, movement taps no breadcrumb sync I/O); save checksum single-parse/host split (same checksum values, old saves verify), word-complete saves only when best changed, huge-best import overflow fixed, restart failure falls back to playable file-denied session, staged save/consent breadcrumbs (kind only). Frame frame:33 VM Wordfall 21.3/25.4/27.9 -> 16.9/19.3/20.0ms, Emberfall 96.4/91.0/74.6 -> 62.3/50.0/47.6ms; word-complete ~161-163ms, Emberfall won frame 207-247ms (baseline contended, ratios evidence). Emberfall save crash not reproduced locally; hypothesis seconds-scale save freeze/watchdog or consent-restart peak, device root cause unverified — breadcrumb/status is evidence if recurs. ADR 0041.
+
+1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.
