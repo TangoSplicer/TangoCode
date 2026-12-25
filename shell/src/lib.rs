@@ -76,8 +76,8 @@ pub const TAP_QUEUE_JS: &str = r"
 var TAP_QUEUE_MAX=8;
 function makeTapQueue(){
 var buttons=[];var frameMs=0;var drag=null;var last=2;
-function isRestart(l){return l.indexOf('consent:')==0||l=='delete-data'}
-function isProtected(l){return l=='start'||l=='pause'||isRestart(l)}
+function isConsent(l){return l.indexOf('consent:')==0||l=='delete-data'}
+function isProtected(l){return l=='start'||l=='pause'||isConsent(l)}
 function opposite(l){if(l.indexOf('down:')==0){return 'up:'+l.slice(5)}if(l.indexOf('up:')==0){return 'down:'+l.slice(3)}return null}
 function counted(){var n=0;for(var i=0;i<buttons.length;i++){var b=buttons[i];if(!isProtected(b)&&b.indexOf('up:')!=0){n++}}return n}
 function push(l){
@@ -86,20 +86,20 @@ if(l.indexOf('drag:')==0){drag=l;return true}
 var opp=opposite(l);
 if(opp){var i=buttons.indexOf(opp);if(i>=0){buttons.splice(i,1);return false}if(buttons.indexOf(l)>=0){return false}}
 if(l.indexOf('profile:')==0||l.indexOf('import:')==0){var p=l.slice(0,l.indexOf(':')+1);buttons=buttons.filter(function(b){return b.indexOf(p)!=0})}
-if(isRestart(l)){for(var j=0;j<buttons.length;j++){if(isRestart(buttons[j])){return false}}}
+if(isConsent(l)){for(var j=0;j<buttons.length;j++){if(isConsent(buttons[j])){return false}}}
 if(!isProtected(l)&&l.indexOf('up:')!=0&&counted()>=TAP_QUEUE_MAX){return false}
 buttons.push(l);return true}
 function next(){
-for(var i=0;i<buttons.length;i++){if(isRestart(buttons[i])){return buttons.splice(i,1)[0]}}
+for(var i=0;i<buttons.length;i++){if(isConsent(buttons[i])){return buttons.splice(i,1)[0]}}
 var s=buttons.indexOf('start');if(s>=0){return buttons.splice(s,1)[0]}
 for(var step=1;step<=3;step++){var lane=last+step;if(lane>2){lane-=3}
 if(lane==0&&buttons.length){last=0;return buttons.shift()}
 if(lane==1&&frameMs>0){last=1;var ms=frameMs;frameMs=0;return 'frame:'+ms}
 if(lane==2&&drag){last=2;var d=drag;drag=null;return d}}
 return null}
-function clearForRestart(){frameMs=0;drag=null;buttons=buttons.filter(function(b){return b=='start'||b=='pause'})}
+function clearQueued(){frameMs=0;drag=null;buttons=buttons.filter(function(b){return b=='start'||b=='pause'})}
 function size(){return buttons.length+(frameMs>0?1:0)+(drag?1:0)}
-return {push:push,next:next,clearForRestart:clearForRestart,size:size}}
+return {push:push,next:next,clearQueued:clearQueued,size:size}}
 ";
 
 /// Emberfall page (Phase 5 slice 1): fantasy side-scroller.
@@ -109,11 +109,10 @@ return {push:push,next:next,clearForRestart:clearForRestart,size:size}}
 /// coalesces through TAP_QUEUE_JS above. Allow saves / No
 /// saves send consent:allow / consent:deny, which tap_script
 /// intercepts (never the program): consent is remembered per
-/// game and the session restarts so the choice applies at
-/// once (see the save store below). A consent/delete tap
-/// queues once, clears stale queued input (a queued start or
-/// pause is kept and runs after the restart), stops the frame
-/// timer, and suppresses frame/drag until the next start.
+/// game and the host file gate toggles live (1.13.0, no
+/// session restart — the restart peak is the save-crash
+/// suspect). A consent/delete tap queues once and is served
+/// first; frames keep running.
 /// No '#' or '%' (page rule). Colours are names, never hex.
 pub fn emberfall_html_with_status(status: &str) -> String {
     let status = sanitise_breadcrumb_limit(status, 240);
@@ -132,18 +131,16 @@ pub fn emberfall_html_with_status(status: &str) -> String {
     );
     page.push_str(TAP_QUEUE_JS);
     page.push_str(
-        r"var queue=makeTapQueue();var busy=false;var inFlight=null;var consentQueued=false;var suppressFrames=false;
+        r"var queue=makeTapQueue();var busy=false;var inFlight=null;var consentQueued=false;
 function dispatch(l){busy=true;inFlight=l;if(window.Tango){Tango.tap(l)}else if(window.ipc){window.ipc.postMessage('tap:'+l)}}
 function sendTap(l){
-if(l.indexOf('consent:')==0||l=='delete-data'){if(consentQueued){return}consentQueued=true;suppressFrames=true;queue.clearForRestart()}
-if(l=='start'){suppressFrames=false}
-if(suppressFrames&&(l=='frame'||l.indexOf('frame:')==0||l.indexOf('drag:')==0)){return}
+if(l.indexOf('consent:')==0||l=='delete-data'){if(consentQueued){return}consentQueued=true}
 if(busy){queue.push(l);return}
 dispatch(l)}
 window.tangoAck=function(){busy=false;if(inFlight&&(inFlight.indexOf('consent:')==0||inFlight=='delete-data')){consentQueued=false}inFlight=null;var n=queue.next();if(n){dispatch(n)}};
 var timer=null;var last=0;function startGame(){sendTap('start');if(!timer){last=Date.now();timer=setInterval(function(){var now=Date.now();sendTap('frame:'+(now-last));last=now},33)}}
 function hold(id,name){var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){e.preventDefault();if(pid!==null){return}pid=e.pointerId;try{b.setPointerCapture(pid)}catch(err){}sendTap('down:'+name)});['pointerup','pointercancel'].forEach(function(ev){b.addEventListener(ev,function(e){if(e.pointerId!==pid){return}pid=null;sendTap('up:'+name)})})}
-document.getElementById('start').addEventListener('pointerdown',function(e){e.preventDefault();startGame()});document.getElementById('pause').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('pause')});document.getElementById('sound').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('sound')});document.getElementById('scores').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('scores')});document.getElementById('export').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('export')});document.getElementById('save-name').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))});document.getElementById('import').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){e.preventDefault();if(!deleteArmed){deleteArmed=true;e.target.textContent='Tap again to delete';return}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')});function consentTap(l){if(timer){clearInterval(timer);timer=null}sendTap(l)}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:allow')});document.getElementById('no-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:deny')});hold('left','left');hold('right','right');hold('jump','jump');
+document.getElementById('start').addEventListener('pointerdown',function(e){e.preventDefault();startGame()});document.getElementById('pause').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('pause')});document.getElementById('sound').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('sound')});document.getElementById('scores').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('scores')});document.getElementById('export').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('export')});document.getElementById('save-name').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))});document.getElementById('import').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){e.preventDefault();if(!deleteArmed){deleteArmed=true;e.target.textContent='Tap again to delete';return}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')});function consentTap(l){sendTap(l)}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:allow')});document.getElementById('no-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:deny')});hold('left','left');hold('right','right');hold('jump','jump');
 document.addEventListener('keydown',function(e){if(e.repeat){return}if(e.key=='ArrowLeft'){sendTap('down:left')}else if(e.key=='ArrowRight'){sendTap('down:right')}else if(e.key=='ArrowUp'||e.key==' '){e.preventDefault();sendTap('down:jump')}else if(e.key=='p'){sendTap('pause')}});
 document.addEventListener('keyup',function(e){if(e.key=='ArrowLeft'){sendTap('up:left')}else if(e.key=='ArrowRight'){sendTap('up:right')}else if(e.key=='ArrowUp'||e.key==' '){sendTap('up:jump')}});
 var cv=document.getElementById('game');var dragPid=null;function drag(e){var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){x=0}if(x>360){x=360}sendTap('drag:'+x)}
@@ -302,9 +299,8 @@ pub fn display_script(text: &str) -> String {
 /// is denied by default (empty root: the driver sandbox can
 /// never resolve a path inside it); only the save store's
 /// game_host grants it, per game, after remembered consent.
-/// The driver captures allow_files/file_root when a Session
-/// starts (and on reset), so a consent change needs a fresh
-/// start or reset to apply — see consent_tap_script.
+/// Consent toggles the session's live file gate (1.13.0);
+/// no restart. See consent_tap_script.
 #[derive(Default)]
 struct CaptureHost {
     lines: Vec<String>,
@@ -595,7 +591,7 @@ fn game_host(root: Option<&std::path::Path>, game: &str) -> CaptureHost {
 }
 
 /// Start a game session with its save-store host. Every
-/// Emberfall start (Android, desktop, consent restart, tests)
+/// Emberfall start (Android, desktop, recovery, tests)
 /// goes through a game_host, so consent and isolation cannot
 /// be bypassed by a new call site forgetting them.
 fn start_game_session(
@@ -690,40 +686,45 @@ fn start_fresh(
     )
 }
 
-/// Restart the session so a consent change applies at once.
-/// 1.7.1 device crash: Session::reset spawns the fresh driver
-/// before stopping the old, so two meta-circular heaps/stacks
-/// peak together on Android. Drop old first (Stop + ack +
-/// join frees it), then start fresh. 1.12.0: if the fresh
-/// start fails, a file-denied fallback session keeps the
-/// game usable instead of a dead session behind a status
-/// line; every stage is breadcrumbed (consent taps are rare,
-/// so the file append + sync is not frame I/O).
-fn restart_game_session(
-    session: &mut Option<tango_runtime::Session>,
+/// Apply consent to the live session gate (1.13.0): no
+/// restart, no second meta-circular heap — the consent
+/// restart peak is the device save-crash suspect (deep dive
+/// 25 Dec). Only a missing/poisoned session starts fresh
+/// (recovery, breadcrumbed). Returns true when a live
+/// session now carries the gate.
+fn apply_live_gate(
+    bundled: &mut BundledSession,
     root: Option<&std::path::Path>,
-    game: &str,
-    source: &str,
-) -> RestartOutcome {
-    breadcrumb("stage consent restart begin");
-    drop_session(session, "consent");
-    let outcome = start_fresh(session, root, game, source, "consent");
-    breadcrumb("stage consent restart done");
-    outcome
+    game: BundledGame,
+    allowed: bool,
+) -> bool {
+    let dir = root
+        .and_then(|root| game_save_dir(root, game.id))
+        .unwrap_or_default();
+    if let Some(session) = bundled.session.as_ref() {
+        if !session.is_poisoned() && session.set_file_access(allowed, dir) {
+            breadcrumb("stage consent live gate applied");
+            return true;
+        }
+    }
+    breadcrumb("stage consent no live session, recovery start");
+    drop_session(&mut bundled.session, "consent");
+    bundled.last_draw = None;
+    matches!(
+        start_fresh(&mut bundled.session, root, game.id, game.source, "consent"),
+        RestartOutcome::Fresh | RestartOutcome::Fallback
+    )
 }
 
-/// A consent button tap, start to finish, as a status script.
-/// Allow: the quota is checked before granting — over quota
-/// is a denied status and consent is not remembered as
-/// allowed. Deny: revocation applies immediately even if
-/// remembering it fails; the restart (or its file-denied
-/// fallback) is the only session left, so the old grant can
-/// never survive. Either way a successful restart means the
-/// choice applies now, not on the next launch.
+/// A consent button tap, start to finish. Allow: quota
+/// checked before granting, folder created, consent
+/// remembered, live gate opened, program told to reload its
+/// save data in place. Deny: gate closed first (revocation
+/// immediate even if remembering fails), then remembered.
+/// Neither restarts the session (1.13.0).
 fn consent_tap_script(
-    session: &mut Option<tango_runtime::Session>,
-    game: &str,
-    source: &str,
+    bundled: &mut BundledSession,
+    game: BundledGame,
     root: Option<&std::path::Path>,
     allowed: bool,
 ) -> String {
@@ -737,7 +738,7 @@ fn consent_tap_script(
             breadcrumb("stage consent no save root");
             return status_script("saves unavailable - no save folder found");
         };
-        let Some(dir) = game_save_dir(root, game) else {
+        let Some(dir) = game_save_dir(root, game.id) else {
             breadcrumb("stage consent no save folder");
             return status_script("saves unavailable - no save folder found");
         };
@@ -753,52 +754,53 @@ fn consent_tap_script(
             return status_script("saves denied - save folder is over its 1 MiB limit");
         }
         breadcrumb("stage consent quota ok");
-        if write_consent(root, game, true).is_err() {
+        if std::fs::create_dir_all(&dir).is_err() {
+            breadcrumb("stage consent folder create failed");
+            return status_script("saves unavailable - save folder could not be made");
+        }
+        if write_consent(root, game.id, true).is_err() {
             breadcrumb("stage consent write failed");
             return status_script("saves unavailable - consent could not be saved");
         }
         breadcrumb("stage consent written");
-        match restart_game_session(session, Some(root), game, source) {
-            RestartOutcome::Fresh => status_script("saves allowed - game restarted"),
-            RestartOutcome::Fallback => {
-                status_script("saves allowed - play now, saves apply next launch")
-            }
-            RestartOutcome::Failed => status_script("saves allowed - restart the app to apply"),
+        if apply_live_gate(bundled, Some(root), game, true) {
+            breadcrumb("stage consent tap allow done");
+            tap_script_with_root(bundled, "consent-applied:allow", Some(root))
+        } else {
+            status_script("saves allowed - restart the app to apply")
         }
     } else {
-        let remembered = root.is_some_and(|root| write_consent(root, game, false).is_ok());
+        // Close the gate before anything else: revocation
+        // must not wait on the consent file write.
+        let live = apply_live_gate(bundled, root, game, false);
+        let remembered = root.is_some_and(|root| write_consent(root, game.id, false).is_ok());
         breadcrumb(if remembered {
             "stage consent written"
         } else {
             "stage consent write failed"
         });
-        match restart_game_session(session, root, game, source) {
-            RestartOutcome::Fresh => {
-                if remembered {
-                    status_script("saves denied - game restarted")
-                } else {
-                    status_script("saves denied for this run - consent could not be saved")
-                }
+        if live {
+            breadcrumb("stage consent tap deny done");
+            let script = tap_script_with_root(bundled, "consent-applied:deny", root);
+            if remembered {
+                script
+            } else {
+                status_script("saves denied for this run - consent could not be saved")
             }
-            RestartOutcome::Fallback => {
-                status_script("saves denied - game restarted without saves")
-            }
-            RestartOutcome::Failed => {
-                // No session at all: revocation is guaranteed
-                // because nothing is left running with the
-                // old grant.
-                *session = None;
-                status_script("saves denied - restart the app to play")
-            }
+        } else if remembered {
+            status_script("saves denied - restart the app to play")
+        } else {
+            status_script("saves denied for this run - consent could not be saved")
         }
     }
 }
 
 /// Delete-my-data (1.11.0): remove the game's whole save
-/// folder and its remembered consent, then restart denied.
-/// A folder replaced by a link loses only the link, never
-/// the target. Intercepted like consent, never program
-/// input; the page asks twice before sending it.
+/// folder and its remembered consent. 1.13.0: gate closed
+/// live first, no session restart; the program reloads
+/// defaults in place. A folder replaced by a link loses
+/// only the link, never the target. Intercepted like
+/// consent, never program input; page asks twice.
 pub fn delete_game_data(root: &std::path::Path, game: &str) -> std::io::Result<()> {
     let Some(dir) = game_save_dir(root, game) else {
         return Err(std::io::Error::new(
@@ -833,42 +835,21 @@ fn delete_tap_script(bundled: &mut BundledSession, root: Option<&std::path::Path
         breadcrumb("stage delete no save root");
         return status_script("saves unavailable - no save folder found");
     };
-    // Stop the old session first (1.7.1 lesson): it may
-    // hold the folder open, and a fresh denied session is
-    // the only proof the data is really gone. Stages are
-    // breadcrumbed and a failed fresh start falls back to a
-    // file-denied session (1.12.0 save guard), so delete can
-    // never leave a dead session behind a status line.
-    drop_session(&mut bundled.session, "delete");
+    // Close the gate first so no in-flight save can recreate
+    // the folder mid-delete; session keeps running.
+    let live = apply_live_gate(bundled, Some(root), game, false);
     bundled.last_draw = None;
     match delete_game_data(root, game.id) {
         Ok(()) => {
             breadcrumb("stage delete data deleted");
-            match start_fresh(
-                &mut bundled.session,
-                Some(root),
-                game.id,
-                game.source,
-                "delete",
-            ) {
-                RestartOutcome::Fresh => status_script("your data is deleted - game restarted"),
-                RestartOutcome::Fallback => {
-                    status_script("your data is deleted - game restarted without saves")
-                }
-                RestartOutcome::Failed => {
-                    status_script("your data is deleted - restart the app to play")
-                }
+            if live {
+                tap_script_with_root(bundled, "data-deleted", Some(root))
+            } else {
+                status_script("your data is deleted - restart the app to play")
             }
         }
         Err(_) => {
             breadcrumb("stage delete data delete failed");
-            let _ = start_fresh(
-                &mut bundled.session,
-                Some(root),
-                game.id,
-                game.source,
-                "delete",
-            );
             status_script("delete failed - your data may still be there")
         }
     }
@@ -993,13 +974,7 @@ fn tap_script_with_root(
     if label == "consent:allow" || label == "consent:deny" {
         bundled.last_draw = None;
         return match bundled.game {
-            Some(game) => consent_tap_script(
-                &mut bundled.session,
-                game.id,
-                game.source,
-                root,
-                label == "consent:allow",
-            ),
+            Some(game) => consent_tap_script(bundled, game, root, label == "consent:allow"),
             None => status_script("saves not available for this program"),
         };
     }
@@ -1420,6 +1395,18 @@ fn jni_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// 1.13.0 load cache: Kotlin calls this in onCreate, before
+/// the loading page, so parsing/checking the embedded
+/// runtime.tc overlaps page setup. Never unwinds into JVM.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_uk_tangocode_shell_MainActivity_nativePrewarm(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    let _ = std::panic::catch_unwind(tango_runtime::prewarm);
 }
 
 #[cfg(target_os = "android")]
@@ -2052,18 +2039,14 @@ mod tests {
             html.contains("<button id=no-saves>No saves</button>"),
             "{html}"
         );
-        // 1.7.1/1.12.0: consent goes through consentTap,
-        // which stops the timer; sendTap queues it once,
-        // clears stale queued input and suppresses frame/drag
-        // until the next start, so nothing stale crosses the
-        // restart.
+        // 1.13.0: consent toggles the live gate, no restart:
+        // timer keeps running, frames not suppressed.
         assert!(html.contains("consentTap('consent:allow')"), "{html}");
         assert!(html.contains("consentTap('consent:deny')"), "{html}");
         assert!(html.contains("consentTap('delete-data')"), "{html}");
         assert!(html.contains("if(consentQueued){return}"), "{html}");
-        assert!(html.contains("queue.clearForRestart()"), "{html}");
-        assert!(html.contains("suppressFrames=true"), "{html}");
-        assert!(html.contains("clearInterval(timer)"), "{html}");
+        assert!(!html.contains("suppressFrames"), "{html}");
+        assert!(!html.contains("clearInterval(timer)"), "{html}");
         assert!(!html.contains('#'), "loadData truncates at #");
         assert!(!html.contains('%'), "loadData URL-decodes %");
     }
@@ -2097,38 +2080,34 @@ mod tests {
         // Consent/delete/start/pause are protected from the
         // cap and coalescing; consent/delete queue once.
         assert!(
-            js.contains("return l=='start'||l=='pause'||isRestart(l)"),
+            js.contains("return l=='start'||l=='pause'||isConsent(l)"),
             "{js}"
         );
         assert!(
-            js.contains("if(isRestart(buttons[j])){return false}"),
+            js.contains("if(isConsent(buttons[j])){return false}"),
             "{js}"
         );
-        // Restart clears stale input but keeps start/pause.
-        assert!(js.contains("return b=='start'||b=='pause'"), "{js}");
+        // Consent lane first; no restart clearing (1.13.0).
         // Profile/import keep only the latest value.
         assert!(js.contains("l.indexOf('profile:')==0"), "{js}");
         assert!(js.contains("l.indexOf('import:')==0"), "{js}");
         // Ack order: restart first, then start, then rotate
         // buttons/frame/drag so no lane starves another.
-        let restart_at = js.find("if(isRestart(buttons[i]))").expect("restart lane");
+        let restart_at = js.find("if(isConsent(buttons[i]))").expect("restart lane");
         let start_at = js.find("buttons.indexOf('start')").expect("start lane");
         let rotate_at = js.find("for(var step=1;step<=3;step++)").expect("rotation");
         assert!(restart_at < start_at && start_at < rotate_at, "{js}");
         assert!(js.contains("lane==1&&frameMs>0"), "{js}");
         assert!(js.contains("lane==2&&drag"), "{js}");
-        // The page wires the queue and suppresses frame/drag
-        // from a consent/delete tap until the next start.
+        // The page wires the queue; consent does not suppress
+        // frames (live gate, 1.13.0).
         let html = emberfall_html();
         assert!(html.contains("if(busy){queue.push(l);return}"), "{html}");
         assert!(
             html.contains("var n=queue.next();if(n){dispatch(n)}"),
             "{html}"
         );
-        assert!(
-            html.contains("if(l=='start'){suppressFrames=false}"),
-            "{html}"
-        );
+        assert!(!html.contains("suppressFrames"), "{html}");
     }
 
     #[test]
@@ -2163,23 +2142,17 @@ mod tests {
         let outcome = start_fresh_with(&mut session, "test", || None, || None);
         assert_eq!(outcome, RestartOutcome::Failed);
         assert!(session.is_none());
-        // Consent with an unstartable source ends Failed with
-        // the restart-the-app status, never a panic, and the
-        // remembered choice still lands for next launch.
-        let mut session = start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
-        let script = consent_tap_script(
-            &mut session,
-            EMBERFALL_GAME_ID,
-            "show(2 +)",
-            Some(&root),
-            true,
-        );
-        assert!(
-            script.contains("saves allowed - restart the app to apply"),
-            "{script}"
-        );
-        assert!(session.is_none());
+        // 1.13.0: consent on a live session never restarts.
+        let mut bundled = BundledSession {
+            session: start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE),
+            game: Some(EMBERFALL),
+            last_draw: None,
+        };
+        let script = consent_tap_script(&mut bundled, EMBERFALL, Some(&root), true);
+        assert!(script.contains("Saves allowed - no restart"), "{script}");
+        assert!(bundled.session.is_some());
         assert!(read_consent(&root, EMBERFALL_GAME_ID));
+        drop(bundled);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2219,19 +2192,16 @@ mod tests {
     }
 
     #[test]
-    fn consent_taps_restart_the_session_and_are_remembered() {
+    fn consent_taps_toggle_live_gate_without_restart() {
         let root = save_test_root("consent-tap");
         let mut session = start_game_session(Some(&root), EMBERFALL_GAME_ID, EMBERFALL_SOURCE);
         assert!(session.is_some());
         assert!(!root.join(EMBERFALL_GAME_ID).exists(), "denied by default");
         assert!(tap_script(&mut session, "start").contains("fillRect"));
-        // Allow: remembered, folder created, session restarted
-        // (back to a fresh game that still answers taps).
+        // Allow: remembered, folder created, live gate opened,
+        // same session (score/scene survive: no restart).
         let script = tap_with_root(&mut session, "consent:allow", Some(EMBERFALL), Some(&root));
-        assert!(
-            script.contains("saves allowed - game restarted"),
-            "{script}"
-        );
+        assert!(script.contains("Saves allowed - no restart"), "{script}");
         assert!(!script.contains('#') && !script.contains('%'));
         assert!(read_consent(&root, EMBERFALL_GAME_ID));
         assert!(root.join(EMBERFALL_GAME_ID).is_dir());
@@ -2239,7 +2209,7 @@ mod tests {
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         // No saves: revocation remembered and applied at once.
         let script = tap_with_root(&mut session, "consent:deny", Some(EMBERFALL), Some(&root));
-        assert!(script.contains("saves denied - game restarted"), "{script}");
+        assert!(script.contains("Saves denied - no restart"), "{script}");
         assert!(!read_consent(&root, EMBERFALL_GAME_ID));
         assert!(session.is_some());
         assert!(tap_script(&mut session, "start").contains("fillRect"));
@@ -2258,16 +2228,13 @@ mod tests {
         }
         for _ in 0..2 {
             let script = tap_with_root(&mut session, "consent:allow", Some(EMBERFALL), Some(&root));
-            assert!(
-                script.contains("saves allowed - game restarted"),
-                "{script}"
-            );
+            assert!(script.contains("Saves allowed - no restart"), "{script}");
             assert!(session.is_some());
         }
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         let html = emberfall_html();
         assert!(html.contains("consentTap"), "{html}");
-        assert!(html.contains("clearInterval(timer)"), "{html}");
+        assert!(!html.contains("clearInterval(timer)"), "{html}");
         drop(session);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2430,6 +2397,28 @@ mod tests {
     }
 
     #[test]
+    fn popup_clears_on_new_game_both_games() {
+        // Jason 25 Dec: game-over popup remained on next game.
+        // reset_game never cleared show_panel (deep dive).
+        for game in [EMBERFALL, WORDFALL] {
+            let root = save_test_root(&format!("popup-{}", game.id));
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.source),
+                game: Some(game),
+                last_draw: None,
+            };
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
+            assert!(script.contains("Top scores"), "{} {script}", game.id);
+            // Start from title resets: panel must be gone.
+            let script = tap_script_with_root(&mut bundled, "start", Some(&root));
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            assert!(script.contains("Score 0 Lives 3"), "{} {script}", game.id);
+            drop(bundled);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
     fn save_layers_visible_in_both_games() {
         // 1.11.0 table, both games: sound setting, scores
         // panel, profile name, export code mirrored to the
@@ -2509,7 +2498,7 @@ mod tests {
                 last_draw: None,
             };
             let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
-            assert!(script.contains("saves allowed"), "{} {script}", game.id);
+            assert!(script.contains("Saves allowed"), "{} {script}", game.id);
             let _ = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
             assert!(
                 root.join(game.id).join("slot1.save").exists(),
@@ -2519,14 +2508,14 @@ mod tests {
             assert!(read_consent(&root, game.id));
             let script = tap_script_with_root(&mut bundled, "delete-data", Some(&root));
             assert!(
-                script.contains("your data is deleted - game restarted"),
+                script.contains("Your data is deleted"),
                 "{} {script}",
                 game.id
             );
             assert!(!root.join(game.id).exists(), "{} folder gone", game.id);
             assert!(!read_consent(&root, game.id), "{} consent gone", game.id);
             assert!(bundled.session.is_some());
-            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
+            // Panel already shown by delete, with defaults back.
             assert!(script.contains("Player Player"), "{} {script}", game.id);
             drop(bundled);
             let _ = std::fs::remove_dir_all(&root);
@@ -2546,7 +2535,7 @@ mod tests {
                 last_draw: None,
             };
             let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
-            assert!(script.contains("saves allowed"), "{} {script}", game.id);
+            assert!(script.contains("Saves allowed"), "{} {script}", game.id);
             let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
             for _ in 0..10 {
                 let script = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
