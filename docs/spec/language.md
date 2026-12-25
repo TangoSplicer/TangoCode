@@ -1,6 +1,6 @@
 # TangoCode language specification
 
-Status: **frozen since v1.0.0** (tagged Latest a28d8a3, 20 Dec 2026; current release v1.6.0 tagged Latest b3bee7a, 185 core tests by addition at v1.6.0; \r escape 0.113.0) (grammar,
+Status: **frozen since v1.0.0** (tagged Latest a28d8a3, 20 Dec 2026; 1.13.0 local not pushed/tagged, v1.7.1 tagged Latest 40c390f; \r escape 0.113.0) (grammar,
 types, every word, every diagnostic code with an example).
 Comment spelling is locked by ADR 0027 (Jason, 20 Dec 2026):
 both `#` and `//`, with `#` taught first. Where
@@ -338,3 +338,5 @@ raised again but stay explainable forever.
 | TC227 | starting a task twice |
 | TC228 | `define a = none` |
 | TC229 | showing or dropping an Option |
+
+1.13.0 note (ADR 0042): the driver bundle allow-files bit means the program declares `allow files`; the host live file gate is authoritative per operation and toggles without session restart. Undeclared programs are denied before host file access. Language semantics unchanged.
