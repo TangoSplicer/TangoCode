@@ -593,11 +593,21 @@ impl Loader<'_> {
 /// file built-in call inside `runtime.tc` itself is denied.
 /// User file access happens only through the protocol, under
 /// the consent captured in the bundle.
+/// Live file gate (1.13.0): consent toggles this in place,
+/// so a session never restarts to apply Allow/No saves.
+/// The bundle allow-files bit now means only "the program
+/// declares `allow files`"; this gate is authoritative for
+/// every file operation, checked at operation time.
+#[derive(Clone)]
+pub struct FileGate {
+    pub allow_files: bool,
+    pub file_root: std::path::PathBuf,
+}
+
 struct MetaHost<'a> {
     state: Arc<Mutex<DriverState>>,
     bundle: String,
-    allow_files: bool,
-    file_root: std::path::PathBuf,
+    gate: Arc<Mutex<FileGate>>,
     loader: Loader<'a>,
     driver_host: Box<dyn DriverHost + 'a>,
 }
@@ -638,7 +648,12 @@ impl MetaHost<'_> {
             _ => unreachable!("file_answer for non-file request"),
         };
         let exists = matches!(request, HostRequest::FileExists(_));
-        if !self.allow_files {
+        let gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if !gate.allow_files {
             if exists {
                 return "bool\nfalse".to_string();
             }
@@ -646,7 +661,7 @@ impl MetaHost<'_> {
                 "files are not allowed — add `allow files` at the top of the program and agree when asked",
             );
         }
-        let Some(resolved) = sandbox_path(&self.file_root, path) else {
+        let Some(resolved) = sandbox_path(&gate.file_root, path) else {
             if exists {
                 return "bool\nfalse".to_string();
             }
@@ -876,6 +891,24 @@ fn runtime_program() -> Result<&'static Program, Diagnostic> {
         .map_err(|diagnostic| diagnostic.clone())
 }
 
+/// True when the program declares `allow files` on its own
+/// line (mirrors declares_allow_files in tools/runtime.tc).
+fn declares_allow_files(source: &str) -> bool {
+    source.lines().any(|line| line.trim() == "allow files")
+}
+
+/// Parse+check the embedded runtime now, on a background
+/// thread, so app startup overlaps it with the loading page
+/// instead of paying it inside the first session start.
+/// Idempotent: the OnceLock cache does the work once.
+pub fn prewarm() {
+    let _ = std::thread::Builder::new()
+        .name("tango-prewarm".to_string())
+        .spawn(|| {
+            let _ = runtime_program();
+        });
+}
+
 /// Which runtime source a driver execution runs: the embedded
 /// tool in production, a fake protocol program in driver
 /// unit tests (so session/channel/watchdog logic is tested
@@ -914,10 +947,18 @@ fn drive(
     deterministic: bool,
     runtime: &RuntimeSource,
 ) -> Result<(), Diagnostic> {
-    let allow_files = host.allow_files();
-    let file_root = host.file_root();
+    let gate = Arc::new(Mutex::new(FileGate {
+        allow_files: host.allow_files(),
+        file_root: host.file_root(),
+    }));
     let state = Arc::new(Mutex::new(DriverState::new(mode, "", source)));
-    let bundle = bundle(mode, deterministic, allow_files, "", source);
+    let bundle = bundle(
+        mode,
+        deterministic,
+        declares_allow_files(source),
+        "",
+        source,
+    );
     if bundle.len() > Limits::DRIVER.text_bytes {
         return Err(internal_error(
             "program source too large for the driver bundle",
@@ -931,8 +972,7 @@ fn drive(
                 let mut meta_host = MetaHost {
                     state: state.clone(),
                     bundle,
-                    allow_files,
-                    file_root,
+                    gate,
                     loader: Loader::Borrowed(loader),
                     driver_host: Box::new(DirectHost { real: host }),
                 };
@@ -1063,6 +1103,7 @@ enum SessionState {
 }
 
 struct SessionInner {
+    gate: Arc<Mutex<FileGate>>,
     progress: Arc<AtomicU64>,
     commands: Sender<SessionCommand>,
     events: Receiver<SessionEvent>,
@@ -1094,8 +1135,9 @@ impl SessionInner {
 /// and blocks until ready again, `reset` is stop + fresh
 /// start, and drop stops the driver thread.
 ///
-/// File consent and root are captured from the host passed
-/// to `start` (and recaptured on `reset`); output and user
+/// File consent and root start from the host passed to
+/// `start` and toggle live via `set_file_access` (1.13.0,
+/// no restart); output and user
 /// `ask` go to the host passed to each `start`/`tap` call.
 /// Module loading is embedded stdlib only, as before: a
 /// session program has no loader for sibling files.
@@ -1159,10 +1201,19 @@ impl Session {
     }
 
     fn spawn(source: &str, host: &mut (dyn Host + Send), runtime: &RuntimeSource) -> SessionInner {
-        let allow_files = host.allow_files();
-        let file_root = host.file_root();
+        let gate = Arc::new(Mutex::new(FileGate {
+            allow_files: host.allow_files(),
+            file_root: host.file_root(),
+        }));
+        let thread_gate = gate.clone();
         let state = Arc::new(Mutex::new(DriverState::new(Mode::Session, "", source)));
-        let bundle = bundle(Mode::Session, false, allow_files, "", source);
+        let bundle = bundle(
+            Mode::Session,
+            false,
+            declares_allow_files(source),
+            "",
+            source,
+        );
         let (command_tx, command_rx) = mpsc::channel::<SessionCommand>();
         // Bounded: see ChannelHost::output.
         let (event_tx, event_rx) = mpsc::sync_channel::<SessionEvent>(256);
@@ -1180,8 +1231,7 @@ impl Session {
                     let mut meta_host = MetaHost {
                         state: state.clone(),
                         bundle,
-                        allow_files,
-                        file_root,
+                        gate: thread_gate,
                         loader: Loader::Owned(Arc::new(|_| None)),
                         driver_host: Box::new(ChannelHost {
                             events: event_tx,
@@ -1209,6 +1259,7 @@ impl Session {
             })
             .ok();
         SessionInner {
+            gate,
             progress,
             commands: command_tx,
             events: event_rx,
@@ -1326,6 +1377,22 @@ impl Session {
         }
     }
 
+    /// Toggle file consent/root live (1.13.0): the next file
+    /// operation sees the new gate; no session restart, no
+    /// second meta-circular heap. False when no driver thread.
+    pub fn set_file_access(&self, allow_files: bool, file_root: std::path::PathBuf) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        let mut gate = inner
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        gate.allow_files = allow_files;
+        gate.file_root = file_root;
+        true
+    }
+
     pub fn tap(&mut self, label: &str, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
         match &self.state {
             SessionState::Finished => return Ok(()),
@@ -1426,9 +1493,11 @@ mod tests {
         let shared = state(mode);
         let host = MetaHost {
             state: shared.clone(),
-            bundle: bundle(mode, false, allow_files, "", "show(1)\n"),
-            allow_files,
-            file_root,
+            bundle: bundle(mode, false, true, "", "allow files\nshow(1)\n"),
+            gate: Arc::new(Mutex::new(FileGate {
+                allow_files,
+                file_root,
+            })),
             loader,
             driver_host: Box::new(DirectHost { real }),
         };
@@ -1851,6 +1920,79 @@ while running {
             },
         )
         .expect("fake session starts")
+    }
+
+    #[test]
+    fn session_file_gate_toggles_live_without_restart() {
+        // 1.13.0: consent allow/deny in place. Same session:
+        // denied write fails, toggle allow writes, toggle deny
+        // fails again; undeclared program never reaches host.
+        let dir = std::env::temp_dir().join(format!("tango-live-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let source = "allow files\nfunction on_tap(label: Text) -> Unit {\n  match write_file(\"note.txt\", label) {\n    success(message) => show(\"saved\")\n    failure(problem) => show(problem)\n  }\n}\nshow(\"ready\")\n";
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(source, &mut host).expect("session starts");
+        session.tap("one", &mut host).expect("denied tap");
+        assert!(
+            host.lines
+                .last()
+                .is_some_and(|l| l.contains("files are not allowed")),
+            "{:?}",
+            host.lines
+        );
+        assert!(session.set_file_access(true, dir.clone()));
+        session.tap("two", &mut host).expect("allowed tap");
+        assert_eq!(host.lines.last().map(String::as_str), Some("saved"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("note.txt")).expect("written"),
+            "two"
+        );
+        assert!(session.set_file_access(false, dir.clone()));
+        session.tap("three", &mut host).expect("re-denied tap");
+        assert!(
+            host.lines
+                .last()
+                .is_some_and(|l| l.contains("files are not allowed")),
+            "{:?}",
+            host.lines
+        );
+        drop(session);
+        // No `allow files` declaration: gate open still denied
+        // by the runtime before any host file operation.
+        let undeclared = source.replacen("allow files\n", "", 1);
+        let mut host = RecordingHost::default();
+        let mut session = Session::start(&undeclared, &mut host).expect("session starts");
+        assert!(session.set_file_access(true, dir.clone()));
+        session.tap("four", &mut host).expect("undeclared tap");
+        assert!(
+            host.lines
+                .last()
+                .is_some_and(|l| l.contains("files are not allowed")),
+            "{:?}",
+            host.lines
+        );
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Startup-cost probe (1.13.0 load cache): run with
+    /// --ignored --nocapture. First session pays runtime.tc
+    /// parse+check; second hits the OnceLock cache. Budget in
+    /// docs/benchmarks.md; phone load unverified until Jason.
+    #[test]
+    #[ignore]
+    fn startup_cost_probe() {
+        for round in 0..3 {
+            let began = std::time::Instant::now();
+            let mut host = RecordingHost::default();
+            let session = Session::start("show(1)\n", &mut host).expect("start");
+            eprintln!(
+                "startup round {round}: {:.3}s",
+                began.elapsed().as_secs_f64()
+            );
+            drop(session);
+        }
     }
 
     #[test]

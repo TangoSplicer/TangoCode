@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 mod driver;
 pub mod memory;
-pub use driver::Session;
+pub use driver::{prewarm, Session};
 use tango_syntax::{
     codes, parse, BinaryOp, Diagnostic, Expr, MatchBody, Param, Pattern, Program, Span, Stmt,
     TypeName, UnaryOp,
