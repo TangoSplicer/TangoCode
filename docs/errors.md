@@ -66,4 +66,4 @@ a test keeps this file, the spec and the code in step.
 | TC228 | Option needs context | some and none need the full Option type. Annotate it, like define answer: Option<Int> = none. |
 | TC229 | Option dropped | An Option cannot be ignored or shown. match it with some(name) and none. |
 
-Checked 25 Dec 2026 (1.13.0 local): catalogue unchanged, TC001-TC229 as above; no new codes in ADR 0042.
+Checked 25 Dec 2026 (1.13.1 local; 1.13.0 signing transcription only): catalogue unchanged, TC001-TC229 as above; no new codes in ADR 0042.

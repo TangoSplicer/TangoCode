@@ -1,4 +1,4 @@
-# TangoCode Guide v0.3 (from evidence, refreshed 1.13.0 local, 25 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed 1.13.1 local, 25 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
 rules are `docs/spec/language.md`; decisions are ADRs 0001-0042 (index `docs/decisions/README.md`)
@@ -6,7 +6,7 @@ in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (1.13.0 local; v1.7.1 tagged Latest 40c390f)
+## What exists (1.13.1 local; 1.13.0 assert transcription superseded; v1.7.1 tagged Latest 40c390f)
 
 Since 1.4.0 user programs are parsed, checked and executed by
 TangoCode itself (`tools/runtime.tc`) via a thin Rust host;
@@ -99,3 +99,5 @@ stability slices; 0.108 lives heading fix; 0.109 game-over
 reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell shrink; 0.112 front end in TangoCode; 0.113 Stage 1 super-hardening.
 
 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest. Guide v0.4 (runnable examples/doctests) is Phase 7 roadmap work, not this file yet.
+
+1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
