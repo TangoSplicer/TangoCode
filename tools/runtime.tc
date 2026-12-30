@@ -295,7 +295,7 @@ function proto_parse_bundle(answer: Text) -> Bool {
     return false
   }
   define mode = proto_read_line()
-  if mode != "check" and mode != "run" and mode != "session" {
+  if mode != "check" and mode != "run" and mode != "session" and mode != "snapshot" and mode != "session-ast" {
     return false
   }
   if proto_read_line() != "deterministic" {
@@ -10220,7 +10220,101 @@ function load_and_check(source: Text) -> Text {
   ast
 }
 
+
+# Checked AST snapshot (1.14.0 startup): load+check once at
+# build time, ship the AST, launch skips lex/parse/check of
+# the game and its stdlib (stdlib game.tc alone was ~6s of
+# the ~7.7s VM game check; phone load 11-13s, Jason 30 Dec).
+# Format, character lengths throughout:
+# TANGO-SNAPSHOT-1 / declares-allow-files / <0|1> /
+# files / <count> / (<len>\n<path>)* / ast / <len>\n<ast>
+# Only trusted bundled programs ship snapshots, equality-
+# tested against a fresh snapshot of their source; user
+# programs always load and check from source.
+function snapshot_text(ast: Text) -> Text {
+  change out = "TANGO-SNAPSHOT-1\ndeclares-allow-files\n"
+  if proto_declares_allow {
+    out = out + "1\n"
+  } else {
+    out = out + "0\n"
+  }
+  out = out + "files\n" + text(length(file_paths)) + "\n"
+  for each path in file_paths {
+    out = out + text(length(path)) + "\n" + path
+  }
+  out + "ast\n" + text(length(ast)) + "\n" + ast
+}
+
+# Parse a snapshot into file_paths + declares flag; returns
+# the AST, or "" when the shape is wrong (bounded counts,
+# exact lengths, nothing trailing).
+function snapshot_parse(snapshot: Text) -> Text {
+  proto_chars = split(snapshot, "")
+  proto_pos = 0
+  if proto_read_line() != "TANGO-SNAPSHOT-1" {
+    return ""
+  }
+  if proto_read_line() != "declares-allow-files" {
+    return ""
+  }
+  define declares = proto_read_line()
+  if declares != "0" and declares != "1" {
+    return ""
+  }
+  if proto_read_line() != "files" {
+    return ""
+  }
+  define count = proto_read_length()
+  if count < 1 or count > 128 {
+    return ""
+  }
+  change paths: List<Text> = []
+  change i = 0
+  while i < count {
+    define size = proto_read_length()
+    if size < 0 {
+      return ""
+    }
+    define path = proto_read_exact(size)
+    if length(path) != size {
+      return ""
+    }
+    paths = append(paths, path)
+    i = i + 1
+  }
+  if proto_read_line() != "ast" {
+    return ""
+  }
+  define ast_size = proto_read_length()
+  if ast_size <= 0 {
+    return ""
+  }
+  define ast = proto_read_exact(ast_size)
+  if length(ast) != ast_size or proto_pos != length(proto_chars) {
+    return ""
+  }
+  file_paths = paths
+  proto_declares_allow = declares == "1"
+  proto_allow_files = proto_declares_allow
+  ast
+}
+
 function run_bundle(source: Text) -> Unit {
+  if proto_mode == "session-ast" {
+    define snapshot_ast = snapshot_parse(source)
+    if snapshot_ast == "" {
+      error_code = "TC109"
+      error_message = "something went wrong inside TangoCode while running this program — this is a TangoCode bug, not your code"
+      error_line = 1
+      error_col = 1
+      error_file = 0
+      error_show()
+      done_show(false)
+      return
+    }
+    run_session(snapshot_ast)
+    return
+  }
   define ast = load_and_check(source)
   if error_code != "" {
     error_show()
@@ -10231,7 +10325,26 @@ function run_bundle(source: Text) -> Unit {
     done_show(true)
     return
   }
+  if proto_mode == "snapshot" {
+    out_show(snapshot_text(ast))
+    done_show(true)
+    return
+  }
   if proto_mode == "session" {
+    run_session(ast)
+    return
+  }
+  rt_run(ast)
+  if error_code != "" {
+    error_show()
+    done_show(false)
+  } else {
+    done_show(true)
+  }
+}
+
+function run_session(ast: Text) -> Unit {
+  if true {
     define statements = rt_init(ast)
     for each statement_at in statements {
       if error_code == "" and rt_flow == "normal" {
@@ -10276,13 +10389,6 @@ function run_bundle(source: Text) -> Unit {
     rt_cancel_all()
     done_show(true)
     return
-  }
-  rt_run(ast)
-  if error_code != "" {
-    error_show()
-    done_show(false)
-  } else {
-    done_show(true)
   }
 }
 
