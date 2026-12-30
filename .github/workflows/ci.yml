@@ -255,9 +255,10 @@ jobs:
           grep -q "$LABEL" /tmp/so-strings.txt || { echo "APK missing $LABEL"; exit 1; }
           if grep -q "game-wordfall" /tmp/so-strings.txt; then echo "switch button must be gone"; exit 1; fi
           grep -q "canvas id=game" /tmp/so-strings.txt
+          grep -q "TANGO-SNAPSHOT-1" /tmp/so-strings.txt || { echo "::error::startup snapshot missing from .so"; exit 1; }
           grep -q "id=status" /tmp/so-strings.txt
           if grep -q "#display{{" shell/src/lib.rs; then echo "loadData truncates at #"; exit 1; fi
-          echo "== signing certificate (asserted, 1.13.1) =="
+          echo "== signing certificate (asserted, 1.14.0) =="
           CERTS=$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK")
           echo "$CERTS"
           # Known consistent cert (actual fingerprint from the
@@ -276,7 +277,7 @@ jobs:
           case "$EXPECTED_CERT" in *[!0-9a-f]*) echo "::error::SIGNING: expected fingerprint is not lowercase hex: $EXPECTED_CERT"; exit 1;; esac
           case "$ACTUAL_CERT" in *[!0-9a-f]*) echo "::error::SIGNING: actual fingerprint is not lowercase hex: $ACTUAL_CERT"; exit 1;; esac
           if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then echo "::error::SIGNING: certificate mismatch — APK will NOT update over Jason's install. Expected $EXPECTED_CERT got $ACTUAL_CERT"; exit 1; fi
-          echo "== package + versionCode (asserted, 1.13.1) =="
+          echo "== package + versionCode (asserted, 1.14.0) =="
           BADGING=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | head -1)
           echo "$BADGING"
           EXPECTED_PKG="uk.tangocode.shell$SUFFIX"
@@ -285,7 +286,7 @@ jobs:
           GRADLE_CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' shell/android/app/build.gradle | head -1)
           echo "versionCode apk=$VERSION_CODE gradle=$GRADLE_CODE"
           if [ "$VERSION_CODE" != "$GRADLE_CODE" ]; then echo "::error::versionCode mismatch apk vs gradle"; exit 1; fi
-          if [ "$VERSION_CODE" -le 11300 ]; then echo "::error::versionCode $VERSION_CODE not above 1.13.0 (11300): update-over would be refused as downgrade"; exit 1; fi
+          if [ "$VERSION_CODE" -le 11301 ]; then echo "::error::versionCode $VERSION_CODE not above 1.13.1 (11301): update-over would be refused as downgrade"; exit 1; fi
           grep -q "Java_uk_tangocode_shell_MainActivity_nativePrewarm" /tmp/so-strings.txt || nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "nativePrewarm" || { echo "::error::nativePrewarm missing"; exit 1; }
           echo "SIGNING: asserted consistent certificate + package + versionCode — updates over previous consistently-signed builds."
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
