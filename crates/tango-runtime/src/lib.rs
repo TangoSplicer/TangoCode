@@ -3334,6 +3334,10 @@ pub(crate) fn embedded_stdlib_source(name: &str) -> Option<&'static str> {
         "json" => include_str!("../../../stdlib/json.tc"),
         "dates" => include_str!("../../../stdlib/dates.tc"),
         "random" => include_str!("../../../stdlib/random.tc"),
+        "testing" => include_str!("../../../stdlib/testing.tc"),
+        "gui" => include_str!("../../../stdlib/gui.tc"),
+        "assets" => include_str!("../../../stdlib/assets.tc"),
+        "physics3d" => include_str!("../../../stdlib/physics3d.tc"),
         _ => return None,
     })
 }
@@ -6254,6 +6258,322 @@ mod tests {
     }
 
     #[test]
+    fn physics_joints_sweep_sleep_islands_table() {
+        // 1.15.0: joints/springs, continuous collision,
+        // sleeping bodies, islands. One program, table by
+        // output line; failures are plain sentences.
+        let (result, lines) = run(r#"use stdlib physics
+define mat = physics.material(Float64(0), Float64(1) / Float64(2))
+match physics.body(physics.vec2(Float64(0), Float64(0)), physics.zero(), Float64(1), Float64(1), mat) {
+ success(a) => {
+  match physics.body(physics.vec2(Float64(4), Float64(0)), physics.zero(), Float64(1), Float64(1), mat) {
+   success(b) => {
+    match physics.joint(0, 1, Float64(2), Float64(1)) {
+     success(link) => {
+      match physics.solve_joints([a, b], [link], 1) {
+       success(solved) => {
+        show(solved[0].position.x)
+        show(solved[1].position.x)
+        match physics.joint_error(solved, link) { success(e) => show(e) failure(p) => show(p) }
+        match physics.island_count(solved, [link]) { success(n) => show(n) failure(p) => show(p) }
+        match physics.solve_joints(solved, [link], 0) { success(done) => show("bad") failure(p) => show(p) }
+       }
+       failure(p) => show(p)
+      }
+     }
+     failure(p) => show(p)
+    }
+    show(physics.spring_between(a, b, Float64(10), Float64(0), Float64(2)).x)
+    match physics.joint(0, 9, Float64(1), Float64(1)) {
+     success(link) => { match physics.solve_joints([a, b], [link], 1) { success(done) => show("bad") failure(p) => show(p) } }
+     failure(p) => show(p)
+    }
+   }
+   failure(p) => show(p)
+  }
+ }
+ failure(p) => show(p)
+}
+match physics.joint(0, 0, Float64(1), Float64(1)) { success(j) => show("bad") failure(p) => show(p) }
+match physics.joint(0, 1, Float64(0) - Float64(1), Float64(1)) { success(j) => show("bad") failure(p) => show(p) }
+match physics.swept_circle_rect(physics.Circle { centre: physics.vec2(Float64(0), Float64(5)), radius: Float64(1) }, physics.vec2(Float64(10), Float64(0)), physics.Rect { x: Float64(5), y: Float64(4), width: Float64(1), height: Float64(2) }) {
+ success(found) => { match found { some(hit) => show(hit.time) none => show("miss") } }
+ failure(p) => show(p)
+}
+match physics.swept_circle_rect(physics.Circle { centre: physics.vec2(Float64(0), Float64(9)), radius: Float64(1) }, physics.vec2(Float64(10), Float64(0)), physics.Rect { x: Float64(5), y: Float64(4), width: Float64(1), height: Float64(2) }) {
+ success(found) => { match found { some(hit) => show(hit.time) none => show("miss") } }
+ failure(p) => show(p)
+}
+match physics.swept_circle_rect(physics.Circle { centre: physics.zero(), radius: Float64(0) - Float64(1) }, physics.zero(), physics.Rect { x: Float64(0), y: Float64(0), width: Float64(1), height: Float64(1) }) {
+ success(found) => show("bad") failure(p) => show(p)
+}
+match physics.body(physics.vec2(Float64(0), Float64(10)), physics.vec2(Float64(10), Float64(0)), Float64(1), Float64(1), mat) {
+ success(fast) => {
+  match physics.sweep_body_rect(fast, physics.vec2(Float64(10), Float64(0)), physics.Rect { x: Float64(5), y: Float64(9), width: Float64(1), height: Float64(2) }) {
+   success(stepped) => { show(stepped.hit); show(stepped.body.position.x); show(stepped.body.velocity.x) }
+   failure(p) => show(p)
+  }
+  match physics.sleep_step(physics.sleep_new(), fast, Float64(1) / Float64(10), 3) {
+   success(s) => show(s.asleep) failure(p) => show(p)
+  }
+  match physics.sleep_step(physics.sleep_new(), fast, Float64(1), 0) {
+   success(s) => show("bad") failure(p) => show(p)
+  }
+ }
+ failure(p) => show(p)
+}
+match physics.body(physics.vec2(Float64(0), Float64(1)), physics.zero(), Float64(1), Float64(1), mat) {
+ success(still) => {
+  change state = physics.sleep_new()
+  change i = 0
+  while i < 3 {
+   match physics.sleep_step(state, still, Float64(1) / Float64(10), 3) {
+    success(next) => { state = next } failure(p) => { show(p) }
+   }
+   i = i + 1
+  }
+  show(state.asleep)
+  show(physics.sleep_wake(state).asleep)
+  match physics.step_sleeping_world([still], [state], physics.earth_gravity(), Float64(1) / Float64(60), true, Float64(0)) {
+   success(moved) => show(moved[0].position.y) failure(p) => show(p)
+  }
+  match physics.step_sleeping_world([still], [], physics.earth_gravity(), Float64(1) / Float64(60), true, Float64(0)) {
+   success(moved) => show("bad") failure(p) => show(p)
+  }
+  match physics.island_of([still, still], []) {
+   success(islands) => show(islands) failure(p) => show(p)
+  }
+  match physics.body(physics.vec2(Float64(100), Float64(1)), physics.zero(), Float64(1), Float64(1), mat) {
+   success(far) => {
+    match physics.island_count([still, far], []) { success(n) => show(n) failure(p) => show(p) }
+   }
+   failure(p) => show(p)
+  }
+ }
+ failure(p) => show(p)
+}
+"#);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "1.0",
+                "3.0",
+                "0.0",
+                "1",
+                "joint solving runs from 1 to 32 passes",
+                "20.0",
+                "a joint names a body that is not in the world",
+                "a joint needs two different bodies",
+                "a joint rest length cannot be below zero",
+                "0.4",
+                "miss",
+                "a circle radius cannot be below zero",
+                "true",
+                "4.0",
+                "-5.0",
+                "false",
+                "sleeping needs from 1 to 10000 still steps",
+                "true",
+                "false",
+                "1.0",
+                "every body needs exactly one sleep state",
+                "[0, 0]",
+                "2",
+            ]
+        );
+    }
+
+    #[test]
+    fn stdlib_testing_gui_assets_table() {
+        // 1.15.0 Phase 6/7/8 words, one program, table by
+        // output line.
+        let (result, lines) = run(r#"use stdlib testing
+use stdlib gui
+use stdlib assets
+change suite = testing.suite("checks")
+suite = testing.expect_int(suite, "sum", 2 + 2, 4)
+suite = testing.expect_text(suite, "word", "orbit" + "fall", "orbitfall")
+suite = testing.expect_float_near(suite, "third", Float64(1) / Float64(3), Float64(333) / Float64(1000), Float64(1) / Float64(100))
+suite = testing.expect_float_near(suite, "bad tolerance", Float64(1), Float64(1), Float64(0) - Float64(1))
+show(testing.report(suite))
+show(testing.all_passed(suite))
+show(testing.passed_count(suite))
+match gui.column(10, 10, 220, 8, [gui.label("title", "Orbitfall"), gui.button("start", "Start"), gui.field("name", "Jason")]) {
+ success(screen) => {
+  show(gui.draw(screen))
+  show(gui.tap_at(screen, 20, 60))
+  show(gui.tap_at(screen, 20, 400))
+  change focused = gui.key(screen, "tab").screen
+  show(focused.focused)
+  focused = gui.key(focused, "tab").screen
+  show(focused.focused)
+  show(gui.key(focused, "enter").id)
+  show(gui.key(focused, "shift-tab").screen.focused)
+ }
+ failure(problem) => show(problem)
+}
+match gui.grid(0, 0, 17, 50, 30, 4, [gui.box("a", "red")]) {
+ success(screen) => show("bad") failure(problem) => show(problem)
+}
+show(gui.valid_colour("purple"))
+show(gui.valid_colour("pink"))
+show(gui.is_safe_path("saves/slot-1.txt"))
+show(gui.is_safe_path("../secret.txt"))
+show(gui.is_safe_path("C:/secret.txt"))
+show(gui.is_safe_path("saves/.hidden"))
+match gui.safe_asset_name("tools/run.exe") {
+ success(name) => show(name) failure(problem) => show(problem)
+}
+show(assets.valid_version("1.15.0"))
+show(assets.compare_versions("2.0.0", "1.15.0"))
+show(assets.valid_licence("CC-BY-4.0"))
+show(assets.hash_text("knight pixels"))
+show(assets.hash_matches("knight pixels", 299637))
+match assets.entry("art/knight.png", "1.0.0", "own-work", assets.hash_text("knight pixels")) {
+ success(knight) => {
+  match assets.manifest("orbitfall", "1.15.0", [knight, knight]) {
+   success(manifest) => show("bad") failure(problem) => show(problem)
+  }
+  match assets.manifest("orbitfall", "1.15.0", [knight]) {
+   success(manifest) => {
+    show(assets.manifest_text(manifest))
+    match assets.parse_manifest(assets.manifest_text(manifest)) {
+     success(read_back) => show(read_back.assets[0].name) failure(problem) => show(problem)
+    }
+    match assets.verify_contents(manifest, ["changed"]) {
+     success(mismatch) => show(mismatch) failure(problem) => show(problem)
+    }
+   }
+   failure(problem) => show(problem)
+  }
+ }
+ failure(problem) => show(problem)
+}
+match assets.parse_manifest("tango-assets-1\napp|1.0.0\nart/x.png|1.0.0|whatever|1") {
+ success(manifest) => show("bad") failure(problem) => show(problem)
+}
+"#);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "FAIL bad tolerance: a tolerance cannot be below zero\nchecks: 3 of 4 checks passed",
+                "false",
+                "3",
+                "clear purple;text 10 28 white Orbitfall;rect 10 42 220 44 blue;text 20 70 white Start;rect 10 94 220 40 gray;text 20 122 white Jason",
+                "start",
+                "",
+                "start",
+                "name",
+                "name",
+                "start",
+                "a grid has from 1 to 16 columns",
+                "true",
+                "false",
+                "true",
+                "false",
+                "false",
+                "false",
+                "an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf",
+                "true",
+                "1",
+                "true",
+                "299637",
+                "true",
+                "two assets share the name art/knight.png",
+                "tango-assets-1\norbitfall|1.15.0\nart/knight.png|1.0.0|own-work|299637",
+                "art/knight.png",
+                "art/knight.png",
+                "that licence is not on the checked list: whatever",
+            ]
+        );
+    }
+
+    #[test]
+    fn physics3d_table() {
+        // 1.15.0 3D words, one program, table by output.
+        let (result, lines) = run(r#"use stdlib physics3d
+define a = physics3d.vec3(Float64(1), Float64(2), Float64(3))
+define b = physics3d.vec3(Float64(4), Float64(5), Float64(6))
+show(physics3d.dot3(a, b))
+show(physics3d.cross3(physics3d.vec3(Float64(1), Float64(0), Float64(0)), physics3d.vec3(Float64(0), Float64(1), Float64(0))).z)
+match physics3d.normalise3(physics3d.zero3()) {
+ success(v) => show(v.x) failure(p) => show(p)
+}
+show(physics3d.apply_mat4(physics3d.identity4(), a).y)
+show(physics3d.apply_mat4(physics3d.rotation_y4(degrees(Float64(90))), physics3d.vec3(Float64(1), Float64(0), Float64(0))).z)
+show(physics3d.apply_mat4(physics3d.rotation_x4(degrees(Float64(90))), physics3d.vec3(Float64(0), Float64(1), Float64(0))).z)
+match physics3d.sphere(physics3d.vec3(Float64(0), Float64(5), Float64(10)), physics3d.zero3(), Float64(1), Float64(1)) {
+ success(ball) => {
+  match physics3d.step_sphere(ball, physics3d.earth_gravity3(), Float64(1), Float64(0)) {
+   success(landed) => { show(landed.position.y); show(landed.velocity.y) }
+   failure(p) => show(p)
+  }
+  match physics3d.step_sphere(ball, physics3d.earth_gravity3(), Float64(2), Float64(0)) {
+   success(landed) => show("bad") failure(p) => show(p)
+  }
+  change many: List<physics3d.Sphere> = []
+  change i = 0
+  while i < 65 { many = append(many, ball); i = i + 1 }
+  match physics3d.step_world3(many, physics3d.earth_gravity3(), Float64(1) / Float64(60), Float64(0)) {
+   success(next) => show(length(next)) failure(p) => show(p)
+  }
+  show(physics3d.draw_spheres([ball], "red"))
+ }
+ failure(p) => show(p)
+}
+match physics3d.sphere(physics3d.zero3(), physics3d.zero3(), Float64(0) - Float64(1), Float64(1)) {
+ success(ball) => show("bad") failure(p) => show(p)
+}
+match physics3d.sphere_bouncy(physics3d.vec3(Float64(0), Float64(0), Float64(10)), physics3d.vec3(Float64(2), Float64(0), Float64(0)), Float64(1), Float64(1), Float64(1)) {
+ success(first) => {
+  match physics3d.sphere_bouncy(physics3d.vec3(Float64(19) / Float64(10), Float64(0), Float64(10)), physics3d.vec3(Float64(0) - Float64(2), Float64(0), Float64(0)), Float64(1), Float64(1), Float64(1)) {
+   success(second) => {
+    match physics3d.collide_spheres(first, second) {
+     success(pair) => { show(pair.hit); show(pair.first.velocity.x * Float64(10) + pair.second.velocity.x) }
+     failure(p) => show(p)
+    }
+   }
+   failure(p) => show(p)
+  }
+ }
+ failure(p) => show(p)
+}
+match physics3d.project(physics3d.vec3(Float64(2), Float64(1), Float64(10)), Float64(1), Float64(220)) {
+ some(seen) => show("{seen.x} {seen.y} {seen.radius}") none => show("behind")
+}
+match physics3d.project(physics3d.vec3(Float64(0), Float64(0), Float64(0) - Float64(5)), Float64(1), Float64(220)) {
+ some(seen) => show(seen.x) none => show("behind")
+}
+show(physics3d.draw_ground(Float64(0)))
+"#);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "32.0",
+                "1.0",
+                "a zero vector has no direction to normalise",
+                "2.0",
+                "-1.0",
+                "1.0",
+                "1.0",
+                "7.3575",
+                "a physics step is above zero and at most one second",
+                "a 3D world holds at most 64 spheres",
+                "circle 180 234 22 red;circle 175 229 5 white",
+                "a sphere radius cannot be below zero",
+                "true",
+                "-18.0",
+                "224 322 22",
+                "behind",
+                "rect 0 410 360 2 gray;rect 0 363 360 2 gray;rect 0 344 360 2 gray;rect 0 334 360 2 gray;rect 0 328 360 2 gray;rect 0 323 360 2 gray",
+            ]
+        );
+    }
+
+    #[test]
     fn game_slope_platform_trigger_table() {
         // 1.8.0 whole-pixel game words, one program.
         let (result, lines) = run(
@@ -6793,6 +7113,71 @@ mod tests {
                     "828907",
                     "1.0",
                     "1",
+                ],
+            ),
+            (
+                "testing.tc",
+                &[
+                    "example checks: 10 of 10 checks passed",
+                    "true",
+                    "FAIL wrong sum: expected 5, got 4\nbroken checks: 1 of 2 checks passed",
+                    "1",
+                ],
+            ),
+            (
+                "gui.tc",
+                &[
+                    "clear purple;text 10 28 white Orbitfall;rect 10 42 220 44 blue;text 20 70 white Start;rect 10 94 220 44 blue;text 20 122 white Scores;rect 10 146 220 40 gray;text 20 174 white Jason",
+                    "start",
+                    "scores",
+                    "",
+                    "start",
+                    "scores",
+                    "scores",
+                    "clear purple;rect 0 0 50 30 red;rect 54 0 50 30 green;rect 0 34 50 30 blue",
+                    "a widget id is 1 to 32 plain characters",
+                    "two widgets share the id go",
+                    "true",
+                    "false",
+                    "false",
+                    "art/knight.png",
+                    "an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf",
+                ],
+            ),
+            (
+                "assets.tc",
+                &[
+                    "true",
+                    "false",
+                    "1",
+                    "-1",
+                    "true",
+                    "false",
+                    "tango-assets-1\norbitfall|1.15.0\nart/knight.png|1.0.0|own-work|299637\nsound/jump.wav|1.1.0|CC0-1.0|770112",
+                    "own-work,CC0-1.0",
+                    "mismatch: ",
+                    "mismatch: sound/jump.wav",
+                    "orbitfall 1.15.0 2",
+                    "an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf",
+                    "that licence is not on the checked list: whatever",
+                    "a manifest needs a header and an app line",
+                ],
+            ),
+            (
+                "physics3d.tc",
+                &[
+                    "32.0",
+                    "1.0",
+                    "3.7416573868",
+                    "11.0",
+                    "-1.0",
+                    "7.0",
+                    "1.60495",
+                    "true",
+                    "circle 180 309 22 red;circle 175 304 5 white",
+                    "224 322 22",
+                    "behind",
+                    "rect 0 410 360 2 gray;rect 0 363 360 2 gray;rect 0 344 360 2 gray;rect 0 334 360 2 gray;rect 0 328 360 2 gray;rect 0 323 360 2 gray",
                 ],
             ),
             (

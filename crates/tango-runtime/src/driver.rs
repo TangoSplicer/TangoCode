@@ -2135,6 +2135,11 @@ while running {
                 include_str!("../../../apps/emberfall/screen.tc"),
                 include_str!("../../../apps/emberfall/screen.snapshot"),
             ),
+            (
+                "orbitfall",
+                include_str!("../../../apps/orbitfall/screen.tc"),
+                include_str!("../../../apps/orbitfall/screen.snapshot"),
+            ),
         ] {
             let fresh = snapshot_source(source, &|_| None).expect("fresh snapshot");
             assert_eq!(fresh, shipped, "{name} snapshot drifted; regenerate");
@@ -2157,7 +2162,7 @@ while running {
     #[ignore]
     fn regenerate_game_snapshots() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for game in ["wordfall", "emberfall"] {
+        for game in ["wordfall", "emberfall", "orbitfall"] {
             let source =
                 std::fs::read_to_string(root.join(format!("apps/{game}/screen.tc"))).unwrap();
             let snapshot = snapshot_source(&source, &|_| None).expect("snapshot");
@@ -2180,6 +2185,11 @@ while running {
                 "emberfall",
                 include_str!("../../../apps/emberfall/screen.tc"),
                 include_str!("../../../apps/emberfall/screen.snapshot"),
+            ),
+            (
+                "orbitfall",
+                include_str!("../../../apps/orbitfall/screen.tc"),
+                include_str!("../../../apps/orbitfall/screen.snapshot"),
             ),
         ] {
             for (kind, text, snapshot) in [("source", source, false), ("snapshot", shipped, true)] {
