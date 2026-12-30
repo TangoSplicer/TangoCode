@@ -125,14 +125,25 @@ enum Mode {
     Check,
     Run,
     Session,
+    /// Load+check only, output the checked AST snapshot
+    /// (1.14.0 startup): bundled games ship the snapshot so
+    /// launch skips lex/parse/check of game + stdlib.
+    Snapshot,
+    /// Session from a checked AST snapshot, no re-check.
+    SessionAst,
 }
 
 impl Mode {
+    fn is_session(self) -> bool {
+        matches!(self, Mode::Session | Mode::SessionAst)
+    }
     fn as_str(self) -> &'static str {
         match self {
             Mode::Check => "check",
             Mode::Run => "run",
             Mode::Session => "session",
+            Mode::Snapshot => "snapshot",
+            Mode::SessionAst => "session-ast",
         }
     }
 }
@@ -499,7 +510,7 @@ impl DriverState {
                 FrameAction::None
             }
             Ok(Frame::Ready) => {
-                if self.mode != Mode::Session {
+                if !self.mode.is_session() {
                     self.note_internal("ready frame outside session mode");
                     FrameAction::None
                 } else {
@@ -789,7 +800,7 @@ impl Host for MetaHost<'_> {
                     state.note_internal("protocol ask after the done frame");
                     return None;
                 }
-                Some(HostRequest::AwaitEvent) if state.mode != Mode::Session => {
+                Some(HostRequest::AwaitEvent) if !state.mode.is_session() => {
                     state.note_internal("await-event outside session mode");
                     return None;
                 }
@@ -1012,6 +1023,37 @@ pub(crate) fn check(
     )
 }
 
+/// Load+check `source` and return its checked AST snapshot
+/// (1.14.0): the exact text `Session::start_snapshot` runs
+/// without lexing/parsing/checking again. Snapshot equality
+/// with a fresh call is the drift guard for shipped snapshots.
+pub fn snapshot_source(
+    source: &str,
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<String, Diagnostic> {
+    struct CaptureHost {
+        lines: Vec<String>,
+    }
+    impl Host for CaptureHost {
+        fn print_line(&mut self, text: &str) {
+            self.lines.push(text.to_string());
+        }
+    }
+    let mut host = CaptureHost { lines: Vec::new() };
+    drive(
+        Mode::Snapshot,
+        source,
+        &mut host,
+        loader,
+        false,
+        &RuntimeSource::Embedded,
+    )?;
+    match host.lines.as_slice() {
+        [snapshot] if snapshot.starts_with("TANGO-SNAPSHOT-1\n") => Ok(snapshot.clone()),
+        _ => Err(internal_error("snapshot mode produced no snapshot")),
+    }
+}
+
 pub(crate) fn run(
     source: &str,
     host: &mut (dyn Host + Send),
@@ -1143,6 +1185,10 @@ impl SessionInner {
 /// session program has no loader for sibling files.
 pub struct Session {
     source: String,
+    /// True when `source` is a checked AST snapshot
+    /// (start_snapshot): reset re-runs the snapshot, never
+    /// a re-check of source that is not held.
+    snapshot: bool,
     inner: Option<SessionInner>,
     state: SessionState,
     timeouts: SessionTimeouts,
@@ -1159,6 +1205,31 @@ impl Session {
     pub fn start(source: &str, host: &mut (dyn Host + Send)) -> Result<Session, Diagnostic> {
         Self::start_with(
             source,
+            false,
+            host,
+            RuntimeSource::Embedded,
+            SessionTimeouts {
+                start: SESSION_START_INACTIVITY,
+                tap: SESSION_TAP_INACTIVITY,
+            },
+        )
+    }
+
+    /// Start from a checked AST snapshot (1.14.0 startup):
+    /// skips lex/parse/check of the program and its stdlib,
+    /// which was ~6s of the ~7.7s VM game check (stdlib
+    /// game.tc alone) and most of the 11-13s phone load.
+    /// Only for snapshots produced by `snapshot_source`
+    /// from trusted bundled source and equality-tested
+    /// against it; user programs always start from source
+    /// and are checked. Malformed snapshots fail TC109.
+    pub fn start_snapshot(
+        snapshot: &str,
+        host: &mut (dyn Host + Send),
+    ) -> Result<Session, Diagnostic> {
+        Self::start_with(
+            snapshot,
+            true,
             host,
             RuntimeSource::Embedded,
             SessionTimeouts {
@@ -1170,6 +1241,7 @@ impl Session {
 
     fn start_with(
         source: &str,
+        snapshot: bool,
         host: &mut (dyn Host + Send),
         runtime: RuntimeSource,
         timeouts: SessionTimeouts,
@@ -1181,7 +1253,8 @@ impl Session {
         }
         let mut session = Session {
             source: source.to_string(),
-            inner: Some(Self::spawn(source, host, &runtime)),
+            snapshot,
+            inner: Some(Self::spawn(source, snapshot, host, &runtime)),
             state: SessionState::Alive,
             timeouts,
             runtime,
@@ -1200,20 +1273,24 @@ impl Session {
         }
     }
 
-    fn spawn(source: &str, host: &mut (dyn Host + Send), runtime: &RuntimeSource) -> SessionInner {
+    fn spawn(
+        source: &str,
+        snapshot: bool,
+        host: &mut (dyn Host + Send),
+        runtime: &RuntimeSource,
+    ) -> SessionInner {
         let gate = Arc::new(Mutex::new(FileGate {
             allow_files: host.allow_files(),
             file_root: host.file_root(),
         }));
         let thread_gate = gate.clone();
-        let state = Arc::new(Mutex::new(DriverState::new(Mode::Session, "", source)));
-        let bundle = bundle(
-            Mode::Session,
-            false,
-            declares_allow_files(source),
-            "",
-            source,
-        );
+        let mode = if snapshot {
+            Mode::SessionAst
+        } else {
+            Mode::Session
+        };
+        let state = Arc::new(Mutex::new(DriverState::new(mode, "", source)));
+        let bundle = bundle(mode, false, declares_allow_files(source), "", source);
         let (command_tx, command_rx) = mpsc::channel::<SessionCommand>();
         // Bounded: see ChannelHost::output.
         let (event_tx, event_rx) = mpsc::sync_channel::<SessionEvent>(256);
@@ -1424,7 +1501,13 @@ impl Session {
     pub fn reset(&mut self, host: &mut (dyn Host + Send)) -> Result<(), Diagnostic> {
         let mut fresh = Session {
             source: self.source.clone(),
-            inner: Some(Self::spawn(&self.source.clone(), host, &self.runtime)),
+            snapshot: self.snapshot,
+            inner: Some(Self::spawn(
+                &self.source.clone(),
+                self.snapshot,
+                host,
+                &self.runtime,
+            )),
             state: SessionState::Alive,
             timeouts: self.timeouts,
             runtime: self.runtime.clone(),
@@ -1912,6 +1995,7 @@ while running {
     fn fake_session(host: &mut RecordingHost) -> Session {
         Session::start_with(
             "show(1)\n",
+            false,
             host,
             RuntimeSource::Fake(Arc::from(FAKE_SESSION)),
             SessionTimeouts {
@@ -1995,6 +2079,124 @@ while running {
         }
     }
 
+    /// 1.14.0 startup snapshot: round-trip a session program
+    /// (top level + on_tap + reset), and every malformed
+    /// snapshot shape fails TC109 instead of running.
+    #[test]
+    fn snapshot_session_roundtrip_and_malformed_table() {
+        let source = "change count = 0\nshow(\"ready-count\")\nfunction on_tap(label: Text) -> Unit {\n  count = count + 1\n  show(label + \" \" + text(count))\n}\n";
+        let snapshot = snapshot_source(source, &|_| None).expect("snapshot");
+        assert!(snapshot.starts_with("TANGO-SNAPSHOT-1\n"), "{snapshot:.80}");
+        // Deterministic: a fresh snapshot is byte-identical.
+        assert_eq!(snapshot, snapshot_source(source, &|_| None).expect("again"));
+        let mut host = RecordingHost::default();
+        let mut session = Session::start_snapshot(&snapshot, &mut host).expect("start");
+        session.tap("go", &mut host).expect("tap");
+        session.reset(&mut host).expect("reset from snapshot");
+        session.tap("go", &mut host).expect("tap after reset");
+        assert_eq!(
+            host.lines,
+            vec!["ready-count", "go 1", "ready-count", "go 1"]
+        );
+        drop(session);
+        for bad in [
+            "",
+            "TANGO-SNAPSHOT-1\n",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n2\nfiles\n1\n0\nast\n1\nx",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n0\nfiles\n0\nast\n1\nx",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n0\nfiles\n129\nast\n1\nx",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n0\nfiles\n1\n0\nast\n0\n",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n0\nfiles\n1\n0\nast\n1\nxy",
+            "TANGO-SNAPSHOT-1\ndeclares-allow-files\n0\nfiles\n1\n3\nab",
+        ] {
+            let mut host = RecordingHost::default();
+            let error =
+                Session::start_snapshot(bad, &mut host).expect_err("malformed snapshot must fail");
+            assert_eq!(error.code, "TC109", "{bad:?}");
+        }
+        // A source error is still a source error, not a snapshot.
+        let error = snapshot_source("show(nope)\n", &|_| None).expect_err("check error");
+        assert_ne!(error.code, "TC109");
+    }
+
+    /// Shipped game snapshots must equal a fresh snapshot of
+    /// the game source (drift guard) and start + tap. This
+    /// pays the full check the phone no longer pays.
+    #[test]
+    fn bundled_game_snapshots_match_source_and_start() {
+        for (name, source, shipped) in [
+            (
+                "wordfall",
+                include_str!("../../../apps/wordfall/screen.tc"),
+                include_str!("../../../apps/wordfall/screen.snapshot"),
+            ),
+            (
+                "emberfall",
+                include_str!("../../../apps/emberfall/screen.tc"),
+                include_str!("../../../apps/emberfall/screen.snapshot"),
+            ),
+        ] {
+            let fresh = snapshot_source(source, &|_| None).expect("fresh snapshot");
+            assert_eq!(fresh, shipped, "{name} snapshot drifted; regenerate");
+            let mut host = RecordingHost::default();
+            let mut session = Session::start_snapshot(shipped, &mut host).expect("snapshot start");
+            session.tap("start", &mut host).expect("start tap");
+            assert!(
+                host.lines.iter().any(|line| line.starts_with("draw:")),
+                "{name} drew nothing: {:?}",
+                host.lines
+            );
+            drop(session);
+        }
+    }
+
+    /// Regenerate shipped snapshots after a game/stdlib
+    /// change: cargo test --release -p tango-runtime
+    /// regenerate_game_snapshots -- --ignored
+    #[test]
+    #[ignore]
+    fn regenerate_game_snapshots() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for game in ["wordfall", "emberfall"] {
+            let source =
+                std::fs::read_to_string(root.join(format!("apps/{game}/screen.tc"))).unwrap();
+            let snapshot = snapshot_source(&source, &|_| None).expect("snapshot");
+            std::fs::write(root.join(format!("apps/{game}/screen.snapshot")), snapshot).unwrap();
+        }
+    }
+
+    /// Startup timing probe (1.14.0): game session start from
+    /// source vs snapshot, VM release. --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn game_startup_snapshot_probe() {
+        for (name, source, shipped) in [
+            (
+                "wordfall",
+                include_str!("../../../apps/wordfall/screen.tc"),
+                include_str!("../../../apps/wordfall/screen.snapshot"),
+            ),
+            (
+                "emberfall",
+                include_str!("../../../apps/emberfall/screen.tc"),
+                include_str!("../../../apps/emberfall/screen.snapshot"),
+            ),
+        ] {
+            for (kind, text, snapshot) in [("source", source, false), ("snapshot", shipped, true)] {
+                let began = std::time::Instant::now();
+                let mut host = RecordingHost::default();
+                let session = if snapshot {
+                    Session::start_snapshot(text, &mut host)
+                } else {
+                    Session::start(text, &mut host)
+                }
+                .expect("start");
+                eprintln!("{name} {kind} start: {:.3}s", began.elapsed().as_secs_f64());
+                drop(session);
+            }
+        }
+    }
+
     #[test]
     fn session_taps_reset_and_drop_via_channels() {
         let mut host = RecordingHost::default();
@@ -2029,6 +2231,7 @@ match ask("TANGO-HOST-1\nawait-event") {
         let mut host = RecordingHost::default();
         let started = Session::start_with(
             "show(1)\n",
+            false,
             &mut host,
             RuntimeSource::Fake(Arc::from(stuck)),
             SessionTimeouts {
@@ -2074,6 +2277,7 @@ while running {
         let mut host = RecordingHost::default();
         let mut session = Session::start_with(
             "show(1)\n",
+            false,
             &mut host,
             RuntimeSource::Fake(Arc::from(fake)),
             SessionTimeouts {
@@ -2132,6 +2336,7 @@ while running {
         let mut host = RecordingHost::default();
         let mut session = Session::start_with(
             "show(1)\n",
+            false,
             &mut host,
             RuntimeSource::Fake(Arc::from(fake)),
             SessionTimeouts {
@@ -2183,6 +2388,7 @@ while running {
         let mut host = RecordingHost::default();
         let mut session = Session::start_with(
             "show(1)\n",
+            false,
             &mut host,
             RuntimeSource::Fake(Arc::from(fake)),
             SessionTimeouts {
