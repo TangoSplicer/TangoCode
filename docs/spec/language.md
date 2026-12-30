@@ -1,6 +1,6 @@
 # TangoCode language specification
 
-Status: **frozen since v1.0.0** (tagged Latest a28d8a3, 20 Dec 2026; 1.13.1 local not pushed/tagged (1.13.0 signing-assert transcription superseded), v1.7.1 tagged Latest 40c390f; \r escape 0.113.0) (grammar,
+Status: **frozen since v1.0.0** (tagged Latest a28d8a3, 20 Dec 2026; 1.15.0 local not pushed/tagged blast roadmap ADR 0044, v1.7.1 tagged Latest 40c390f; \r escape 0.113.0) (grammar,
 types, every word, every diagnostic code with an example).
 Comment spelling is locked by ADR 0027 (Jason, 20 Dec 2026):
 both `#` and `//`, with `#` taught first. Where
@@ -255,9 +255,21 @@ overlay, deterministic replay. `use stdlib physics`: vectors,
 gravity/springs/friction/bounce, unit types
 (`Length`/`Mass`/`Speed`/`Acceleration`/`Force`/`Energy`,
 ADR 0037), materials, slopes, raycasts, triggers, moving
-platforms, rigid disc bodies, broad-phase and a
-deterministic replay checksum. Every stdlib module is
-example-tested in CI.
+platforms, rigid disc bodies, broad-phase, a
+deterministic replay checksum, and (1.15.0) joints/
+springs, continuous swept collision, sleeping bodies
+and islands. `use stdlib testing` (1.15.0): suite/check/
+expect_*/report/all_passed. `use stdlib gui` (1.15.0):
+validated widgets, column/row/grid layout, tap/focus/key
+events, draw commands, plus sandbox `safe_path`/
+`safe_asset_name` check words (grant nothing; no network
+word exists). `use stdlib assets` (1.15.0): manifest
+entry/version/licence/hash validation, manifest text
+write/read-back, content verification (checksum, not a
+security hash). `use stdlib physics3d` (1.15.0): Vec3/
+Mat4, rigid spheres, gravity/plane/sphere collision,
+perspective projection to draw commands. Every stdlib
+module is example-tested in CI.
 
 ## Bounds (tested, ADR 0026)
 
