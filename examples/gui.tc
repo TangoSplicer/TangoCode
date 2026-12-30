@@ -1,0 +1,54 @@
+# GUI words (1.15.0): widgets, layout, events and the
+# sandbox path words, all as values. The draw line is
+# the same command text the shell draws on its canvas.
+# Run: tango run examples/gui.tc
+use stdlib gui
+
+match gui.column(10, 10, 220, 8, [
+    gui.label("title", "Orbitfall"),
+    gui.button("start", "Start"),
+    gui.button("scores", "Scores"),
+    gui.field("name", "Jason")
+  ]) {
+  success(screen) => {
+    show(gui.draw(screen))
+    # Tap inside Start (y 42..86) and inside Scores.
+    show(gui.tap_at(screen, 20, 60))
+    show(gui.tap_at(screen, 20, 100))
+    show(gui.tap_at(screen, 20, 400))
+    # Keyboard: tab through the pressable widgets.
+    change focused = gui.key(screen, "tab").screen
+    show(focused.focused)
+    focused = gui.key(focused, "tab").screen
+    show(focused.focused)
+    show(gui.key(focused, "enter").id)
+  }
+  failure(problem) => show(problem)
+}
+
+# A grid of boxes, and validation failures said plainly.
+match gui.grid(0, 0, 2, 50, 30, 4, [gui.box("a", "red"), gui.box("b", "green"), gui.box("c", "blue")]) {
+  success(screen) => show(gui.draw(screen))
+  failure(problem) => show(problem)
+}
+match gui.widget("bad id!", "button", "Go", 0, 0, 10, 10, "red") {
+  success(item) => show(item.id)
+  failure(problem) => show(problem)
+}
+match gui.screen([gui.button("go", "Go"), gui.button("go", "Again")]) {
+  success(screen) => show(length(screen.widgets))
+  failure(problem) => show(problem)
+}
+
+# Sandbox words: check a path before asking the host.
+show(gui.is_safe_path("saves/slot-1.txt"))
+show(gui.is_safe_path("../secret.txt"))
+show(gui.is_safe_path("/etc/passwd"))
+match gui.safe_asset_name("art/knight.png") {
+  success(name) => show(name)
+  failure(problem) => show(problem)
+}
+match gui.safe_asset_name("tools/run.exe") {
+  success(name) => show(name)
+  failure(problem) => show(problem)
+}

@@ -1,0 +1,55 @@
+# Asset words (1.15.0): a manifest with versions,
+# licences and content hashes, validated and read back.
+# Run: tango run examples/assets.tc
+use stdlib assets
+
+show(assets.valid_version("1.15.0"))
+show(assets.valid_version("1.15"))
+show(assets.compare_versions("1.15.0", "1.14.0"))
+show(assets.compare_versions("1.9.0", "1.15.0"))
+show(assets.valid_licence("MIT"))
+show(assets.valid_licence("whatever"))
+
+match assets.entry("art/knight.png", "1.0.0", "own-work", assets.hash_text("knight pixels")) {
+  success(knight) => {
+    match assets.entry("sound/jump.wav", "1.1.0", "CC0-1.0", assets.hash_text("jump sound")) {
+      success(jump) => {
+        match assets.manifest("orbitfall", "1.15.0", [knight, jump]) {
+          success(manifest) => {
+            show(assets.manifest_text(manifest))
+            show(join(assets.licences_used(manifest), ","))
+            match assets.verify_contents(manifest, ["knight pixels", "jump sound"]) {
+              success(mismatch) => show("mismatch: {mismatch}")
+              failure(problem) => show(problem)
+            }
+            match assets.verify_contents(manifest, ["knight pixels", "changed"]) {
+              success(mismatch) => show("mismatch: {mismatch}")
+              failure(problem) => show(problem)
+            }
+            match assets.parse_manifest(assets.manifest_text(manifest)) {
+              success(read_back) => show("{read_back.app} {read_back.version} {length(read_back.assets)}")
+              failure(problem) => show(problem)
+            }
+          }
+          failure(problem) => show(problem)
+        }
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
+
+# Bad entries fail plainly, never silently.
+match assets.entry("tools/run.exe", "1.0.0", "MIT", 1) {
+  success(item) => show(item.name)
+  failure(problem) => show(problem)
+}
+match assets.entry("art/knight.png", "1.0.0", "whatever", 1) {
+  success(item) => show(item.name)
+  failure(problem) => show(problem)
+}
+match assets.parse_manifest("not a manifest") {
+  success(manifest) => show(manifest.app)
+  failure(problem) => show(problem)
+}

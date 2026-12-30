@@ -1,0 +1,52 @@
+# 3D physics words (1.15.0): vectors, matrices, falling
+# and bouncing spheres, perspective projection to draw
+# commands. Run: tango run examples/physics3d.tc
+use stdlib physics3d
+
+define a = physics3d.vec3(Float64(1), Float64(2), Float64(3))
+define b = physics3d.vec3(Float64(4), Float64(5), Float64(6))
+show(physics3d.dot3(a, b))
+define crossed = physics3d.cross3(physics3d.vec3(Float64(1), Float64(0), Float64(0)), physics3d.vec3(Float64(0), Float64(1), Float64(0)))
+show(crossed.z)
+show(physics3d.length3(a))
+
+# Matrices: move then read back; turn a point around y.
+define moved = physics3d.apply_mat4(physics3d.translation4(physics3d.vec3(Float64(10), Float64(0), Float64(0))), a)
+show(moved.x)
+define turned = physics3d.apply_mat4(physics3d.rotation_y4(degrees(Float64(90))), physics3d.vec3(Float64(1), Float64(0), Float64(0)))
+show(turned.z)
+define both = physics3d.apply_mat4(
+  physics3d.multiply4(physics3d.translation4(physics3d.vec3(Float64(0), Float64(5), Float64(0))), physics3d.scale4(physics3d.vec3(Float64(2), Float64(2), Float64(2)))),
+  physics3d.vec3(Float64(1), Float64(1), Float64(1)))
+show(both.y)
+
+# A sphere falls for one second in 60 fixed steps and
+# bounces on the floor plane.
+match physics3d.sphere(physics3d.vec3(Float64(0), Float64(5), Float64(10)), physics3d.zero3(), Float64(1), Float64(1)) {
+  success(ball) => {
+    change spheres = [ball]
+    change step = 0
+    while step < 60 {
+      match physics3d.step_world3(spheres, physics3d.earth_gravity3(), Float64(1) / Float64(60), Float64(0)) {
+        success(next) => { spheres = next }
+        failure(problem) => { show(problem) }
+      }
+      step = step + 1
+    }
+    show(spheres[0].position.y)
+    show(spheres[0].velocity.y > Float64(0))
+    show(physics3d.draw_spheres(spheres, "red"))
+  }
+  failure(problem) => show(problem)
+}
+
+# Projection: farther draws smaller and nearer centre.
+match physics3d.project(physics3d.vec3(Float64(2), Float64(1), Float64(10)), Float64(1), Float64(220)) {
+  some(seen) => show("{seen.x} {seen.y} {seen.radius}")
+  none => show("behind")
+}
+match physics3d.project(physics3d.vec3(Float64(0), Float64(0), Float64(0) - Float64(5)), Float64(1), Float64(220)) {
+  some(seen) => show(seen.x)
+  none => show("behind")
+}
+show(physics3d.draw_ground(Float64(0)))

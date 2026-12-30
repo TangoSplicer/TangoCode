@@ -1,0 +1,30 @@
+# Testing words (1.15.0): a suite written in TangoCode
+# checks TangoCode. Run: tango run examples/testing.tc
+use stdlib testing
+
+function double(value: Int) -> Int { value * 2 }
+function safe_divide(a: Int, b: Int) -> Result<Int, Text> {
+  if b == 0 { return failure("cannot divide by zero") }
+  success(Int(a / b))
+}
+
+change suite = testing.suite("example checks")
+suite = testing.expect_int(suite, "double seven", double(7), 14)
+suite = testing.expect_text(suite, "greeting", "Hello " + "Jason", "Hello Jason")
+suite = testing.expect_true(suite, "three is above two", 3 > 2)
+suite = testing.expect_false(suite, "two is above three", 2 > 3)
+suite = testing.expect_float_near(suite, "a third", Float64(1) / Float64(3), Float64(333) / Float64(1000), Float64(1) / Float64(100))
+suite = testing.expect_contains(suite, "word inside", "emberfall", "fall")
+suite = testing.expect_success_int(suite, "divide", safe_divide(20, 4), 5)
+suite = testing.expect_failure(suite, "divide by zero", safe_divide(20, 0), "cannot divide by zero")
+suite = testing.expect_some_int(suite, "some value", some(9), 9)
+suite = testing.expect_none_int(suite, "no value", none)
+show(testing.report(suite))
+show(testing.all_passed(suite))
+
+# A failing suite reports each failure plainly.
+change broken = testing.suite("broken checks")
+broken = testing.expect_int(broken, "wrong sum", 2 + 2, 5)
+broken = testing.expect_true(broken, "right one", true)
+show(testing.report(broken))
+show(testing.failed_count(broken))
