@@ -8,13 +8,11 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.13.1 local, not pushed/tagged** (1.13.0 deep-dive fixes +
-> ADR 0042; Jason device test owed after push/CI). v1.7.1 tagged
-> Latest 40c390f; 1.8.0-1.12.0 pushed/CI-green/Jason-tested,
-> untagged (save crash, sticky popup, update-over error, long
-> load reported 25 Dec — 1.13.0/1.13.1 address, device-unverified;
-> 1.13.0 signing assert failed on fingerprint transcription,
-> corrected 1.13.1 with 64-hex length guard).
+> **Status: 1.14.0 local, not pushed/tagged** (update-over
+> standard docs/update-over.md + startup snapshot ADR 0043;
+> Jason 1.13.1: Wordfall update-over error, Emberfall ok,
+> starts 11s/13s, saves banner both, no save crash reported).
+> v1.7.1 tagged Latest 40c390f; 1.13.1 pushed bf85bd1 CI #731.
 > Language specified in `docs/spec/language.md`, frozen for 1.0.
 > Proofs: calculator, notes, Emberfall + Wordfall one game per
 > APK, reusable game/physics/engine stdlib. Known limits:
@@ -108,3 +106,5 @@ Core crates have **no external dependencies**. Shell uses wry/tao on desktop and
 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest.
 
 1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
+
+- 1.14.0 (30 Dec 2026, local, not pushed/tagged): Jason 1.13.1 — Wordfall will not update over, Emberfall ok; Wordfall start 11s, Emberfall 13s; both saves allowed/not banner visible, no save crash reported (recorded verified as reported; popup/persistence not separately confirmed). Update-over standardised in docs/update-over.md (package per game, one cert fingerprint, versionCode major*10000+minor*100+patch strictly rising, CI asserts all three, one-time uninstall if installed cert differs, export code first). Startup snapshot ADR 0043: checked AST snapshots shipped for both games, shell starts from snapshot skipping lex/parse/check; VM session start Wordfall 8.486s -> 1.583s, Emberfall 9.085s -> 1.955s; Kotlin nativeStart before WebView setup. Snapshot equality + malformed-table tests permanent. Phone start/update-over unverified; v1.7.1 remains tagged Latest.
