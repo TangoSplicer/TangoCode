@@ -1,0 +1,203 @@
+# Asset words (1.15.0, Phase 8): a manifest of the files
+# a program ships with — name, version, licence and a
+# content hash — validated in TangoCode before packaging.
+# No network and no file reading here: the caller supplies
+# names and contents as values, so a manifest can be
+# checked anywhere, including inside a sandboxed game.
+#
+#   use stdlib assets
+#   define entry = assets.entry("art/knight.png", "1.0.0",
+#     "MIT", assets.hash_text("knight pixels"))
+#   define manifest = assets.manifest("emberfall", "1.15.0", [entry])
+#   show(assets.manifest_text(manifest))
+#
+# Hash: a deterministic 31-multiply checksum over the
+# characters, folded to 0..1000002, the same family as
+# the save checksum. It catches accidental change and
+# mix-ups; it is not a security hash and never claims
+# to be. Caps: 256 assets, names via gui.safe_asset_name.
+use stdlib gui
+public record Asset {
+  name: Text
+  version: Text
+  licence: Text
+  hash: Int
+}
+public record Manifest {
+  app: Text
+  version: Text
+  assets: List<Asset>
+}
+# Character code for the hash: position in a fixed table,
+# anything outside it counts as 63. Deterministic on
+# every device because the table is written here.
+function char_code(letter: Text) -> Int {
+  define table = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,_-+/|=:;!?'()[]{{}}<>@#%&*"
+  change index = 0
+  for each candidate in split(table, "") {
+    if candidate == letter { return index + 1 }
+    index = index + 1
+  }
+  63
+}
+public function hash_text(content: Text) -> Int {
+  change hash = 7
+  for each letter in split(content, "") {
+    hash = (hash * 31 + char_code(letter)) % 1000003
+  }
+  hash
+}
+public function hash_matches(content: Text, hash: Int) -> Bool {
+  hash_text(content) == hash
+}
+# A version is three whole numbers with dots: 1.15.0.
+# Each part 0 to 9999, no leading plus or spaces.
+public function valid_version(version: Text) -> Bool {
+  define parts = split(version, ".")
+  if length(parts) != 3 { return false }
+  for each part in parts {
+    if part == "" or length(part) > 4 { return false }
+    for each letter in split(part, "") {
+      if not contains("0123456789", letter) { return false }
+    }
+    match parse_int(part) {
+      success(number) => { if number > 9999 { return false } }
+      failure(problem) => { return false }
+    }
+  }
+  true
+}
+# Compare versions: -1 older, 0 same, 1 newer. A version
+# that is not valid compares as older than any valid one,
+# and two invalid versions compare equal; check with
+# valid_version first when the answer matters.
+public function compare_versions(a: Text, b: Text) -> Int {
+  if not valid_version(a) and not valid_version(b) { return 0 }
+  if not valid_version(a) { return 0 - 1 }
+  if not valid_version(b) { return 1 }
+  define left = split(a, ".")
+  define right = split(b, ".")
+  change i = 0
+  while i < 3 {
+    define x = match parse_int(left[i]) { success(n) => n failure(p) => 0 }
+    define y = match parse_int(right[i]) { success(n) => n failure(p) => 0 }
+    if x < y { return 0 - 1 }
+    if x > y { return 1 }
+    i = i + 1
+  }
+  0
+}
+# Licences a manifest may claim. Anything else is a
+# failure to sort out with a human, not a guess: shipping
+# an asset under a licence nobody checked is how projects
+# get hurt. "own-work" means the author made it.
+public function valid_licence(licence: Text) -> Bool {
+  licence == "MIT" or licence == "Apache-2.0" or licence == "BSD-3-Clause" or
+    licence == "CC0-1.0" or licence == "CC-BY-4.0" or licence == "CC-BY-SA-4.0" or
+    licence == "OFL-1.1" or licence == "own-work" or licence == "public-domain"
+}
+public function entry(name: Text, version: Text, licence: Text, hash: Int) -> Result<Asset, Text> {
+  define checked = try gui.safe_asset_name(name)
+  if not valid_version(version) {
+    return failure("an asset version looks like 1.15.0")
+  }
+  if not valid_licence(licence) {
+    return failure("that licence is not on the checked list: {licence}")
+  }
+  if hash < 0 or hash > 1000002 {
+    return failure("an asset hash is from 0 to 1000002")
+  }
+  success(Asset { name: checked, version: version, licence: licence, hash: hash })
+}
+function count_assets(items: List<Asset>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+public function manifest(app: Text, version: Text, assets: List<Asset>) -> Result<Manifest, Text> {
+  if app == "" or length(app) > 64 { return failure("a manifest app name is 1 to 64 characters") }
+  if contains(app, "\n") or contains(app, "|") { return failure("a manifest app name has no new line or bar") }
+  if not valid_version(version) { return failure("a manifest version looks like 1.15.0") }
+  if count_assets(assets) > 256 { return failure("a manifest holds at most 256 assets") }
+  change seen: List<Text> = []
+  for each item in assets {
+    define checked = try entry(item.name, item.version, item.licence, item.hash)
+    if contains(seen, checked.name) {
+      return failure("two assets share the name {checked.name}")
+    }
+    seen = append(seen, checked.name)
+  }
+  success(Manifest { app: app, version: version, assets: assets })
+}
+# The manifest as text, one asset per line:
+#   tango-assets-1
+#   app|version
+#   name|version|licence|hash
+# Stable order (list order), so two builds of the same
+# manifest compare word for word.
+public function manifest_text(current: Manifest) -> Text {
+  change out = "tango-assets-1\n{current.app}|{current.version}"
+  for each item in current.assets {
+    out = out + "\n{item.name}|{item.version}|{item.licence}|{item.hash}"
+  }
+  out
+}
+# Read manifest text back, validating every line. Any
+# bad line is a failure naming the problem; nothing is
+# half-read.
+public function parse_manifest(source: Text) -> Result<Manifest, Text> {
+  define lines = split(trim(source), "\n")
+  if length(lines) < 2 { return failure("a manifest needs a header and an app line") }
+  if trim(lines[0]) != "tango-assets-1" { return failure("a manifest starts with tango-assets-1") }
+  define head = split(trim(lines[1]), "|")
+  if length(head) != 2 { return failure("a manifest app line looks like app|1.15.0") }
+  change assets: List<Asset> = []
+  change i = 2
+  while i < length(lines) {
+    define line = trim(lines[i])
+    if line != "" {
+      define parts = split(line, "|")
+      if length(parts) != 4 { return failure("an asset line looks like name|version|licence|hash") }
+      define hash = match parse_int(trim(parts[3])) {
+        success(number) => number
+        failure(problem) => 0 - 1
+      }
+      if hash < 0 { return failure("an asset hash is a whole number") }
+      define item = try entry(trim(parts[0]), trim(parts[1]), trim(parts[2]), hash)
+      assets = append(assets, item)
+    }
+    i = i + 1
+  }
+  manifest(trim(head[0]), trim(head[1]), assets)
+}
+# Check supplied contents against a manifest: names in
+# the same order as the manifest, one content per asset.
+# Gives the first mismatching name, or "" when all match.
+public function verify_contents(current: Manifest, contents: List<Text>) -> Result<Text, Text> {
+  if length(contents) != count_assets(current.assets) {
+    return failure("every asset needs exactly one content to check")
+  }
+  change i = 0
+  while i < length(contents) {
+    if not hash_matches(contents[i], current.assets[i].hash) {
+      return success(current.assets[i].name)
+    }
+    i = i + 1
+  }
+  success("")
+}
+public function asset_named(current: Manifest, name: Text) -> Option<Asset> {
+  for each item in current.assets {
+    if item.name == name { return some(item) }
+  }
+  none
+}
+# Licences used, each once, in first-seen order: the
+# credits list a release page needs.
+public function licences_used(current: Manifest) -> List<Text> {
+  change out: List<Text> = []
+  for each item in current.assets {
+    if not contains(out, item.licence) { out = append(out, item.licence) }
+  }
+  out
+}

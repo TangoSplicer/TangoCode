@@ -1,0 +1,304 @@
+# GUI words (1.15.0, Phase 7): widgets, layout and events
+# as plain validated values, drawn with the same draw
+# commands the shell already accepts (clear/rect/circle/
+# text, named colours only). No network, no files, no
+# hidden state: a screen is a list of widgets, an event
+# is a value, and handling one gives a new screen.
+#
+#   use stdlib gui
+#   define screen = gui.column(10, 10, 200, 8, [
+#     gui.label("title", "Hello"),
+#     gui.button("go", "Go")])
+#   show(gui.draw(screen))
+#   show(gui.tap_at(screen, 20, 60))
+#
+# Caps, plainly: at most 128 widgets, ids 1 to 32 plain
+# characters, labels up to 80, sizes 0 to 2000. Anything
+# outside is a failure sentence, never a silent fix-up,
+# except colours: an unknown colour draws gray, matching
+# the shell whitelist so a draw line is never refused.
+public record Widget {
+  id: Text
+  kind: Text
+  label: Text
+  x: Int
+  y: Int
+  width: Int
+  height: Int
+  colour: Text
+  enabled: Bool
+}
+public record Screen {
+  widgets: List<Widget>
+  focused: Text
+}
+function div_floor(value: Int, by: Int) -> Int {
+  change quotient = Int((value - value % by) / by)
+  if value % by != 0 and (value < 0) != (by < 0) { quotient = quotient - 1 }
+  quotient
+}
+function plain_id(id: Text) -> Bool {
+  if id == "" or length(id) > 32 { return false }
+  for each letter in split(id, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_", letter) {
+      return false
+    }
+  }
+  true
+}
+public function valid_colour(colour: Text) -> Bool {
+  colour == "black" or colour == "white" or colour == "red" or
+    colour == "orange" or colour == "yellow" or colour == "green" or
+    colour == "blue" or colour == "purple" or colour == "gray"
+}
+function safe_colour(colour: Text) -> Text {
+  if valid_colour(colour) { return colour }
+  "gray"
+}
+function clean_label(label: Text) -> Text {
+  change out = replace(label, ";", ",")
+  out = replace(out, "\n", " ")
+  out = replace(out, "\r", " ")
+  if length(out) > 80 { return "label too long" }
+  out
+}
+# One widget, validated. kind is label, button, box,
+# circle or field (a text field the caller fills).
+public function widget(id: Text, kind: Text, label: Text, x: Int, y: Int, width: Int, height: Int, colour: Text) -> Result<Widget, Text> {
+  if not plain_id(id) { return failure("a widget id is 1 to 32 plain characters") }
+  if kind != "label" and kind != "button" and kind != "box" and kind != "circle" and kind != "field" {
+    return failure("a widget kind is label, button, box, circle or field")
+  }
+  if width < 0 or width > 2000 or height < 0 or height > 2000 {
+    return failure("a widget size is from 0 to 2000")
+  }
+  if x < 0 - 1000 or x > 2000 or y < 0 - 1000 or y > 2000 {
+    return failure("a widget position is from -1000 to 2000")
+  }
+  success(Widget {
+    id: id, kind: kind, label: clean_label(label), x: x, y: y,
+    width: width, height: height, colour: safe_colour(colour),
+    enabled: true
+  })
+}
+public function label(id: Text, text: Text) -> Widget {
+  Widget { id: id, kind: "label", label: clean_label(text), x: 0, y: 0, width: 200, height: 24, colour: "white", enabled: true }
+}
+public function button(id: Text, text: Text) -> Widget {
+  Widget { id: id, kind: "button", label: clean_label(text), x: 0, y: 0, width: 200, height: 44, colour: "blue", enabled: true }
+}
+public function field(id: Text, text: Text) -> Widget {
+  Widget { id: id, kind: "field", label: clean_label(text), x: 0, y: 0, width: 200, height: 40, colour: "gray", enabled: true }
+}
+public function box(id: Text, colour: Text) -> Widget {
+  Widget { id: id, kind: "box", label: "", x: 0, y: 0, width: 100, height: 60, colour: safe_colour(colour), enabled: true }
+}
+public function set_enabled(item: Widget, enabled: Bool) -> Widget {
+  Widget { id: item.id, kind: item.kind, label: item.label, x: item.x, y: item.y, width: item.width, height: item.height, colour: item.colour, enabled: enabled }
+}
+public function moved(item: Widget, x: Int, y: Int) -> Widget {
+  Widget { id: item.id, kind: item.kind, label: item.label, x: x, y: y, width: item.width, height: item.height, colour: item.colour, enabled: item.enabled }
+}
+public function resized(item: Widget, width: Int, height: Int) -> Widget {
+  change w = width
+  change h = height
+  if w < 0 { w = 0 }
+  if w > 2000 { w = 2000 }
+  if h < 0 { h = 0 }
+  if h > 2000 { h = 2000 }
+  Widget { id: item.id, kind: item.kind, label: item.label, x: item.x, y: item.y, width: w, height: h, colour: item.colour, enabled: item.enabled }
+}
+function count_widgets(items: List<Widget>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+# A screen from widgets: ids must be unique, at most 128.
+public function screen(widgets: List<Widget>) -> Result<Screen, Text> {
+  if count_widgets(widgets) > 128 { return failure("a screen holds at most 128 widgets") }
+  change seen: List<Text> = []
+  for each item in widgets {
+    if not plain_id(item.id) { return failure("a widget id is 1 to 32 plain characters") }
+    if contains(seen, item.id) { return failure("two widgets share the id {item.id}") }
+    seen = append(seen, item.id)
+  }
+  success(Screen { widgets: widgets, focused: "" })
+}
+# Layout: stack widgets down a column. Width is set for
+# every widget; heights stay as given; gap between them.
+public function column(x: Int, y: Int, width: Int, gap: Int, widgets: List<Widget>) -> Result<Screen, Text> {
+  if gap < 0 or gap > 200 { return failure("a layout gap is from 0 to 200") }
+  change placed: List<Widget> = []
+  change top = y
+  for each item in widgets {
+    placed = append(placed, resized(moved(item, x, top), width, item.height))
+    top = top + item.height + gap
+  }
+  screen(placed)
+}
+# Layout: a row across, each widget keeping its width.
+public function row(x: Int, y: Int, gap: Int, widgets: List<Widget>) -> Result<Screen, Text> {
+  if gap < 0 or gap > 200 { return failure("a layout gap is from 0 to 200") }
+  change placed: List<Widget> = []
+  change left = x
+  for each item in widgets {
+    placed = append(placed, moved(item, left, y))
+    left = left + item.width + gap
+  }
+  screen(placed)
+}
+# Layout: a grid with a fixed number of columns; every
+# cell the same size, filled left to right, top to bottom.
+public function grid(x: Int, y: Int, columns: Int, cell_width: Int, cell_height: Int, gap: Int, widgets: List<Widget>) -> Result<Screen, Text> {
+  if columns < 1 or columns > 16 { return failure("a grid has from 1 to 16 columns") }
+  if cell_width < 0 or cell_width > 2000 or cell_height < 0 or cell_height > 2000 {
+    return failure("a grid cell size is from 0 to 2000")
+  }
+  if gap < 0 or gap > 200 { return failure("a layout gap is from 0 to 200") }
+  change placed: List<Widget> = []
+  change index = 0
+  for each item in widgets {
+    define column_number = index % columns
+    define row_number = div_floor(index, columns)
+    placed = append(placed, resized(
+      moved(item, x + column_number * (cell_width + gap), y + row_number * (cell_height + gap)),
+      cell_width, cell_height))
+    index = index + 1
+  }
+  screen(placed)
+}
+# Draw the whole screen as one draw: line body. Buttons
+# and fields get a box plus their label; the focused
+# widget is outlined in yellow. Disabled draws gray.
+public function draw(current: Screen) -> Text {
+  change out = "clear purple"
+  for each item in current.widgets {
+    change colour = item.colour
+    if not item.enabled { colour = "gray" }
+    if item.kind == "circle" {
+      change radius = div_floor(item.width, 2)
+      if radius < 0 { radius = 0 }
+      out = out + ";circle {item.x + radius} {item.y + radius} {radius} {colour}"
+    } else if item.kind == "label" {
+      out = out + ";text {item.x} {item.y + 18} {colour} {item.label}"
+    } else {
+      out = out + ";rect {item.x} {item.y} {item.width} {item.height} {colour}"
+      if item.label != "" {
+        out = out + ";text {item.x + 10} {item.y + 28} white {item.label}"
+      }
+    }
+    if current.focused == item.id and item.enabled {
+      out = out + ";rect {item.x} {item.y} {item.width} 3 yellow"
+    }
+  }
+  out
+}
+# Events. A tap gives the id of the topmost enabled
+# button or field under the point, or "" for nothing.
+public function tap_at(current: Screen, x: Int, y: Int) -> Text {
+  change found = ""
+  for each item in current.widgets {
+    if item.enabled and (item.kind == "button" or item.kind == "field") and
+        x >= item.x and x < item.x + item.width and
+        y >= item.y and y < item.y + item.height {
+      found = item.id
+    }
+  }
+  found
+}
+# Focus moves through enabled buttons and fields in
+# screen order, wrapping round. direction 1 or -1.
+public function focus_next(current: Screen, direction: Int) -> Screen {
+  change ids: List<Text> = []
+  for each item in current.widgets {
+    if item.enabled and (item.kind == "button" or item.kind == "field") {
+      ids = append(ids, item.id)
+    }
+  }
+  if length(ids) == 0 { return Screen { widgets: current.widgets, focused: "" } }
+  change index = 0 - 1
+  change i = 0
+  while i < length(ids) {
+    if ids[i] == current.focused { index = i }
+    i = i + 1
+  }
+  change step = 1
+  if direction < 0 { step = 0 - 1 }
+  change next = index + step
+  if next >= length(ids) { next = 0 }
+  if next < 0 { next = length(ids) - 1 }
+  Screen { widgets: current.widgets, focused: ids[next] }
+}
+public function focus(current: Screen, id: Text) -> Screen {
+  for each item in current.widgets {
+    if item.id == id and item.enabled {
+      return Screen { widgets: current.widgets, focused: id }
+    }
+  }
+  current
+}
+# A key event by plain name: tab moves focus, enter or
+# space presses the focused widget (its id is returned
+# in the Event), anything else is reported as-is.
+public record Event {
+  kind: Text
+  id: Text
+  screen: Screen
+}
+public function key(current: Screen, name: Text) -> Event {
+  if name == "tab" {
+    return Event { kind: "focus", id: "", screen: focus_next(current, 1) }
+  }
+  if name == "shift-tab" {
+    return Event { kind: "focus", id: "", screen: focus_next(current, 0 - 1) }
+  }
+  if name == "enter" or name == "space" {
+    return Event { kind: "press", id: current.focused, screen: current }
+  }
+  Event { kind: "key", id: name, screen: current }
+}
+public function tap(current: Screen, x: Int, y: Int) -> Event {
+  define id = tap_at(current, x, y)
+  if id == "" { return Event { kind: "none", id: "", screen: current } }
+  Event { kind: "press", id: id, screen: focus(current, id) }
+}
+
+# ---- Sandbox words: paths and asset names ----
+# The host sandbox already refuses absolute, drive, UNC,
+# backslash, .. and symlink paths (ADR 0026). These words
+# let a program check a name before asking, with the same
+# rules stated plainly. They grant nothing: allow files
+# and the user's agreement still decide. No network word
+# exists here or anywhere in the stdlib.
+public function safe_path(path: Text) -> Result<Text, Text> {
+  if path == "" { return failure("a path cannot be empty") }
+  if length(path) > 240 { return failure("a path is at most 240 characters") }
+  if starts_with(path, "/") { return failure("a path cannot start with /") }
+  if contains(path, "\\") { return failure("a path uses / between folders, not backslash") }
+  if contains(path, ":") { return failure("a path cannot contain a drive or colon") }
+  if contains(path, "\n") or contains(path, "\r") { return failure("a path cannot contain a new line") }
+  for each part in split(path, "/") {
+    if part == "" { return failure("a path cannot have an empty folder name") }
+    if part == ".." { return failure("a path cannot go up with ..") }
+    if part == "." { return failure("a path cannot contain a . folder") }
+    if starts_with(part, ".") { return failure("a path cannot name a hidden file") }
+  }
+  success(path)
+}
+public function is_safe_path(path: Text) -> Bool {
+  match safe_path(path) {
+    success(ok) => true
+    failure(problem) => false
+  }
+}
+# An asset name: a safe path whose last part is a plain
+# file name with a known kind of ending, so a manifest
+# cannot smuggle an executable or a script past review.
+public function safe_asset_name(path: Text) -> Result<Text, Text> {
+  define checked = try safe_path(path)
+  define kinds = [".png", ".jpg", ".jpeg", ".gif", ".wav", ".mp3", ".ogg", ".txt", ".md", ".json", ".tc", ".ttf", ".otf"]
+  for each kind in kinds {
+    if ends_with(lower(checked), kind) { return success(checked) }
+  }
+  failure("an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf")
+}

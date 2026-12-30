@@ -1,0 +1,140 @@
+# Testing words (1.15.0, Phase 6): check a program's
+# behaviour in TangoCode itself, with no Rust harness.
+#
+#   use stdlib testing
+#   change suite = testing.suite("adding")
+#   suite = testing.expect_int(suite, "two plus two", 2 + 2, 4)
+#   show(testing.report(suite))
+#   show(testing.all_passed(suite))
+#
+# A suite is a plain value: every check returns the suite
+# with that result added, so nothing hides in the module
+# and the same checks always give the same report. At most
+# 1000 checks per suite; beyond that a check is recorded
+# as a failure saying so, never silently dropped. Names
+# are kept to 80 characters in the report.
+public record Check {
+  name: Text
+  passed: Bool
+  detail: Text
+}
+public record Suite {
+  name: Text
+  checks: List<Check>
+}
+public function suite(name: Text) -> Suite {
+  Suite { name: name, checks: [] }
+}
+function count_checks(items: List<Check>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+function short_name(name: Text) -> Text {
+  if length(name) > 80 { return "a check with a very long name" }
+  if name == "" { return "an unnamed check" }
+  name
+}
+# The one door every check goes through.
+public function check(current: Suite, name: Text, passed: Bool, detail: Text) -> Suite {
+  if count_checks(current.checks) >= 1000 {
+    return Suite {
+      name: current.name,
+      checks: append(current.checks, Check {
+        name: short_name(name), passed: false,
+        detail: "a suite holds at most 1000 checks"
+      })
+    }
+  }
+  Suite {
+    name: current.name,
+    checks: append(current.checks, Check {
+      name: short_name(name), passed: passed, detail: detail
+    })
+  }
+}
+public function expect_true(current: Suite, name: Text, value: Bool) -> Suite {
+  check(current, name, value, "expected true, got {value}")
+}
+public function expect_false(current: Suite, name: Text, value: Bool) -> Suite {
+  check(current, name, not value, "expected false, got {value}")
+}
+public function expect_int(current: Suite, name: Text, got: Int, wanted: Int) -> Suite {
+  check(current, name, got == wanted, "expected {wanted}, got {got}")
+}
+public function expect_text(current: Suite, name: Text, got: Text, wanted: Text) -> Suite {
+  check(current, name, got == wanted, "expected {wanted}, got {got}")
+}
+# Floats are compared within a tolerance you state, so a
+# test never pretends binary floating point is exact.
+public function expect_float_near(current: Suite, name: Text, got: Float64, wanted: Float64, tolerance: Float64) -> Suite {
+  if tolerance < Float64(0) {
+    return check(current, name, false, "a tolerance cannot be below zero")
+  }
+  define apart = got - wanted
+  change size = apart
+  if size < Float64(0) { size = -size }
+  check(current, name, size <= tolerance, "expected {wanted} within {tolerance}, got {got}")
+}
+public function expect_contains(current: Suite, name: Text, whole: Text, part: Text) -> Suite {
+  check(current, name, contains(whole, part), "expected to contain {part}, got {whole}")
+}
+public function expect_starts_with(current: Suite, name: Text, whole: Text, beginning: Text) -> Suite {
+  check(current, name, starts_with(whole, beginning), "expected to start with {beginning}, got {whole}")
+}
+# Result and Option shapes, for words that can fail.
+public function expect_success_int(current: Suite, name: Text, got: Result<Int, Text>, wanted: Int) -> Suite {
+  match got {
+    success(value) => expect_int(current, name, value, wanted)
+    failure(problem) => check(current, name, false, "expected success {wanted}, got failure: {problem}")
+  }
+}
+public function expect_failure(current: Suite, name: Text, got: Result<Int, Text>, wanted_problem: Text) -> Suite {
+  match got {
+    success(value) => check(current, name, false, "expected failure, got success {value}")
+    failure(problem) => expect_text(current, name, problem, wanted_problem)
+  }
+}
+public function expect_some_int(current: Suite, name: Text, got: Option<Int>, wanted: Int) -> Suite {
+  match got {
+    some(value) => expect_int(current, name, value, wanted)
+    none => check(current, name, false, "expected some {wanted}, got none")
+  }
+}
+public function expect_none_int(current: Suite, name: Text, got: Option<Int>) -> Suite {
+  match got {
+    some(value) => check(current, name, false, "expected none, got some {value}")
+    none => check(current, name, true, "none as expected")
+  }
+}
+public function passed_count(current: Suite) -> Int {
+  change total = 0
+  for each item in current.checks { if item.passed { total = total + 1 } }
+  total
+}
+public function failed_count(current: Suite) -> Int {
+  count_checks(current.checks) - passed_count(current)
+}
+public function all_passed(current: Suite) -> Bool {
+  count_checks(current.checks) > 0 and failed_count(current) == 0
+}
+# One line per failure, then the summary. A passing suite
+# is one line. The summary wording is stable, so a report
+# can be compared word for word in another test.
+public function report(current: Suite) -> Text {
+  change out = ""
+  for each item in current.checks {
+    if not item.passed {
+      out = out + "FAIL {item.name}: {item.detail}\n"
+    }
+  }
+  define passed = passed_count(current)
+  define total = count_checks(current.checks)
+  out + "{current.name}: {passed} of {total} checks passed"
+}
+# Just the summary line, for a status display.
+public function summary(current: Suite) -> Text {
+  define passed = passed_count(current)
+  define total = count_checks(current.checks)
+  "{current.name}: {passed} of {total} checks passed"
+}

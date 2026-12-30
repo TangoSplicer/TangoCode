@@ -1113,3 +1113,301 @@ public function replay(bodies: List<Body>, gravity: Vec2, step_seconds: Float64,
     steps: steps
   })
 }
+
+# ---- Joints, springs, continuous collision, sleeping, islands (1.15.0) ----
+# Constraints are pure values over body indices. Solving is
+# position projection (move bodies back to the constraint),
+# repeated a capped number of passes: deterministic, same
+# inputs same outputs, and a failure is a plain sentence,
+# never a silent truncation. Caps: 128 bodies (as step_world),
+# 256 joints, 1 to 32 solver passes.
+public record Joint {
+  first: Int
+  second: Int
+  rest_length: Float64
+  stiffness: Float64
+}
+# A distance joint: keep two bodies rest_length apart.
+# stiffness 0 does nothing, 1 fully corrects each pass;
+# values outside 0 to 1 are clamped into it.
+public function joint(first: Int, second: Int, rest_length: Float64, stiffness: Float64) -> Result<Joint, Text> {
+  if first < 0 or second < 0 {
+    return failure("a joint joins body numbers from zero upwards")
+  }
+  if first == second {
+    return failure("a joint needs two different bodies")
+  }
+  if rest_length < Float64(0) {
+    return failure("a joint rest length cannot be below zero")
+  }
+  success(Joint { first: first, second: second, rest_length: rest_length, stiffness: clamp_float(stiffness, Float64(0), Float64(1)) })
+}
+# A spring joint is a distance joint plus the spring force
+# words below; spring_joint names that intent at the call.
+public function spring_joint(first: Int, second: Int, rest_length: Float64, stiffness: Float64) -> Result<Joint, Text> {
+  joint(first, second, rest_length, stiffness)
+}
+function count_ints(items: List<Int>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+function count_joints(items: List<Joint>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+# One projection pass over every joint, in list order.
+# Bodies move by inverse mass, so a heavy body barely
+# shifts and a light one does most of the travelling.
+public function solve_joints(bodies: List<Body>, joints: List<Joint>, passes: Int) -> Result<List<Body>, Text> {
+  define total = count_bodies(bodies)
+  if total > 128 { return failure("a physics world holds at most 128 bodies") }
+  if count_joints(joints) > 256 { return failure("a physics world holds at most 256 joints") }
+  if passes < 1 or passes > 32 { return failure("joint solving runs from 1 to 32 passes") }
+  for each link in joints {
+    if link.first >= total or link.second >= total {
+      return failure("a joint names a body that is not in the world")
+    }
+    if link.rest_length < Float64(0) {
+      return failure("a joint rest length cannot be below zero")
+    }
+  }
+  change current = bodies
+  change pass = 0
+  while pass < passes {
+    for each link in joints {
+      define a = current[link.first]
+      define b = current[link.second]
+      if a.mass <= Float64(0) or b.mass <= Float64(0) {
+        return failure("a body needs a mass above zero")
+      }
+      define offset = sub(b.position, a.position)
+      define gap = length(offset)
+      change normal = vec2(Float64(1), Float64(0))
+      if gap > Float64(0) { normal = scale(offset, Float64(1) / gap) }
+      define stiff = clamp_float(link.stiffness, Float64(0), Float64(1))
+      define error = (gap - link.rest_length) * stiff
+      define inverse_a = Float64(1) / a.mass
+      define inverse_b = Float64(1) / b.mass
+      define inverse_total = inverse_a + inverse_b
+      current[link.first] = Body {
+        position: add(a.position, scale(normal, error * inverse_a / inverse_total)),
+        velocity: a.velocity, angle: a.angle, spin: a.spin,
+        mass: a.mass, radius: a.radius, surface: a.surface
+      }
+      current[link.second] = Body {
+        position: sub(b.position, scale(normal, error * inverse_b / inverse_total)),
+        velocity: b.velocity, angle: b.angle, spin: b.spin,
+        mass: b.mass, radius: b.radius, surface: b.surface
+      }
+    }
+    pass = pass + 1
+  }
+  success(current)
+}
+# How far a joint is from its rest length right now
+# (0 is exact; positive is stretched).
+public function joint_error(bodies: List<Body>, link: Joint) -> Result<Float64, Text> {
+  define total = count_bodies(bodies)
+  if link.first < 0 or link.second < 0 or link.first >= total or link.second >= total {
+    return failure("a joint names a body that is not in the world")
+  }
+  success(distance(bodies[link.first].position, bodies[link.second].position) - link.rest_length)
+}
+# Spring force between two bodies (Hooke + damping along
+# the line joining them), as the force on the first body;
+# the second feels the opposite. Coincident bodies: zero.
+public function spring_between(a: Body, b: Body, stiffness: Float64, damping: Float64, rest_length: Float64) -> Vec2 {
+  define offset = sub(b.position, a.position)
+  define gap = length(offset)
+  if gap == Float64(0) { return zero() }
+  define normal = scale(offset, Float64(1) / gap)
+  define stretch = gap - rest_length
+  define closing = dot(sub(b.velocity, a.velocity), normal)
+  scale(normal, stiffness * stretch + damping * closing)
+}
+
+# Continuous collision: a circle swept along movement
+# (a displacement, not a velocity) against a rectangle.
+# The rectangle grows by the radius and the centre becomes
+# a ray, so a fast circle cannot tunnel through a thin
+# wall between steps. time is the fraction of the movement
+# at first touch, 0 to 1; point is the centre there;
+# normal points out of the rectangle face touched.
+public record SweepHit {
+  time: Float64
+  point: Vec2
+  normal: Vec2
+}
+public function swept_circle_rect(circle: Circle, movement: Vec2, area: Rect) -> Result<Option<SweepHit>, Text> {
+  if circle.radius < Float64(0) { return failure("a circle radius cannot be below zero") }
+  if area.width < Float64(0) or area.height < Float64(0) {
+    return failure("a rectangle size cannot be below zero")
+  }
+  define grown = Rect {
+    x: area.x - circle.radius, y: area.y - circle.radius,
+    width: area.width + circle.radius * Float64(2),
+    height: area.height + circle.radius * Float64(2)
+  }
+  if point_in_rect(circle.centre, grown) {
+    define already: Result<Option<SweepHit>, Text> = success(some(SweepHit { time: Float64(0), point: circle.centre, normal: vec2(Float64(0), Float64(1)) }))
+    return already
+  }
+  match ray_rect(circle.centre, movement, grown) {
+    some(hit) => {
+      if hit.distance > Float64(1) {
+        define too_far: Result<Option<SweepHit>, Text> = success(none)
+        return too_far
+      }
+      define touched: Result<Option<SweepHit>, Text> = success(some(SweepHit {
+        time: hit.distance,
+        point: add(circle.centre, scale(movement, hit.distance)),
+        normal: hit.normal
+      }))
+      return touched
+    }
+    none => {
+      define missed: Result<Option<SweepHit>, Text> = success(none)
+      return missed
+    }
+  }
+}
+# Move a body by movement, stopping at first touch of a
+# rectangle and bouncing the velocity off that face.
+# Returns the body after the move (hit or not) via SweepStep.
+public record SweepStep {
+  body: Body
+  hit: Bool
+  time: Float64
+}
+public function sweep_body_rect(thing: Body, movement: Vec2, area: Rect) -> Result<SweepStep, Text> {
+  define found = try swept_circle_rect(body_circle(thing), movement, area)
+  match found {
+    some(hit) => {
+      define bounced = try bounce_velocity(thing.velocity, hit.normal, thing.surface.restitution)
+      return success(SweepStep {
+        body: Body {
+          position: hit.point, velocity: bounced, angle: thing.angle,
+          spin: thing.spin, mass: thing.mass, radius: thing.radius,
+          surface: thing.surface
+        },
+        hit: true, time: hit.time
+      })
+    }
+    none => { return success(SweepStep {
+      body: Body {
+        position: add(thing.position, movement), velocity: thing.velocity,
+        angle: thing.angle, spin: thing.spin, mass: thing.mass,
+        radius: thing.radius, surface: thing.surface
+      },
+      hit: false, time: Float64(1)
+    }) }
+  }
+}
+
+# Sleeping bodies: a body slower than a threshold for
+# enough still steps can sleep; sleeping bodies skip
+# integration in step_sleeping_world until woken. Sleep
+# state is a plain record the caller keeps per body, so
+# nothing hides inside the module.
+public record SleepState {
+  asleep: Bool
+  still_steps: Int
+}
+public function sleep_new() -> SleepState { SleepState { asleep: false, still_steps: 0 } }
+public function sleep_wake(state: SleepState) -> SleepState { sleep_new() }
+# Advance one body's sleep state. threshold is a speed;
+# needed is still steps before sleeping (1 to 10000).
+public function sleep_step(state: SleepState, thing: Body, threshold: Float64, needed: Int) -> Result<SleepState, Text> {
+  if threshold < Float64(0) { return failure("a sleep speed threshold cannot be below zero") }
+  if needed < 1 or needed > 10000 { return failure("sleeping needs from 1 to 10000 still steps") }
+  if state.asleep { return success(state) }
+  if length(thing.velocity) <= threshold and absolute(thing.spin) <= threshold {
+    define still = state.still_steps + 1
+    if still >= needed { return success(SleepState { asleep: true, still_steps: still }) }
+    return success(SleepState { asleep: false, still_steps: still })
+  }
+  success(sleep_new())
+}
+function count_sleeps(items: List<SleepState>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+# World step where asleep bodies are left exactly as they
+# are (no gravity, no drift) and awake bodies step as in
+# step_world, then collide with everything. One sleep
+# state per body, same order, or a plain failure.
+public function step_sleeping_world(bodies: List<Body>, states: List<SleepState>, gravity: Vec2, step_seconds: Float64, has_floor: Bool, floor_y: Float64) -> Result<List<Body>, Text> {
+  define total = count_bodies(bodies)
+  if count_sleeps(states) != total {
+    return failure("every body needs exactly one sleep state")
+  }
+  define moved = try step_world(bodies, gravity, step_seconds, has_floor, floor_y)
+  change out: List<Body> = []
+  change i = 0
+  while i < total {
+    if states[i].asleep { out = append(out, bodies[i]) } else { out = append(out, moved[i]) }
+    i = i + 1
+  }
+  success(out)
+}
+
+# Islands: groups of bodies joined by joints or touching
+# each other, so a solver (or a sleeper) can treat each
+# group on its own. island_of gives one island number per
+# body, numbered from 0 in first-seen order: deterministic.
+public function island_of(bodies: List<Body>, joints: List<Joint>) -> Result<List<Int>, Text> {
+  define total = count_bodies(bodies)
+  if total > 128 { return failure("a physics world holds at most 128 bodies") }
+  if count_joints(joints) > 256 { return failure("a physics world holds at most 256 joints") }
+  for each link in joints {
+    if link.first < 0 or link.second < 0 or link.first >= total or link.second >= total {
+      return failure("a joint names a body that is not in the world")
+    }
+  }
+  change island: List<Int> = []
+  change i = 0
+  while i < total { island = append(island, 0 - 1); i = i + 1 }
+  change next_island = 0
+  change first_body = 0
+  while first_body < total {
+    if island[first_body] < 0 {
+      # Flood fill from first_body over joints and touching pairs.
+      island[first_body] = next_island
+      change queue: List<Int> = [first_body]
+      change head = 0
+      while head < count_ints(queue) {
+        define here = queue[head]
+        head = head + 1
+        for each link in joints {
+          change other = 0 - 1
+          if link.first == here { other = link.second }
+          if link.second == here { other = link.first }
+          if other >= 0 and island[other] < 0 {
+            island[other] = next_island
+            queue = append(queue, other)
+          }
+        }
+        change j = 0
+        while j < total {
+          if island[j] < 0 and circles_overlap(body_circle(bodies[here]), body_circle(bodies[j])) {
+            island[j] = next_island
+            queue = append(queue, j)
+          }
+          j = j + 1
+        }
+      }
+      next_island = next_island + 1
+    }
+    first_body = first_body + 1
+  }
+  success(island)
+}
+public function island_count(bodies: List<Body>, joints: List<Joint>) -> Result<Int, Text> {
+  define island = try island_of(bodies, joints)
+  change best = 0 - 1
+  for each number in island { if number > best { best = number } }
+  success(best + 1)
+}

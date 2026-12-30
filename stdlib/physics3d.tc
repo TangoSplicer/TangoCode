@@ -1,0 +1,382 @@
+# 3D physics words (1.15.0): vectors, a 4x4 matrix,
+# rigid spheres under gravity bouncing on a plane and
+# off each other, and perspective projection down to the
+# 2D draw commands the shell already draws. Pure and
+# deterministic: same bodies, same step, same picture.
+#
+#   use stdlib physics3d
+#   define ball = physics3d.sphere(
+#     physics3d.vec3(Float64(0), Float64(5), Float64(10)),
+#     physics3d.zero3(), Float64(1), Float64(1))
+#   show(physics3d.draw_spheres([ball], "red"))
+#
+# Convention: y up, z away from the viewer (bigger z is
+# farther and draws smaller), x right. The ground plane
+# is y = 0 unless a word takes floor_y. Caps: 64 spheres
+# in a world step, step above 0 and at most 1 second.
+public record Vec3 {
+  x: Float64
+  y: Float64
+  z: Float64
+}
+public function vec3(x: Float64, y: Float64, z: Float64) -> Vec3 {
+  Vec3 { x: x, y: y, z: z }
+}
+public function zero3() -> Vec3 { vec3(Float64(0), Float64(0), Float64(0)) }
+public function earth_gravity3() -> Vec3 {
+  vec3(Float64(0), -Float64(981) / Float64(100), Float64(0))
+}
+public function add3(a: Vec3, b: Vec3) -> Vec3 {
+  vec3(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+public function sub3(a: Vec3, b: Vec3) -> Vec3 {
+  vec3(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+public function scale3(a: Vec3, amount: Float64) -> Vec3 {
+  vec3(a.x * amount, a.y * amount, a.z * amount)
+}
+public function dot3(a: Vec3, b: Vec3) -> Float64 {
+  a.x * b.x + a.y * b.y + a.z * b.z
+}
+public function cross3(a: Vec3, b: Vec3) -> Vec3 {
+  vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+public function length3(a: Vec3) -> Float64 {
+  match square_root(dot3(a, a)) {
+    success(value) => value
+    failure(problem) => Float64(0)
+  }
+}
+public function normalise3(a: Vec3) -> Result<Vec3, Text> {
+  define size = length3(a)
+  if size == Float64(0) {
+    return failure("a zero vector has no direction to normalise")
+  }
+  success(scale3(a, Float64(1) / size))
+}
+# A 4x4 matrix as sixteen numbers in row order:
+# m00 m01 m02 m03 / m10 ... / m20 ... / m30 ...
+# apply_mat4 treats the point as (x, y, z, 1).
+public record Mat4 {
+  m00: Float64
+  m01: Float64
+  m02: Float64
+  m03: Float64
+  m10: Float64
+  m11: Float64
+  m12: Float64
+  m13: Float64
+  m20: Float64
+  m21: Float64
+  m22: Float64
+  m23: Float64
+  m30: Float64
+  m31: Float64
+  m32: Float64
+  m33: Float64
+}
+public function identity4() -> Mat4 {
+  Mat4 {
+    m00: Float64(1), m01: Float64(0), m02: Float64(0), m03: Float64(0),
+    m10: Float64(0), m11: Float64(1), m12: Float64(0), m13: Float64(0),
+    m20: Float64(0), m21: Float64(0), m22: Float64(1), m23: Float64(0),
+    m30: Float64(0), m31: Float64(0), m32: Float64(0), m33: Float64(1)
+  }
+}
+public function translation4(move: Vec3) -> Mat4 {
+  Mat4 {
+    m00: Float64(1), m01: Float64(0), m02: Float64(0), m03: move.x,
+    m10: Float64(0), m11: Float64(1), m12: Float64(0), m13: move.y,
+    m20: Float64(0), m21: Float64(0), m22: Float64(1), m23: move.z,
+    m30: Float64(0), m31: Float64(0), m32: Float64(0), m33: Float64(1)
+  }
+}
+public function scale4(amount: Vec3) -> Mat4 {
+  Mat4 {
+    m00: amount.x, m01: Float64(0), m02: Float64(0), m03: Float64(0),
+    m10: Float64(0), m11: amount.y, m12: Float64(0), m13: Float64(0),
+    m20: Float64(0), m21: Float64(0), m22: amount.z, m23: Float64(0),
+    m30: Float64(0), m31: Float64(0), m32: Float64(0), m33: Float64(1)
+  }
+}
+# Turn around the y axis (yaw) and x axis (pitch).
+public function rotation_y4(angle: Angle) -> Mat4 {
+  define c = cos(angle)
+  define s = sin(angle)
+  Mat4 {
+    m00: c, m01: Float64(0), m02: s, m03: Float64(0),
+    m10: Float64(0), m11: Float64(1), m12: Float64(0), m13: Float64(0),
+    m20: -s, m21: Float64(0), m22: c, m23: Float64(0),
+    m30: Float64(0), m31: Float64(0), m32: Float64(0), m33: Float64(1)
+  }
+}
+public function rotation_x4(angle: Angle) -> Mat4 {
+  define c = cos(angle)
+  define s = sin(angle)
+  Mat4 {
+    m00: Float64(1), m01: Float64(0), m02: Float64(0), m03: Float64(0),
+    m10: Float64(0), m11: c, m12: -s, m13: Float64(0),
+    m20: Float64(0), m21: s, m22: c, m23: Float64(0),
+    m30: Float64(0), m31: Float64(0), m32: Float64(0), m33: Float64(1)
+  }
+}
+public function apply_mat4(matrix: Mat4, point: Vec3) -> Vec3 {
+  vec3(
+    matrix.m00 * point.x + matrix.m01 * point.y + matrix.m02 * point.z + matrix.m03,
+    matrix.m10 * point.x + matrix.m11 * point.y + matrix.m12 * point.z + matrix.m13,
+    matrix.m20 * point.x + matrix.m21 * point.y + matrix.m22 * point.z + matrix.m23)
+}
+# multiply4(a, b) applies b first, then a.
+public function multiply4(a: Mat4, b: Mat4) -> Mat4 {
+  Mat4 {
+    m00: a.m00 * b.m00 + a.m01 * b.m10 + a.m02 * b.m20 + a.m03 * b.m30,
+    m01: a.m00 * b.m01 + a.m01 * b.m11 + a.m02 * b.m21 + a.m03 * b.m31,
+    m02: a.m00 * b.m02 + a.m01 * b.m12 + a.m02 * b.m22 + a.m03 * b.m32,
+    m03: a.m00 * b.m03 + a.m01 * b.m13 + a.m02 * b.m23 + a.m03 * b.m33,
+    m10: a.m10 * b.m00 + a.m11 * b.m10 + a.m12 * b.m20 + a.m13 * b.m30,
+    m11: a.m10 * b.m01 + a.m11 * b.m11 + a.m12 * b.m21 + a.m13 * b.m31,
+    m12: a.m10 * b.m02 + a.m11 * b.m12 + a.m12 * b.m22 + a.m13 * b.m32,
+    m13: a.m10 * b.m03 + a.m11 * b.m13 + a.m12 * b.m23 + a.m13 * b.m33,
+    m20: a.m20 * b.m00 + a.m21 * b.m10 + a.m22 * b.m20 + a.m23 * b.m30,
+    m21: a.m20 * b.m01 + a.m21 * b.m11 + a.m22 * b.m21 + a.m23 * b.m31,
+    m22: a.m20 * b.m02 + a.m21 * b.m12 + a.m22 * b.m22 + a.m23 * b.m32,
+    m23: a.m20 * b.m03 + a.m21 * b.m13 + a.m22 * b.m23 + a.m23 * b.m33,
+    m30: a.m30 * b.m00 + a.m31 * b.m10 + a.m32 * b.m20 + a.m33 * b.m30,
+    m31: a.m30 * b.m01 + a.m31 * b.m11 + a.m32 * b.m21 + a.m33 * b.m31,
+    m32: a.m30 * b.m02 + a.m31 * b.m12 + a.m32 * b.m22 + a.m33 * b.m32,
+    m33: a.m30 * b.m03 + a.m31 * b.m13 + a.m32 * b.m23 + a.m33 * b.m33
+  }
+}
+
+# A rigid sphere. restitution is bounciness 0 to 1,
+# clamped. Build through sphere() for plain failures.
+public record Sphere {
+  position: Vec3
+  velocity: Vec3
+  radius: Float64
+  mass: Float64
+  restitution: Float64
+}
+public function sphere(position: Vec3, velocity: Vec3, radius: Float64, mass: Float64) -> Result<Sphere, Text> {
+  if radius < Float64(0) { return failure("a sphere radius cannot be below zero") }
+  if mass <= Float64(0) { return failure("a sphere needs a mass above zero") }
+  success(Sphere { position: position, velocity: velocity, radius: radius, mass: mass, restitution: Float64(3) / Float64(4) })
+}
+public function sphere_bouncy(position: Vec3, velocity: Vec3, radius: Float64, mass: Float64, restitution: Float64) -> Result<Sphere, Text> {
+  define made = try sphere(position, velocity, radius, mass)
+  change bounce = restitution
+  if bounce < Float64(0) { bounce = Float64(0) }
+  if bounce > Float64(1) { bounce = Float64(1) }
+  success(Sphere { position: made.position, velocity: made.velocity, radius: made.radius, mass: made.mass, restitution: bounce })
+}
+# One gravity step, then the floor plane: sink below it
+# and the sphere is put back on it, downward speed
+# bounced; a slow bounce settles to rest on the plane.
+public function step_sphere(thing: Sphere, gravity: Vec3, step_seconds: Float64, floor_y: Float64) -> Result<Sphere, Text> {
+  if thing.mass <= Float64(0) { return failure("a sphere needs a mass above zero") }
+  if step_seconds <= Float64(0) or step_seconds > Float64(1) {
+    return failure("a physics step is above zero and at most one second")
+  }
+  define velocity = add3(thing.velocity, scale3(gravity, step_seconds))
+  define position = add3(thing.position, scale3(velocity, step_seconds))
+  if position.y - thing.radius >= floor_y {
+    return success(Sphere { position: position, velocity: velocity, radius: thing.radius, mass: thing.mass, restitution: thing.restitution })
+  }
+  change bounce_y = velocity.y
+  if bounce_y < Float64(0) { bounce_y = -bounce_y * thing.restitution }
+  if bounce_y < Float64(1) / Float64(2) { bounce_y = Float64(0) }
+  success(Sphere {
+    position: vec3(position.x, floor_y + thing.radius, position.z),
+    velocity: vec3(velocity.x, bounce_y, velocity.z),
+    radius: thing.radius, mass: thing.mass, restitution: thing.restitution
+  })
+}
+public record SpherePair {
+  first: Sphere
+  second: Sphere
+  hit: Bool
+}
+# Two spheres collide: separate by inverse mass, exchange
+# a normal impulse by combined restitution. Apart or
+# already separating is hit=false / hit=true unchanged
+# apart from separation, as in 2D collide_bodies.
+public function collide_spheres(a: Sphere, b: Sphere) -> Result<SpherePair, Text> {
+  if a.mass <= Float64(0) or b.mass <= Float64(0) {
+    return failure("a sphere needs a mass above zero")
+  }
+  define offset = sub3(b.position, a.position)
+  define reach = a.radius + b.radius
+  if dot3(offset, offset) > reach * reach {
+    return success(SpherePair { first: a, second: b, hit: false })
+  }
+  change normal = vec3(Float64(1), Float64(0), Float64(0))
+  define gap = length3(offset)
+  if gap > Float64(0) { normal = scale3(offset, Float64(1) / gap) }
+  define inverse_a = Float64(1) / a.mass
+  define inverse_b = Float64(1) / b.mass
+  define inverse_total = inverse_a + inverse_b
+  define overlap = reach - gap
+  change first = a
+  change second = b
+  if overlap > Float64(0) {
+    first = Sphere {
+      position: sub3(a.position, scale3(normal, overlap * inverse_a / inverse_total)),
+      velocity: a.velocity, radius: a.radius, mass: a.mass, restitution: a.restitution
+    }
+    second = Sphere {
+      position: add3(b.position, scale3(normal, overlap * inverse_b / inverse_total)),
+      velocity: b.velocity, radius: b.radius, mass: b.mass, restitution: b.restitution
+    }
+  }
+  define closing = dot3(sub3(second.velocity, first.velocity), normal)
+  if closing >= Float64(0) {
+    return success(SpherePair { first: first, second: second, hit: true })
+  }
+  define bounce = (a.restitution + b.restitution) / Float64(2)
+  define impulse_size = -(Float64(1) + bounce) * closing / inverse_total
+  define impulse = scale3(normal, impulse_size)
+  success(SpherePair {
+    first: Sphere {
+      position: first.position,
+      velocity: sub3(first.velocity, scale3(impulse, inverse_a)),
+      radius: first.radius, mass: first.mass, restitution: first.restitution
+    },
+    second: Sphere {
+      position: second.position,
+      velocity: add3(second.velocity, scale3(impulse, inverse_b)),
+      radius: second.radius, mass: second.mass, restitution: second.restitution
+    },
+    hit: true
+  })
+}
+function count_spheres(items: List<Sphere>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+# Whole world: gravity+floor for each, then every pair
+# in index order. At most 64 spheres.
+public function step_world3(spheres: List<Sphere>, gravity: Vec3, step_seconds: Float64, floor_y: Float64) -> Result<List<Sphere>, Text> {
+  define total = count_spheres(spheres)
+  if total > 64 { return failure("a 3D world holds at most 64 spheres") }
+  change moved: List<Sphere> = []
+  for each thing in spheres {
+    moved = append(moved, try step_sphere(thing, gravity, step_seconds, floor_y))
+  }
+  change i = 0
+  while i < total {
+    change j = i + 1
+    while j < total {
+      define pair = try collide_spheres(moved[i], moved[j])
+      moved[i] = pair.first
+      moved[j] = pair.second
+      j = j + 1
+    }
+    i = i + 1
+  }
+  success(moved)
+}
+
+# Perspective projection to the 360x480 canvas. The
+# camera sits at (0, 2, 0) looking along +z; focal is
+# in pixels. A point at or behind the camera (z at most
+# 0 after the near offset) gives none, never a mirrored
+# ghost. Screen y grows downwards, world y up.
+public record Projected {
+  x: Int
+  y: Int
+  radius: Int
+  depth: Float64
+}
+public function project(point: Vec3, radius: Float64, focal: Float64) -> Option<Projected> {
+  if focal <= Float64(0) { return none }
+  if point.z <= Float64(1) / Float64(10) { return none }
+  define scale = focal / point.z
+  define screen_x = Float64(180) + point.x * scale
+  define screen_y = Float64(300) - (point.y - Float64(2)) * scale
+  change drawn_radius = Int(round(radius * scale))
+  if drawn_radius < 1 { drawn_radius = 1 }
+  if drawn_radius > 240 { drawn_radius = 240 }
+  some(Projected {
+    x: Int(round(screen_x)), y: Int(round(screen_y)),
+    radius: drawn_radius, depth: point.z
+  })
+}
+function safe_colour(colour: Text) -> Text {
+  if colour == "black" or colour == "white" or colour == "red" or colour == "orange" or colour == "yellow" or colour == "green" or colour == "blue" or colour == "purple" or colour == "gray" {
+    return colour
+  }
+  "gray"
+}
+# Draw spheres far-to-near (painter's order) as shell
+# circle commands, one colour, focal 220. Spheres
+# behind the camera are skipped. At most 64 drawn;
+# extra spheres are ignored here because step_world3
+# already refuses a bigger world plainly.
+public function draw_spheres(spheres: List<Sphere>, colour: Text) -> Text {
+  draw_spheres_colours(spheres, [colour])
+}
+# Same, cycling a colour list by sphere index.
+public function draw_spheres_colours(spheres: List<Sphere>, colours: List<Text>) -> Text {
+  change order: List<Int> = []
+  change i = 0
+  while i < length(spheres) and i < 64 {
+    order = append(order, i)
+    i = i + 1
+  }
+  # Insertion sort by depth, farthest first, ties by index.
+  change a = 1
+  while a < length(order) {
+    define key = order[a]
+    change b = a - 1
+    while b >= 0 and (spheres[order[b]].position.z < spheres[key].position.z or
+        (spheres[order[b]].position.z == spheres[key].position.z and order[b] > key)) {
+      order[b + 1] = order[b]
+      b = b - 1
+    }
+    order[b + 1] = key
+    a = a + 1
+  }
+  change out = ""
+  for each index in order {
+    define thing = spheres[index]
+    match project(thing.position, thing.radius, Float64(220)) {
+      some(seen) => {
+        change picked = "gray"
+        if length(colours) > 0 { picked = safe_colour(colours[index % length(colours)]) }
+        if out != "" { out = out + ";" }
+        out = out + "circle {seen.x} {seen.y} {seen.radius} {picked}"
+        # A small white highlight up-left sells the sphere.
+        change shine = div_floor(seen.radius, 4)
+        if shine < 1 { shine = 1 }
+        out = out + ";circle {seen.x - shine} {seen.y - shine} {shine} white"
+      }
+      none => { }
+    }
+  }
+  if out == "" { return "text 10 40 white nothing in view" }
+  out
+}
+function div_floor(value: Int, by: Int) -> Int {
+  change quotient = Int((value - value % by) / by)
+  if value % by != 0 and (value < 0) != (by < 0) { quotient = quotient - 1 }
+  quotient
+}
+# A ground grid in perspective: lines across the floor
+# plane from near to far, as rect commands 2px tall.
+public function draw_ground(floor_y: Float64) -> Text {
+  change out = ""
+  change row = 0
+  while row < 6 {
+    define z = Float64(4) + Float64(row) * Float64(3)
+    match project(vec3(Float64(0), floor_y, z), Float64(0), Float64(220)) {
+      some(seen) => {
+        if out != "" { out = out + ";" }
+        out = out + "rect 0 {seen.y} 360 2 gray"
+      }
+      none => { }
+    }
+    row = row + 1
+  }
+  out
+}
