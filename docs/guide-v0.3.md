@@ -1,4 +1,4 @@
-# TangoCode Guide v0.3 (from evidence, refreshed 1.13.1 local, 25 Dec 2026)
+# TangoCode Guide v0.3 (from evidence, refreshed 1.15.0 local, 30 Dec 2026)
 
 Supersedes v0.2 planning where built reality differs. The frozen
 rules are `docs/spec/language.md`; decisions are ADRs 0001-0042 (index `docs/decisions/README.md`)
@@ -6,7 +6,7 @@ in `docs/decisions/`; the 1.0 cut line is
 `docs/roadmap-to-1.0.md`. This guide is the short tour, kept
 matching the spec.
 
-## What exists (1.13.1 local; 1.13.0 assert transcription superseded; v1.7.1 tagged Latest 40c390f)
+## What exists (1.15.0 local blast roadmap ADR 0044; v1.7.1 tagged Latest 40c390f)
 
 Since 1.4.0 user programs are parsed, checked and executed by
 TangoCode itself (`tools/runtime.tc`) via a thin Rust host;
@@ -101,3 +101,5 @@ reset; 0.110 spec/guide/equality verify/coverage; 0.111 comment lock/tools/shell
 1.13.0 (25 Dec 2026, local, not pushed/tagged): deep-dive fixes — popup clears on new game both games, consent/delete live file gate no session restart, CI asserts signing fingerprint/package/versionCode and fails with no secrets, runtime prewarm/load cache + startup budget, deep dive inserted into roadmap (deviations/newcomer/3D/Memory Room/action register mapped, nothing dropped). ADR 0042. Jason device test owed after push/CI; v1.7.1 remains tagged Latest. Guide v0.4 (runnable examples/doctests) is Phase 7 roadmap work, not this file yet.
 
 1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
+
+- 1.15.0 (30 Dec 2026, local, not pushed/tagged, ADR 0044): Jason blast-roadmap chunk, all stages: (1) physics joints/springs, continuous swept collision, sleeping bodies, islands in stdlib/physics.tc; (2) Phase 6 stdlib/testing.tc check/expect/report + examples/testing.tc, CLI run/check argument logic in tools/cli.tc run-plan (host carries out plan, malformed = usage), dedupe/bytecode measured note only (frontend 1852 + checker 4112 parity lines beside runtime.tc 10434; no fake compiler); (3) Phase 7 stdlib/gui.tc widgets/layout/events validated + examples/gui.tc, sandbox safe_path/safe_asset_name words, no network; (4) Phase 8 stdlib/assets.tc manifest/hash/version/licence validation + examples/assets.tc (hash is a checksum, not security); (5) 3D stdlib/physics3d.tc Vec3/Mat4, sphere gravity/plane/sphere collision, perspective projection + examples/physics3d.tc, third app Orbitfall (apps/orbitfall/screen.tc, falling/bouncing projected spheres) own shell feature orbitfall + CI third APK tangocode-orbitfall-apk package uk.tangocode.shell.orbitfall label Orbitfall signing assert/versionCode 11500 floor above 11400, startup snapshot shipped (VM start 3.531s source -> 0.821s snapshot; Emberfall/Wordfall snapshots byte-identical). One game per APK, update-over standard unchanged, breadcrumbs keep. Push/CI + Jason device test owed; Memory Room 1.15.0 node owed parent-side (artifact actions unavailable worker); v1.7.1 remains tagged Latest.

@@ -1,4 +1,4 @@
-# Updating the apps over an existing install (standard, 1.14.0)
+# Updating the apps over an existing install (standard, 1.14.0; Orbitfall added 1.15.0)
 
 Jason, 30 Dec 2026: Wordfall 1.13.1 would not update over,
 Emberfall was fine. This is the standard so it stays fixed.
@@ -8,11 +8,11 @@ Emberfall was fine. This is the standard so it stays fixed.
 Android installs an APK over an existing app only when all
 three match the installed app:
 
-| Part | Emberfall | Wordfall |
-|---|---|---|
-| Package | `uk.tangocode.shell` | `uk.tangocode.shell.wordfall` |
-| Signing certificate SHA-256 | `8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c` | same |
-| versionCode | strictly greater than installed | strictly greater than installed |
+| Part | Emberfall | Wordfall | Orbitfall |
+|---|---|---|---|
+| Package | `uk.tangocode.shell` | `uk.tangocode.shell.wordfall` | `uk.tangocode.shell.orbitfall` |
+| Signing certificate SHA-256 | `8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c` | same | same |
+| versionCode | strictly greater than installed | strictly greater than installed | strictly greater than installed |
 
 - Never change a package name or suffix. A new package is a
   new app beside the old one, with its own save folder.
@@ -22,10 +22,10 @@ three match the installed app:
   Back up the keystore and passwords offline — losing them
   ends update-over for every installed copy.
 - versionCode only ever rises: `major*10000 + minor*100 +
-  patch` (1.14.0 = 11400), bumped every shipped build,
+  patch` (1.15.0 = 11500), bumped every shipped build,
   including fix-only builds. Android refuses a downgrade.
 
-## What CI asserts on every APK (both games)
+## What CI asserts on every APK (all three games)
 
 In `.github/workflows/ci.yml`, per game, before upload:
 
@@ -34,8 +34,8 @@ In `.github/workflows/ci.yml`, per game, before upload:
    chars, expected and actual printed with lengths.
 2. `aapt dump badging` package equals that game's package.
 3. APK versionCode equals `shell/android/app/build.gradle`
-   and is above the previous shipped floor (11301 at
-   1.14.0; raise the floor each release).
+   and is above the previous shipped floor (11400 at
+   1.15.0; raise the floor each release).
 
 A green run with these asserts means the APK updates over
 any install carrying the same package and certificate with
