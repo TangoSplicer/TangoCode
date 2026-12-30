@@ -55,36 +55,19 @@ fn main() -> ExitCode {
             }
         }
         [command, rest @ ..] if command == "run" || command == "check" => {
-            let rest: Vec<String> = if rest.is_empty() {
-                vec!["main.tc".to_string()]
-            } else {
-                rest.to_vec()
-            };
-            let rest = &rest[..];
-            let (mut modules, mut text, mut async_pack) = (false, false, false);
-            let mut path = None;
-            let mut i = 0;
-            let mut valid = true;
-            while i < rest.len() {
-                if (rest[i] == "trying" || rest[i] == "--experimental") && i + 1 < rest.len() {
-                    match rest[i + 1].as_str() {
-                        "modules" => modules = true,
-                        "text" => text = true,
-                        "collections" => {}
-                        "async" => async_pack = true,
-                        _ => valid = false,
-                    }
-                    i += 2;
-                } else if path.is_none() {
-                    path = Some(rest[i].as_str());
-                    i += 1;
-                } else {
-                    valid = false;
-                    i += 1;
+            // Argument logic lives in tools/cli.tc (1.15.0
+            // run-plan); the host carries out the plan or
+            // shows usage. A malformed plan is usage.
+            let count = rest.len().to_string();
+            let mut values: Vec<&str> = vec![command.as_str(), count.as_str()];
+            values.extend(rest.iter().map(|arg| arg.as_str()));
+            let lines = cli_lines("run-plan", &values);
+            match lines.first().and_then(|line| parse_run_plan(line)) {
+                Some((plan_command, path, modules, text, async_pack))
+                    if plan_command == *command =>
+                {
+                    run_command(command, &path, modules, text, async_pack)
                 }
-            }
-            match (valid, path) {
-                (true, Some(path)) => run_command(command, path, modules, text, async_pack),
                 _ => {
                     eprint_cli("usage", &[]);
                     ExitCode::from(2)
@@ -96,6 +79,36 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Parse one tools/cli.tc run-plan line:
+/// plan|command|path|modules|text|async (flags 0/1).
+/// The path may itself contain |, so flags split from
+/// the right and the command from the left. Anything
+/// malformed is None, which the caller shows as usage.
+type RunPlan = (String, String, bool, bool, bool);
+
+fn parse_run_plan(line: &str) -> Option<RunPlan> {
+    let rest = line.strip_prefix("plan|")?;
+    let (rest, async_flag) = rest.rsplit_once('|')?;
+    let (rest, text_flag) = rest.rsplit_once('|')?;
+    let (rest, modules_flag) = rest.rsplit_once('|')?;
+    let (command, path) = rest.split_once('|')?;
+    if command != "run" && command != "check" {
+        return None;
+    }
+    let flag = |value: &str| match value {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    Some((
+        command.to_string(),
+        path.to_string(),
+        flag(modules_flag)?,
+        flag(text_flag)?,
+        flag(async_flag)?,
+    ))
 }
 
 fn run_command(command: &str, path: &str, modules: bool, text: bool, async_pack: bool) -> ExitCode {
@@ -572,6 +585,38 @@ fn test_file(path: &str) -> ExitCode {
 mod tests {
     use super::*;
     use tango_syntax::Span;
+
+    #[test]
+    fn run_plan_lines_parse_or_usage() {
+        // Table: valid plans (incl. | in path) and every
+        // malformed shape the host must treat as usage.
+        type PlanCase<'a> = (&'a str, Option<(&'a str, &'a str, bool, bool, bool)>);
+        let cases: &[PlanCase] = &[
+            (
+                "plan|run|main.tc|0|0|0",
+                Some(("run", "main.tc", false, false, false)),
+            ),
+            (
+                "plan|check|a.tc|1|1|1",
+                Some(("check", "a.tc", true, true, true)),
+            ),
+            (
+                "plan|run|odd|name.tc|0|1|0",
+                Some(("run", "odd|name.tc", false, true, false)),
+            ),
+            ("usage", None),
+            ("", None),
+            ("plan|run|main.tc|0|0", None),
+            ("plan|run|main.tc|0|0|2", None),
+            ("plan|dance|main.tc|0|0|0", None),
+            ("plan|runmain.tc|0|0|0", None),
+        ];
+        for (line, wanted) in cases {
+            let got = parse_run_plan(line);
+            let wanted = wanted.map(|(c, p, m, t, a)| (c.to_string(), p.to_string(), m, t, a));
+            assert_eq!(got, wanted, "{line}");
+        }
+    }
 
     #[test]
     fn render_diagnostic_never_panics_on_out_of_range_spans() {
