@@ -44,3 +44,4 @@ Index generated from filenames; each ADR is the record.
 - [0040 save layers and frame speed](0040-save-layers-and-frame-speed.md)
 - [0041 input coalescing and save speed](0041-input-coalescing-and-save-speed.md)
 - [0042 live consent gate signing assert load cache](0042-live-consent-gate-signing-assert-load-cache.md)
+- 0043 update-over standard and startup snapshot (1.14.0, local)
