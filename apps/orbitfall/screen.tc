@@ -1,0 +1,178 @@
+# Orbitfall (1.15.0): third bundled app, one game per
+# APK. Three spheres fall and bounce in 3D (stdlib
+# physics3d), projected to the 2D canvas: farther
+# spheres draw smaller, nearer ones bigger, ground
+# lines converge. Left/Right nudge every sphere,
+# Jump launches them up, drag pulls them sideways.
+# Score counts floor bounces. No save file: the shell
+# consent buttons still work, this game keeps nothing.
+use stdlib physics3d
+change scene = "title"
+change score = 0
+change tick = 0
+change accumulator = 0
+change left_held = false
+change right_held = false
+change message = "Tap Start"
+change spheres: List<physics3d.Sphere> = []
+change was_falling: List<Bool> = [true, true, true]
+define colours: List<Text> = ["red", "yellow", "green"]
+
+function make_spheres() -> List<physics3d.Sphere> {
+  change out: List<physics3d.Sphere> = []
+  match physics3d.sphere_bouncy(physics3d.vec3(Float64(0) - Float64(3), Float64(6), Float64(10)), physics3d.vec3(Float64(1), Float64(0), Float64(0)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
+    success(ball) => { out = append(out, ball) }
+    failure(problem) => { }
+  }
+  match physics3d.sphere_bouncy(physics3d.vec3(Float64(0), Float64(9), Float64(14)), physics3d.vec3(Float64(0) - Float64(1), Float64(0), Float64(1) / Float64(2)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
+    success(ball) => { out = append(out, ball) }
+    failure(problem) => { }
+  }
+  match physics3d.sphere_bouncy(physics3d.vec3(Float64(3), Float64(12), Float64(18)), physics3d.vec3(Float64(1) / Float64(2), Float64(0), Float64(0) - Float64(1) / Float64(2)), Float64(1), Float64(2), Float64(4) / Float64(5)) {
+    success(ball) => { out = append(out, ball) }
+    failure(problem) => { }
+  }
+  out
+}
+function reset_game() -> Unit {
+  spheres = make_spheres()
+  was_falling = [true, true, true]
+  score = 0
+  tick = 0
+  accumulator = 0
+  message = "Bouncing in 3D"
+}
+# Keep spheres in the arena: side walls at x -6 and 6,
+# depth walls at z 6 and 22, reflecting velocity.
+function keep_in_arena(ball: physics3d.Sphere) -> physics3d.Sphere {
+  change x = ball.position.x
+  change z = ball.position.z
+  change vx = ball.velocity.x
+  change vz = ball.velocity.z
+  if x < Float64(0) - Float64(6) { x = Float64(0) - Float64(6); vx = -vx }
+  if x > Float64(6) { x = Float64(6); vx = -vx }
+  if z < Float64(6) { z = Float64(6); vz = -vz }
+  if z > Float64(22) { z = Float64(22); vz = -vz }
+  physics3d.Sphere {
+    position: physics3d.vec3(x, ball.position.y, z),
+    velocity: physics3d.vec3(vx, ball.velocity.y, vz),
+    radius: ball.radius, mass: ball.mass, restitution: ball.restitution
+  }
+}
+function nudge(sideways: Float64, upwards: Float64) -> Unit {
+  change out: List<physics3d.Sphere> = []
+  for each ball in spheres {
+    out = append(out, physics3d.Sphere {
+      position: ball.position,
+      velocity: physics3d.vec3(ball.velocity.x + sideways, ball.velocity.y + upwards, ball.velocity.z),
+      radius: ball.radius, mass: ball.mass, restitution: ball.restitution
+    })
+  }
+  spheres = out
+}
+function step() -> Unit {
+  tick = tick + 1
+  if left_held { nudge(Float64(0) - Float64(1) / Float64(10), Float64(0)) }
+  if right_held { nudge(Float64(1) / Float64(10), Float64(0)) }
+  match physics3d.step_world3(spheres, physics3d.earth_gravity3(), Float64(1) / Float64(60), Float64(0)) {
+    success(next) => {
+      change out: List<physics3d.Sphere> = []
+      change i = 0
+      for each ball in next {
+        define kept = keep_in_arena(ball)
+        # A bounce is falling turning to rising at the floor.
+        if was_falling[i] and kept.velocity.y > Float64(0) and kept.position.y < kept.radius + Float64(1) / Float64(2) {
+          score = score + 1
+        }
+        was_falling[i] = kept.velocity.y < Float64(0)
+        out = append(out, kept)
+        i = i + 1
+      }
+      spheres = out
+    }
+    failure(problem) => { message = problem }
+  }
+}
+function draw() -> Unit {
+  change commands = "clear blue"
+  commands = commands + ";" + physics3d.draw_ground(Float64(0))
+  if length(spheres) > 0 {
+    commands = commands + ";" + physics3d.draw_spheres_colours(spheres, colours)
+  }
+  commands = commands + ";text 10 24 white Score {score} Lives 3"
+  commands = commands + ";text 10 48 white Orbitfall 3D"
+  commands = commands + ";text 10 464 white {message}"
+  if scene == "title" {
+    commands = commands + ";rect 60 180 240 90 black;text 90 220 white Tap Start to bounce"
+  }
+  if scene == "paused" {
+    commands = commands + ";rect 60 180 240 90 black;text 120 220 white Paused"
+  }
+  show("draw:" + commands)
+}
+reset_game()
+scene = "title"
+message = "Tap Start"
+draw()
+function on_tap(label: Text) -> Unit {
+  if label == "start" {
+    reset_game()
+    scene = "playing"
+    draw()
+  } else if label == "pause" {
+    if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
+    draw()
+  } else if label == "down:left" {
+    left_held = true
+  } else if label == "up:left" {
+    left_held = false
+  } else if label == "down:right" {
+    right_held = true
+  } else if label == "up:right" {
+    right_held = false
+  } else if label == "down:jump" {
+    if scene == "playing" {
+      nudge(Float64(0), Float64(4))
+      message = "Launched"
+      draw()
+    }
+  } else if starts_with(label, "drag:") {
+    if scene == "playing" {
+      match parse_int(replace(label, "drag:", "")) {
+        success(x) => {
+          if x < 180 { nudge(Float64(0) - Float64(1) / Float64(2), Float64(0)) }
+          if x > 180 { nudge(Float64(1) / Float64(2), Float64(0)) }
+          draw()
+        }
+        failure(problem) => { }
+      }
+    }
+  } else if label == "frame" or starts_with(label, "frame:") {
+    if scene == "playing" {
+      change elapsed = 16
+      if starts_with(label, "frame:") {
+        match parse_int(replace(label, "frame:", "")) {
+          success(ms) => { elapsed = ms }
+          failure(problem) => { }
+        }
+      }
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      accumulator = accumulator + elapsed
+      change steps = 0
+      while accumulator >= 16 and steps < 5 {
+        step()
+        accumulator = accumulator - 16
+        steps = steps + 1
+      }
+      if steps == 5 { accumulator = 0 }
+      draw()
+    }
+  } else if label == "scores" {
+    message = "Bounces so far {score}"
+    draw()
+  } else if label == "sound" or label == "export" or starts_with(label, "profile:") or starts_with(label, "import:") {
+    message = "Orbitfall keeps no save"
+    draw()
+  }
+}
