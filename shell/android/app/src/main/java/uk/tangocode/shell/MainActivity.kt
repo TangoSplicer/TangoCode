@@ -75,6 +75,24 @@ class MainActivity : AppCompatActivity() {
         // 1.13.0 load cache: parse+check embedded runtime.tc
         // in background while loading page shows.
         try { nativePrewarm() } catch (e: Throwable) { }
+        // 1.14.0: start the native session before WebView
+        // setup so snapshot start overlaps page creation;
+        // the result posts back to the UI thread when ready.
+        val filesDirPath = applicationContext.filesDir.absolutePath
+        worker.execute {
+            val html = try {
+                nativeStart(filesDirPath) ?: errorPage()
+            } catch (e: Throwable) {
+                errorPage()
+            }
+            if (!destroyed) {
+                runOnUiThread {
+                    if (!destroyed) {
+                        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                    }
+                }
+            }
+        }
         webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.addJavascriptInterface(TapBridge(), "Tango")
@@ -89,21 +107,6 @@ class MainActivity : AppCompatActivity() {
                 "<p id=status>Loading $label...</p><p>Tap Start when the game appears.</p>",
             "text/html", "utf-8", null
         )
-        worker.execute {
-            val filesDirPath = applicationContext.filesDir.absolutePath
-            val html = try {
-                nativeStart(filesDirPath) ?: errorPage()
-            } catch (e: Throwable) {
-                errorPage()
-            }
-            if (!destroyed) {
-                runOnUiThread {
-                    if (!destroyed) {
-                        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-                    }
-                }
-            }
-        }
     }
 
     override fun onDestroy() {
