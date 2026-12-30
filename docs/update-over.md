@@ -1,0 +1,62 @@
+# Updating the apps over an existing install (standard, 1.14.0)
+
+Jason, 30 Dec 2026: Wordfall 1.13.1 would not update over,
+Emberfall was fine. This is the standard so it stays fixed.
+
+## The identity that must never change
+
+Android installs an APK over an existing app only when all
+three match the installed app:
+
+| Part | Emberfall | Wordfall |
+|---|---|---|
+| Package | `uk.tangocode.shell` | `uk.tangocode.shell.wordfall` |
+| Signing certificate SHA-256 | `8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c` | same |
+| versionCode | strictly greater than installed | strictly greater than installed |
+
+- Never change a package name or suffix. A new package is a
+  new app beside the old one, with its own save folder.
+- Never change the signing key. The four `TANGO_*` GitHub
+  secrets sign every shipped APK; CI fails loud when they
+  are absent (no ephemeral fallback key since 1.13.0).
+  Back up the keystore and passwords offline — losing them
+  ends update-over for every installed copy.
+- versionCode only ever rises: `major*10000 + minor*100 +
+  patch` (1.14.0 = 11400), bumped every shipped build,
+  including fix-only builds. Android refuses a downgrade.
+
+## What CI asserts on every APK (both games)
+
+In `.github/workflows/ci.yml`, per game, before upload:
+
+1. `apksigner verify --print-certs` fingerprint equals the
+   expected certificate above, exactly 64 lowercase hex
+   chars, expected and actual printed with lengths.
+2. `aapt dump badging` package equals that game's package.
+3. APK versionCode equals `shell/android/app/build.gradle`
+   and is above the previous shipped floor (11301 at
+   1.14.0; raise the floor each release).
+
+A green run with these asserts means the APK updates over
+any install carrying the same package and certificate with
+a lower versionCode. It does not prove what certificate an
+already-installed copy carries.
+
+## When update-over still errors: one-time uninstall
+
+If the installed copy was signed with a different
+certificate (for example an early ephemeral debug build),
+Android refuses every later APK, however correct. No code
+change can fix that copy. Once only:
+
+1. In the game, tap Export and keep the code (uninstall
+   deletes the app-private save folder and consent).
+2. Uninstall that game only.
+3. Install the new APK, Allow saves, Import code.
+4. Every later build updates over normally.
+
+Wordfall is the expected case at 1.14.0 (Emberfall already
+updates over, Jason 30 Dec 2026); whether Wordfall's
+installed certificate differs is unverified until the
+install-over attempt and, if it errors, the one-time
+uninstall above succeeds.
