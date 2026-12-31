@@ -268,8 +268,18 @@ entry/version/licence/hash validation, manifest text
 write/read-back, content verification (checksum, not a
 security hash). `use stdlib physics3d` (1.15.0): Vec3/
 Mat4, rigid spheres, gravity/plane/sphere collision,
-perspective projection to draw commands. Every stdlib
-module is example-tested in CI.
+perspective projection to draw commands. 1.16.0 adds:
+`use stdlib bytecode` (measured expression-compiler +
+stack-VM subset, constants deduped, step-limit refusal;
+not a production compiler), `use stdlib corpus` (48
+ported test-corpus cases), gui widget tree/focus/
+keyboard words (canvas-drawn, not native), assets
+FNV-1a 64 hash (printable-ASCII exact, not a security
+hash) + load-pipeline plan, physics3d axis-aligned
+boxes + camera, and `use stdlib connected`
+(sandbox-gated declaration/allow-list/request-plan
+words only; no network execution word exists). Every
+stdlib module is example-tested in CI.
 
 ## Bounds (tested, ADR 0026)
 
