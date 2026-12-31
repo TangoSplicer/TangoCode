@@ -9,8 +9,8 @@ android {
         applicationId 'uk.tangocode.shell'
         minSdk 24
         targetSdk 34
-        versionCode 11500
-        versionName '1.15.0'
+        versionCode 11501
+        versionName '1.15.1'
         // One game per APK (1.10.1): CI passes -PtangoLabel /
         // -PtangoSuffix per game so both apps install side by
         // side with distinct labels and save folders.
