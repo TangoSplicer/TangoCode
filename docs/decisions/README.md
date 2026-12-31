@@ -45,3 +45,4 @@ Index generated from filenames; each ADR is the record.
 - [0041 input coalescing and save speed](0041-input-coalescing-and-save-speed.md)
 - [0042 live consent gate signing assert load cache](0042-live-consent-gate-signing-assert-load-cache.md)
 - 0043 update-over standard and startup snapshot (1.14.0, local)
+- [0044 blast roadmap physics testing gui assets 3d](0044-blast-roadmap-physics-testing-gui-assets-3d.md) (1.15.0, local)
