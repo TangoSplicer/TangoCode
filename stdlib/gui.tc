@@ -302,3 +302,278 @@ public function safe_asset_name(path: Text) -> Result<Text, Text> {
   }
   failure("an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf")
 }
+
+# ---- Widget tree, validation and keyboard (Phase 7) ----
+# A tree is a flat list of nodes in the order they were
+# declared, each naming its parent by id ("" for a root).
+# Flat on purpose: a screen stays a plain value a program
+# can print, compare and save, and depth is checked by
+# walking parents, so a cycle is a plain failure rather
+# than a hang. Caps: 128 nodes, depth at most 16.
+public record TreeNode {
+  widget: Widget
+  parent: Text
+}
+public function tree_node(widget: Widget, parent: Text) -> TreeNode {
+  TreeNode { widget: widget, parent: parent }
+}
+function tree_has(nodes: List<TreeNode>, id: Text) -> Bool {
+  for each node in nodes {
+    if node.widget.id == id { return true }
+  }
+  false
+}
+function tree_parent_of(nodes: List<TreeNode>, id: Text) -> Text {
+  for each node in nodes {
+    if node.widget.id == id { return node.parent }
+  }
+  ""
+}
+public function validate_tree(nodes: List<TreeNode>) -> Result<List<TreeNode>, Text> {
+  if length(nodes) > 128 { return failure("a widget tree holds at most 128 nodes") }
+  change seen: List<Text> = []
+  for each node in nodes {
+    if not plain_id(node.widget.id) {
+      return failure("a widget id is 1 to 32 plain characters")
+    }
+    if contains(seen, node.widget.id) {
+      return failure("two widgets share the id {node.widget.id}")
+    }
+    seen = append(seen, node.widget.id)
+    if node.parent == node.widget.id {
+      return failure("a widget cannot be its own parent: {node.widget.id}")
+    }
+    if node.parent != "" and not tree_has(nodes, node.parent) {
+      return failure("widget {node.widget.id} names a parent that is not in the tree: {node.parent}")
+    }
+  }
+  for each node in nodes {
+    change depth = 0
+    change current = node.widget.id
+    while tree_parent_of(nodes, current) != "" {
+      current = tree_parent_of(nodes, current)
+      depth = depth + 1
+      if depth > 16 {
+        return failure("a widget tree is at most 16 deep, or has a cycle at {node.widget.id}")
+      }
+    }
+  }
+  success(nodes)
+}
+public function tree_children(nodes: List<TreeNode>, parent: Text) -> List<Text> {
+  change out: List<Text> = []
+  for each node in nodes {
+    if node.parent == parent { out = append(out, node.widget.id) }
+  }
+  out
+}
+# The ids from the root down to this widget, in order.
+public function tree_path(nodes: List<TreeNode>, id: Text) -> Result<List<Text>, Text> {
+  define checked = try validate_tree(nodes)
+  if not tree_has(checked, id) {
+    return failure("no widget with the id {id}")
+  }
+  change upwards: List<Text> = []
+  change current = id
+  while current != "" {
+    upwards = append(upwards, current)
+    current = tree_parent_of(checked, current)
+  }
+  change out: List<Text> = []
+  change index = length(upwards) - 1
+  while index >= 0 {
+    out = append(out, upwards[index])
+    index = index - 1
+  }
+  success(out)
+}
+public function tree_depth(nodes: List<TreeNode>, id: Text) -> Result<Int, Text> {
+  define path = try tree_path(nodes, id)
+  success(length(path) - 1)
+}
+# Check a screen however it was built. The constructors
+# above already keep these rules; this catches a Screen
+# or Widget record written out by hand, where nothing
+# was checked on the way in.
+public function validate_screen(current: Screen) -> Result<Screen, Text> {
+  if length(current.widgets) > 128 {
+    return failure("a screen holds at most 128 widgets")
+  }
+  change seen: List<Text> = []
+  change focus_ok = current.focused == ""
+  for each item in current.widgets {
+    if not plain_id(item.id) {
+      return failure("a widget id is 1 to 32 plain characters")
+    }
+    if contains(seen, item.id) {
+      return failure("two widgets share the id {item.id}")
+    }
+    seen = append(seen, item.id)
+    if item.kind != "label" and item.kind != "button" and
+        item.kind != "box" and item.kind != "circle" and item.kind != "field" {
+      return failure("a widget kind is label, button, box, circle or field")
+    }
+    if item.width < 0 or item.width > 2000 or
+        item.height < 0 or item.height > 2000 {
+      return failure("a widget size is from 0 to 2000")
+    }
+    if item.x < 0 - 1000 or item.x > 2000 or
+        item.y < 0 - 1000 or item.y > 2000 {
+      return failure("a widget position is from -1000 to 2000")
+    }
+    if length(item.label) > 80 or contains(item.label, ";") or
+        contains(item.label, "\n") or contains(item.label, "\r") {
+      return failure("a widget label is at most 80 characters with no semicolon or new line")
+    }
+    if not valid_colour(item.colour) {
+      return failure("a widget colour is a named colour: {item.colour}")
+    }
+    if item.id == current.focused and item.enabled and
+        (item.kind == "button" or item.kind == "field") {
+      focus_ok = true
+    }
+  }
+  if not focus_ok {
+    return failure("the focused widget must be an enabled button or field: {current.focused}")
+  }
+  success(current)
+}
+public function focusable_ids(current: Screen) -> List<Text> {
+  change out: List<Text> = []
+  for each item in current.widgets {
+    if item.enabled and (item.kind == "button" or item.kind == "field") {
+      out = append(out, item.id)
+    }
+  }
+  out
+}
+public function focus_first(current: Screen) -> Screen {
+  define ids = focusable_ids(current)
+  if length(ids) == 0 { return Screen { widgets: current.widgets, focused: "" } }
+  Screen { widgets: current.widgets, focused: ids[0] }
+}
+public function focus_last(current: Screen) -> Screen {
+  define ids = focusable_ids(current)
+  if length(ids) == 0 { return Screen { widgets: current.widgets, focused: "" } }
+  Screen { widgets: current.widgets, focused: ids[length(ids) - 1] }
+}
+public function clear_focus(current: Screen) -> Screen {
+  Screen { widgets: current.widgets, focused: "" }
+}
+public function widget_named(current: Screen, id: Text) -> Option<Widget> {
+  for each item in current.widgets {
+    if item.id == id { return some(item) }
+  }
+  none
+}
+function with_widget(current: Screen, replacement: Widget) -> Screen {
+  change widgets: List<Widget> = []
+  for each item in current.widgets {
+    if item.id == replacement.id {
+      widgets = append(widgets, replacement)
+    } else {
+      widgets = append(widgets, item)
+    }
+  }
+  Screen { widgets: widgets, focused: current.focused }
+}
+function relabelled(item: Widget, label: Text) -> Widget {
+  Widget {
+    id: item.id, kind: item.kind, label: label, x: item.x, y: item.y,
+    width: item.width, height: item.height, colour: item.colour,
+    enabled: item.enabled
+  }
+}
+# Set a label, strictly: too long or carrying a draw
+# separator is a failure, not the quiet clean-up the
+# constructors do, because the caller asked exactly.
+public function set_label(current: Screen, id: Text, label: Text) -> Result<Screen, Text> {
+  if length(label) > 80 or contains(label, ";") or
+      contains(label, "\n") or contains(label, "\r") {
+    return failure("a widget label is at most 80 characters with no semicolon or new line")
+  }
+  match widget_named(current, id) {
+    some(item) => success(with_widget(current, relabelled(item, label)))
+    none => failure("no widget with the id {id}")
+  }
+}
+# Type into the focused field. The field's label is its
+# text, as field() sets it; 80 characters at most.
+public function type_into(current: Screen, text: Text) -> Result<Screen, Text> {
+  if text == "" or length(text) > 40 {
+    return failure("typing adds 1 to 40 characters at a time")
+  }
+  if contains(text, ";") or contains(text, "\n") or contains(text, "\r") {
+    return failure("typed text has no semicolon or new line")
+  }
+  match widget_named(current, current.focused) {
+    some(item) => {
+      if item.kind != "field" or not item.enabled {
+        return failure("typing needs a focused field")
+      }
+      return set_label(current, item.id, item.label + text)
+    }
+    none => failure("typing needs a focused field")
+  }
+}
+public function backspace_field(current: Screen) -> Result<Screen, Text> {
+  match widget_named(current, current.focused) {
+    some(item) => {
+      if item.kind != "field" or not item.enabled {
+        return failure("backspace needs a focused field")
+      }
+      if item.label == "" { return failure("the focused field is already empty") }
+      define letters = split(item.label, "")
+      change kept = ""
+      change index = 0
+      while index < length(letters) - 1 {
+        kept = kept + letters[index]
+        index = index + 1
+      }
+      return set_label(current, item.id, kept)
+    }
+    none => failure("backspace needs a focused field")
+  }
+}
+# A checked key event. key() above answers anything;
+# this one knows the plain key names, moves focus with
+# the arrows, home and end, clears it with escape, edits
+# a focused field with backspace and typed characters,
+# and refuses a name it does not know instead of
+# reporting it as if it meant something.
+public function key_checked(current: Screen, name: Text) -> Result<Event, Text> {
+  define checked = try validate_screen(current)
+  if name == "tab" or name == "down" or name == "right" {
+    return success(Event { kind: "focus", id: "", screen: focus_next(checked, 1) })
+  }
+  if name == "shift-tab" or name == "up" or name == "left" {
+    return success(Event { kind: "focus", id: "", screen: focus_next(checked, 0 - 1) })
+  }
+  if name == "home" {
+    return success(Event { kind: "focus", id: "", screen: focus_first(checked) })
+  }
+  if name == "end" {
+    return success(Event { kind: "focus", id: "", screen: focus_last(checked) })
+  }
+  if name == "escape" {
+    return success(Event { kind: "escape", id: "", screen: clear_focus(checked) })
+  }
+  if name == "enter" or name == "space" {
+    if checked.focused == "" {
+      return failure("nothing is focused to press")
+    }
+    return success(Event { kind: "press", id: checked.focused, screen: checked })
+  }
+  if name == "backspace" or name == "delete" {
+    define edited = try backspace_field(checked)
+    return success(Event { kind: "edit", id: checked.focused, screen: edited })
+  }
+  if length(name) == 1 and name != ";" and name != "\n" and name != "\r" {
+    define typed = try type_into(checked, name)
+    return success(Event { kind: "type", id: name, screen: typed })
+  }
+  failure("that key name is not known here: {name}")
+}
+public function event_text(event: Event) -> Text {
+  "{event.kind}:{event.id}:{event.screen.focused}"
+}

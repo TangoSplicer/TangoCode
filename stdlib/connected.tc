@@ -1,0 +1,323 @@
+# Connected words (Phase 9 foundation, sandbox-gated):
+# declaring exactly what a program may one day ask the
+# network for, checking an address against that
+# declaration, and planning a request as a plain value.
+# Nothing here touches the network: there is no word in
+# this module that sends, fetches or opens anything, and
+# a plan says so in its own text. When a host one day
+# offers a network word, it must take a declaration and
+# a plan checked here, and the user's agreement recorded
+# in the declaration, before anything leaves the device.
+#
+#   use stdlib connected
+#   define declared = try connected.declare("orbitfall",
+#     "fetch the public leaderboard",
+#     ["scores.example.com"], ["GET"], 65536, true)
+#   define plan = try connected.plan_request(declared,
+#     "GET", "https://scores.example.com/board?top=10")
+#   show(connected.plan_text(plan))
+#
+# Rules, plainly: https only; the host must be named in
+# the declaration, exactly (no wildcards, no subdomains
+# sneaking in, no numeric addresses); no user name in the
+# address, no fragment, no percent escapes, no .. in the
+# path; only GET and HEAD; a size limit you state, at
+# most 1048576 bytes; redirects are never followed for
+# you, the new address gets planned and checked again.
+# Caps: 16 hosts, host 253 characters, address 1000,
+# purpose 3 to 120 characters.
+public record Declaration {
+  app: Text
+  purpose: Text
+  hosts: List<Text>
+  methods: List<Text>
+  max_bytes: Int
+  user_agreed: Bool
+}
+public record Address {
+  host: Text
+  path: Text
+  query: Text
+}
+public record RequestPlan {
+  app: Text
+  purpose: Text
+  method: Text
+  url: Text
+  host: Text
+  path: Text
+  query: Text
+  max_bytes: Int
+}
+function plain_label(label: Text) -> Bool {
+  if label == "" or length(label) > 63 { return false }
+  if starts_with(label, "-") or ends_with(label, "-") { return false }
+  for each letter in split(label, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyz0123456789-", letter) {
+      return false
+    }
+  }
+  true
+}
+function all_digits(text: Text) -> Bool {
+  if text == "" { return false }
+  for each letter in split(text, "") {
+    if not contains("0123456789", letter) { return false }
+  }
+  true
+}
+# A host a declaration may name: lowercase dotted labels,
+# a letter ending of at least two, never a numeric
+# address and never a wildcard.
+public function valid_host(host: Text) -> Bool {
+  if host == "" or length(host) > 253 { return false }
+  if host != lower(host) { return false }
+  define labels = split(host, ".")
+  if length(labels) < 2 { return false }
+  for each label in labels {
+    if not plain_label(label) { return false }
+  }
+  define ending = labels[length(labels) - 1]
+  if length(ending) < 2 or all_digits(ending) { return false }
+  for each letter in split(ending, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyz", letter) { return false }
+  }
+  true
+}
+# Declare the capability before any address is checked.
+# user_agreed must be true: a declaration the user has
+# not agreed to is refused here, not carried along.
+public function declare(app: Text, purpose: Text, hosts: List<Text>, methods: List<Text>, max_bytes: Int, user_agreed: Bool) -> Result<Declaration, Text> {
+  if app == "" or length(app) > 64 {
+    return failure("a declaration app name is 1 to 64 characters")
+  }
+  if contains(app, "\n") or contains(app, "|") {
+    return failure("a declaration app name has no new line or bar")
+  }
+  if length(purpose) < 3 or length(purpose) > 120 {
+    return failure("a declaration purpose is 3 to 120 characters, in plain words")
+  }
+  if contains(purpose, "\n") or contains(purpose, "\r") {
+    return failure("a declaration purpose has no new line")
+  }
+  if length(hosts) < 1 or length(hosts) > 16 {
+    return failure("a declaration names 1 to 16 hosts")
+  }
+  change seen: List<Text> = []
+  for each host in hosts {
+    if not valid_host(host) {
+      return failure("that host cannot be declared: {host}")
+    }
+    if contains(seen, host) {
+      return failure("two declared hosts are the same: {host}")
+    }
+    seen = append(seen, host)
+  }
+  if length(methods) < 1 or length(methods) > 2 {
+    return failure("a declaration names GET, HEAD, or both")
+  }
+  change seen_methods: List<Text> = []
+  for each method in methods {
+    if method != "GET" and method != "HEAD" {
+      return failure("only GET and HEAD can be declared, not {method}")
+    }
+    if contains(seen_methods, method) {
+      return failure("two declared methods are the same: {method}")
+    }
+    seen_methods = append(seen_methods, method)
+  }
+  if max_bytes < 1 or max_bytes > 1048576 {
+    return failure("a size limit is from 1 to 1048576 bytes")
+  }
+  if not user_agreed {
+    return failure("the user must agree before a program may use the network")
+  }
+  success(Declaration {
+    app: app, purpose: purpose, hosts: hosts, methods: methods,
+    max_bytes: max_bytes, user_agreed: user_agreed
+  })
+}
+function plain_path(path: Text) -> Bool {
+  if path == "" { return true }
+  if not starts_with(path, "/") { return false }
+  for each letter in split(path, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~", letter) {
+      return false
+    }
+  }
+  for each part in split(path, "/") {
+    if part == ".." or part == "." { return false }
+  }
+  true
+}
+function plain_query(query: Text) -> Bool {
+  for each letter in split(query, "") {
+    if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~=&+", letter) {
+      return false
+    }
+  }
+  true
+}
+# Check an address against a declaration. The address is
+# taken apart by hand so every refusal names its reason;
+# nothing is normalised into a different address than
+# the one that was checked.
+public function check_address(declared: Declaration, url: Text) -> Result<Address, Text> {
+  if not declared.user_agreed {
+    return failure("the user must agree before a program may use the network")
+  }
+  if url == "" or length(url) > 1000 {
+    return failure("an address is 1 to 1000 characters")
+  }
+  if contains(url, " ") or contains(url, "\n") or contains(url, "\r") or
+      contains(url, "\t") or contains(url, "\\") {
+    return failure("an address has no spaces, new lines or backslashes")
+  }
+  if contains(url, "#") {
+    return failure("an address has no # fragment here")
+  }
+  if contains(url, "%") {
+    return failure("an address has no percent escapes here")
+  }
+  if not starts_with(url, "https://") {
+    return failure("only https addresses can be planned")
+  }
+  change rest = ""
+  change url_letters = split(url, "")
+  change skip = 8
+  while skip < length(url_letters) {
+    rest = rest + url_letters[skip]
+    skip = skip + 1
+  }
+  if rest == "" or starts_with(rest, "/") {
+    return failure("an address names a host after https://")
+  }
+  if contains(rest, "@") {
+    return failure("an address has no user name in it")
+  }
+  change host = rest
+  change tail = ""
+  change index = 0
+  change letters = split(rest, "")
+  change split_at = 0 - 1
+  while index < length(letters) {
+    if (letters[index] == "/" or letters[index] == "?") and split_at < 0 {
+      split_at = index
+    }
+    index = index + 1
+  }
+  if split_at >= 0 {
+    host = ""
+    tail = ""
+    change i = 0
+    while i < length(letters) {
+      if i < split_at {
+        host = host + letters[i]
+      } else {
+        tail = tail + letters[i]
+      }
+      i = i + 1
+    }
+  }
+  if contains(host, ":") {
+    define host_parts = split(host, ":")
+    if length(host_parts) != 2 or host_parts[1] != "443" {
+      return failure("only the standard https port 443 can be planned")
+    }
+    host = host_parts[0]
+  }
+  if not valid_host(host) {
+    return failure("that host is not a plain host name: {host}")
+  }
+  if not contains(declared.hosts, host) {
+    return failure("that host is not in the declaration: {host}")
+  }
+  change path = "/"
+  change query = ""
+  if tail != "" {
+    if starts_with(tail, "?") {
+      change tail_letters = split(tail, "")
+      change at = 1
+      while at < length(tail_letters) {
+        query = query + tail_letters[at]
+        at = at + 1
+      }
+      if contains(query, "?") {
+        return failure("an address has one ? before its query")
+      }
+    } else {
+      define tail_parts = split(tail, "?")
+      if length(tail_parts) > 2 {
+        return failure("an address has one ? before its query")
+      }
+      path = tail_parts[0]
+      if length(tail_parts) == 2 { query = tail_parts[1] }
+    }
+  }
+  if not plain_path(path) {
+    return failure("that path is not plain: {path}")
+  }
+  if not plain_query(query) {
+    return failure("that query is not plain: {query}")
+  }
+  success(Address { host: host, path: path, query: query })
+}
+public function is_allowed_address(declared: Declaration, url: Text) -> Bool {
+  match check_address(declared, url) {
+    success(address) => true
+    failure(problem) => false
+  }
+}
+# Plan a request: a value describing exactly what would
+# be asked, for a human or a future host word to review.
+# Planning sends nothing.
+public function plan_request(declared: Declaration, method: Text, url: Text) -> Result<RequestPlan, Text> {
+  if method != "GET" and method != "HEAD" {
+    return failure("only GET and HEAD can be planned, not {method}")
+  }
+  if not contains(declared.methods, method) {
+    return failure("that method is not in the declaration: {method}")
+  }
+  define address = try check_address(declared, url)
+  success(RequestPlan {
+    app: declared.app, purpose: declared.purpose, method: method,
+    url: url, host: address.host, path: address.path,
+    query: address.query, max_bytes: declared.max_bytes
+  })
+}
+public function plan_text(plan: RequestPlan) -> Text {
+  "plan only, nothing sent\n" +
+    "{plan.app}: {plan.purpose}\n" +
+    "{plan.method} {plan.url}\n" +
+    "host {plan.host} path {plan.path} query {plan.query}\n" +
+    "at most {plan.max_bytes} bytes back"
+}
+# Judge a reply a future host might bring back, before
+# any of it is trusted: status, size against the plan,
+# and a short list of content kinds. A redirect is a
+# refusal with instructions, never a silent follow.
+public function check_reply(plan: RequestPlan, status: Int, byte_count: Int, content_type: Text) -> Result<Text, Text> {
+  if status < 100 or status > 599 {
+    return failure("a reply status is from 100 to 599")
+  }
+  if status >= 300 and status < 400 {
+    return failure("a redirect is not followed: plan the new address and check it against the declaration")
+  }
+  if status < 200 or status >= 300 {
+    return failure("the reply was not a success: status {status}")
+  }
+  if byte_count < 0 {
+    return failure("a reply size cannot be below zero")
+  }
+  if byte_count > plan.max_bytes {
+    return failure("the reply is bigger than the plan allows: {byte_count} of {plan.max_bytes} bytes")
+  }
+  define kind = lower(trim(content_type))
+  if kind != "text/plain" and kind != "text/html" and
+      kind != "application/json" and kind != "image/png" and
+      kind != "image/jpeg" and kind != "image/gif" and
+      kind != "audio/wav" and kind != "audio/mpeg" {
+    return failure("that content kind is not on the checked list: {content_type}")
+  }
+  success("accept {byte_count} bytes of {kind} from {plan.host}")
+}

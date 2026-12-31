@@ -1,0 +1,218 @@
+# Corpus words (Phase 6 foundation): the language test
+# corpus, ported from the Rust test tables into TangoCode
+# itself, using the testing words. Each case is a value
+# the language must produce: precedence, text, lists and
+# maps, records, Result and Option, loops, recursion and
+# closures, in the shapes the Rust corpus checks parse
+# and run the same way. A case that cannot be a value
+# (a parse error code, a span) stays in Rust; everything
+# here runs anywhere TangoCode runs, including on device,
+# with no Rust harness.
+#
+#   use stdlib corpus
+#   use stdlib testing
+#   show(testing.report(corpus.corpus_suite()))
+#
+# expected_cases states how many cases the suite holds,
+# so a case dropped by accident is caught by comparing
+# it with testing.passed_count plus failed_count.
+use stdlib testing
+public record CorpusPerson {
+  name: Text
+  age: Int
+}
+function corpus_factorial(n: Int) -> Int {
+  if n <= 1 { return 1 }
+  n * corpus_factorial(n - 1)
+}
+function corpus_fib(n: Int) -> Int {
+  if n < 2 { return n }
+  corpus_fib(n - 1) + corpus_fib(n - 2)
+}
+function corpus_divide(a: Int, b: Int) -> Result<Int, Text> {
+  if b == 0 { return failure("cannot divide by zero") }
+  success(Int((a - a % b) / b))
+}
+function corpus_divide_plus_one(a: Int, b: Int) -> Result<Int, Text> {
+  define answer = try corpus_divide(a, b)
+  success(answer + 1)
+}
+function corpus_lookup(ages: Map<Text, Int>, name: Text) -> Option<Int> {
+  match ages[name] {
+    success(age) => some(age)
+    failure(problem) => none
+  }
+}
+public function expected_cases() -> Int {
+  48
+}
+public function corpus_suite() -> testing.Suite {
+  change suite = testing.suite("corpus checks")
+  # Numbers and precedence, from the valid table.
+  suite = testing.expect_true(suite, "precedence and logic",
+    1 + 2 * 3 == 7 and not false or true)
+  suite = testing.expect_true(suite, "not binds looser than compare",
+    not 1 > 2 and 3 < 4)
+  suite = testing.expect_int(suite, "double negation", - -1, 1)
+  suite = testing.expect_int(suite, "underscore number", 1_000, 1000)
+  suite = testing.expect_float_near(suite, "exponent number",
+    Float64(2.5e3), Float64(2500), Float64(1) / Float64(1000))
+  suite = testing.expect_float_near(suite, "remainder then divide",
+    Float64(10 % 3) / Float64(2), Float64(1) / Float64(2),
+    Float64(1) / Float64(1000))
+  suite = testing.expect_int(suite, "remainder sign", 0 - 7 % 3, 0 - 1)
+  suite = testing.expect_true(suite, "int equals float", 1 == 1.0)
+  # Text: interpolation, escapes, the plain text words.
+  define who = "Jason"
+  # Named so the literal-braces case below checks in a
+  # module too; the braces themselves stay literal.
+  define literal = "literal"
+  suite = testing.expect_text(suite, "interpolation with literal braces",
+    "Hello {who}, {{literal}} and {1 + 2}",
+    "Hello Jason, " + "{{" + "literal" + "}}" + " and 3")
+  suite = testing.expect_text(suite, "escapes",
+    "tab\tquote\"slash\\", "tab\tquote\"slash\\")
+  suite = testing.expect_int(suite, "unicode length", length("héllo"), 5)
+  suite = testing.expect_text(suite, "upper", upper("aB"), "AB")
+  suite = testing.expect_text(suite, "lower", lower("Ab"), "ab")
+  suite = testing.expect_text(suite, "trim", trim("  hi  "), "hi")
+  suite = testing.expect_text(suite, "replace", replace("a-b-c", "-", "+"), "a+b+c")
+  suite = testing.expect_contains(suite, "contains text", "emberfall", "fall")
+  suite = testing.expect_starts_with(suite, "starts with", "emberfall", "ember")
+  suite = testing.expect_true(suite, "ends with", ends_with("emberfall", "fall"))
+  suite = testing.expect_text(suite, "split and join",
+    join(split("a,b,c", ","), "-"), "a-b-c")
+  suite = testing.expect_int(suite, "split into letters",
+    length(split("abc", "")), 3)
+  # Lists: build, change, search, nest.
+  change scores = append([10, 20], 30)
+  suite = testing.expect_int(suite, "append grows", length(scores), 3)
+  scores[1] = 99
+  suite = testing.expect_int(suite, "index assignment", scores[1], 99)
+  suite = testing.expect_true(suite, "list contains", contains(scores, 30))
+  suite = testing.expect_false(suite, "list misses", contains(scores, 20))
+  change grid_total = 0
+  for each row in [[1, 2], [3, 4]] {
+    for each cell in row {
+      grid_total = grid_total + cell
+    }
+  }
+  suite = testing.expect_int(suite, "nested lists", grid_total, 10)
+  # Maps and nested types from the valid table.
+  define ages = {"Jason": 36, "Jen": 35}
+  suite = testing.expect_some_int(suite, "map hit",
+    corpus_lookup(ages, "Jason"), 36)
+  suite = testing.expect_none_int(suite, "map miss",
+    corpus_lookup(ages, "Nobody"))
+  suite = testing.expect_true(suite, "map has key", has(ages, "Jen"))
+  suite = testing.expect_int(suite, "map keys", length(keys(ages)), 2)
+  define some_one: Option<Int> = some(1)
+  define no_number: Option<Int> = none
+  define first_map: Map<Text, Option<Int>> = {"a": some_one}
+  define second_map: Map<Text, Option<Int>> = {"b": no_number}
+  define nested: List<Map<Text, Option<Int>>> = [first_map, second_map]
+  change nested_value = 0 - 1
+  match nested[0]["a"] {
+    success(found) => {
+      match found {
+        some(number) => { nested_value = number }
+        none => { nested_value = 0 - 2 }
+      }
+    }
+    failure(problem) => { nested_value = 0 - 3 }
+  }
+  suite = testing.expect_int(suite, "nested map of option", nested_value, 1)
+  # Records and record patterns.
+  define person = CorpusPerson { name: "Jason", age: 36 }
+  suite = testing.expect_text(suite, "record field", person.name, "Jason")
+  change matched_age = 0
+  match person {
+    CorpusPerson { name: matched_name, age: matched_years } => {
+      matched_age = matched_years + length(matched_name)
+    }
+  }
+  suite = testing.expect_int(suite, "record pattern", matched_age, 41)
+  # Result and Option, including try.
+  suite = testing.expect_success_int(suite, "divide",
+    corpus_divide(20, 4), 5)
+  suite = testing.expect_failure(suite, "divide by zero",
+    corpus_divide(20, 0), "cannot divide by zero")
+  suite = testing.expect_success_int(suite, "try passes success on",
+    corpus_divide_plus_one(20, 4), 6)
+  suite = testing.expect_failure(suite, "try passes failure on",
+    corpus_divide_plus_one(20, 0), "cannot divide by zero")
+  suite = testing.expect_some_int(suite, "some value", some(9), 9)
+  suite = testing.expect_none_int(suite, "no value", none)
+  # Loops: for each, while, break and continue.
+  change loop_total = 0
+  for each number in [1, 2, 3, 4] {
+    if number == 3 { continue }
+    if number == 4 { break }
+    loop_total = loop_total + number
+  }
+  suite = testing.expect_int(suite, "break and continue", loop_total, 3)
+  change countdown = 5
+  change ticks = 0
+  while countdown > 0 {
+    countdown = countdown - 1
+    ticks = ticks + 1
+  }
+  suite = testing.expect_int(suite, "while loop", ticks, 5)
+  # Functions: recursion and a closure value.
+  suite = testing.expect_int(suite, "factorial recursion",
+    corpus_factorial(5), 120)
+  suite = testing.expect_int(suite, "fibonacci recursion",
+    corpus_fib(10), 55)
+  define base = 10
+  define add_base: Function<(Int) -> Int> =
+    function(value: Int) -> Int { value + base }
+  suite = testing.expect_int(suite, "closure captures", add_base(4), 14)
+  # Decisions: else-if chains and a match wildcard.
+  change grade = "none"
+  define mark = 72
+  if mark >= 90 {
+    grade = "a"
+  } else if mark >= 70 {
+    grade = "b"
+  } else {
+    grade = "c"
+  }
+  suite = testing.expect_text(suite, "else if chain", grade, "b")
+  change described = "unknown"
+  define maybe_number: Option<Int> = some(3)
+  match maybe_number {
+    some(number) => {
+      if number == 1 {
+        described = "one"
+      } else {
+        described = "something else"
+      }
+    }
+    _ => { described = "nothing" }
+  }
+  suite = testing.expect_text(suite, "match wildcard", described, "something else")
+  # The testing words themselves, checked by themselves:
+  # a failing suite counts and reports plainly.
+  change broken = testing.suite("broken")
+  broken = testing.expect_int(broken, "wrong sum", 2 + 2, 5)
+  broken = testing.expect_true(broken, "right one", true)
+  suite = testing.expect_int(suite, "failed count",
+    testing.failed_count(broken), 1)
+  suite = testing.expect_contains(suite, "failure report",
+    testing.report(broken), "FAIL wrong sum: expected 5, got 4")
+  suite = testing.expect_false(suite, "empty suite does not pass",
+    testing.all_passed(testing.suite("empty")))
+  suite
+}
+# Reporting without importing testing twice: a program
+# that uses corpus already has the testing words through
+# these, so it needs no second import of its own.
+public function report(suite: testing.Suite) -> Text {
+  testing.report(suite)
+}
+public function all_passed(suite: testing.Suite) -> Bool {
+  testing.all_passed(suite)
+}
+public function ran_count(suite: testing.Suite) -> Int {
+  testing.passed_count(suite) + testing.failed_count(suite)
+}

@@ -201,3 +201,229 @@ public function licences_used(current: Manifest) -> List<Text> {
   }
   out
 }
+
+# ---- Stronger hash and load pipeline (Phase 8) ----
+# strong_hash_text is FNV-1a 64, worked in two 32-bit
+# halves so no step can overflow a checked Int: the
+# prime is 256 * 2^32 + 435, and each half product stays
+# far inside Int. Character codes are the real ASCII
+# codes for printable ASCII (space to ~), so for plain
+# ASCII text this is exactly the standard FNV-1a 64 of
+# those bytes, written as 16 lower-case hex digits. Any
+# other character counts as 63, the question mark code:
+# stated here so nobody mistakes this for a hash of
+# arbitrary file bytes. It is a stronger checksum for
+# spotting changed or swapped assets, still not a
+# security hash. Content is capped at 100000 characters.
+function ascii_code(letter: Text) -> Int {
+  define table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~"
+  change index = 0
+  for each candidate in split(table, "") {
+    if candidate == letter { return index + 32 }
+    index = index + 1
+  }
+  63
+}
+function xor_low_byte(value: Int, byte: Int) -> Int {
+  define low = value % 256
+  change mixed = 0
+  change place = 1
+  change left = low
+  change right = byte
+  while place < 256 {
+    if left % 2 != right % 2 { mixed = mixed + place }
+    left = Int((left - left % 2) / 2)
+    right = Int((right - right % 2) / 2)
+    place = place * 2
+  }
+  value - low + mixed
+}
+function hex_eight(value: Int) -> Text {
+  define digits = split("0123456789abcdef", "")
+  change out = ""
+  change rest = value
+  change place = 268435456
+  while place >= 1 {
+    define digit = Int((rest - rest % place) / place)
+    out = out + digits[digit]
+    rest = rest % place
+    place = Int((place - place % 16) / 16)
+  }
+  out
+}
+public function strong_hash_text(content: Text) -> Result<Text, Text> {
+  if length(content) > 100000 {
+    return failure("strong hash content is at most 100000 characters")
+  }
+  # The FNV offset basis, high and low 32 bits.
+  change high = 3421674724
+  change low = 2216829733
+  for each letter in split(content, "") {
+    low = xor_low_byte(low, ascii_code(letter))
+    define low_product = low * 435
+    define carry = Int((low_product - low_product % 4294967296) / 4294967296)
+    define new_low = low_product % 4294967296
+    define new_high = (high * 435 + low * 256 + carry) % 4294967296
+    high = new_high
+    low = new_low
+  }
+  success(hex_eight(high) + hex_eight(low))
+}
+public function valid_strong_hash(hash: Text) -> Bool {
+  if length(hash) != 16 { return false }
+  for each letter in split(hash, "") {
+    if not contains("0123456789abcdef", letter) { return false }
+  }
+  true
+}
+public function strong_hash_matches(content: Text, hash: Text) -> Bool {
+  match strong_hash_text(content) {
+    success(made) => made == hash
+    failure(problem) => false
+  }
+}
+# Check contents against strong hashes, in manifest
+# order. Gives the first mismatching name, or "" when
+# every content matches, like verify_contents above.
+public function verify_strong_contents(current: Manifest, contents: List<Text>, hashes: List<Text>) -> Result<Text, Text> {
+  if length(contents) != count_assets(current.assets) or
+      length(hashes) != count_assets(current.assets) {
+    return failure("every asset needs exactly one content and one strong hash to check")
+  }
+  change index = 0
+  while index < length(contents) {
+    if not valid_strong_hash(hashes[index]) {
+      return failure("a strong hash is 16 lower-case hex digits")
+    }
+    if not strong_hash_matches(contents[index], hashes[index]) {
+      return success(current.assets[index].name)
+    }
+    index = index + 1
+  }
+  success("")
+}
+# A load pipeline plan: which assets load in which
+# order, given what each one must wait for. Planning
+# only: nothing is read or loaded here, the caller (or
+# a future host word) follows the plan. An asset with
+# no dependency entry loads whenever its turn comes and
+# counts as 0 KB; sizes are for a progress display and
+# a plain total cap, not a promise about real files.
+public record Dependency {
+  name: Text
+  after: List<Text>
+  size_kb: Int
+}
+public record LoadPlan {
+  order: List<Text>
+  steps: List<Text>
+  total_kb: Int
+}
+public function dependency(name: Text, after: List<Text>, size_kb: Int) -> Dependency {
+  Dependency { name: name, after: after, size_kb: size_kb }
+}
+function dependency_for(dependencies: List<Dependency>, name: Text) -> Option<Dependency> {
+  for each item in dependencies {
+    if item.name == name { return some(item) }
+  }
+  none
+}
+public function load_plan(current: Manifest, dependencies: List<Dependency>) -> Result<LoadPlan, Text> {
+  define checked = try manifest(current.app, current.version, current.assets)
+  if length(dependencies) > 256 {
+    return failure("a load plan holds at most 256 dependency entries")
+  }
+  change names: List<Text> = []
+  for each item in checked.assets {
+    names = append(names, item.name)
+  }
+  change seen: List<Text> = []
+  change total_kb = 0
+  for each item in dependencies {
+    if not contains(names, item.name) {
+      return failure("a dependency names an asset that is not in the manifest: {item.name}")
+    }
+    if contains(seen, item.name) {
+      return failure("two dependency entries name the same asset: {item.name}")
+    }
+    seen = append(seen, item.name)
+    if item.size_kb < 0 or item.size_kb > 1048576 {
+      return failure("an asset size is from 0 to 1048576 KB")
+    }
+    total_kb = total_kb + item.size_kb
+    if total_kb > 2097152 {
+      return failure("a load plan totals at most 2097152 KB")
+    }
+    if length(item.after) > 32 {
+      return failure("an asset waits for at most 32 others")
+    }
+    change waited: List<Text> = []
+    for each needed in item.after {
+      if needed == item.name {
+        return failure("an asset cannot wait for itself: {item.name}")
+      }
+      if not contains(names, needed) {
+        return failure("asset {item.name} waits for one that is not in the manifest: {needed}")
+      }
+      if contains(waited, needed) {
+        return failure("asset {item.name} waits for the same asset twice: {needed}")
+      }
+      waited = append(waited, needed)
+    }
+  }
+  # Load in manifest order whenever everything an asset
+  # waits for is already loaded, until none are left. A
+  # pass with no progress means the waits go in a circle.
+  change order: List<Text> = []
+  while length(order) < length(names) {
+    change progressed = false
+    for each name in names {
+      if not contains(order, name) {
+        change ready = true
+        match dependency_for(dependencies, name) {
+          some(item) => {
+            for each needed in item.after {
+              if not contains(order, needed) { ready = false }
+            }
+          }
+          none => { }
+        }
+        if ready {
+          order = append(order, name)
+          progressed = true
+        }
+      }
+    }
+    if not progressed {
+      for each name in names {
+        if not contains(order, name) {
+          return failure("the load waits go in a circle at {name}")
+        }
+      }
+      return failure("the load waits go in a circle")
+    }
+  }
+  change steps: List<Text> = []
+  change index = 0
+  while index < length(order) {
+    define name = order[index]
+    change size_kb = 0
+    change waits = ""
+    match dependency_for(dependencies, name) {
+      some(item) => {
+        size_kb = item.size_kb
+        if length(item.after) > 0 {
+          waits = " after " + join(item.after, ", ")
+        }
+      }
+      none => { }
+    }
+    steps = append(steps, "{index + 1}. load {name} ({size_kb} KB){waits}")
+    index = index + 1
+  }
+  success(LoadPlan { order: order, steps: steps, total_kb: total_kb })
+}
+public function load_order(current: Manifest, dependencies: List<Dependency>) -> Result<List<Text>, Text> {
+  define plan = try load_plan(current, dependencies)
+  success(plan.order)
+}

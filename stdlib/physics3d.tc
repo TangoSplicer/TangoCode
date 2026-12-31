@@ -380,3 +380,323 @@ public function draw_ground(floor_y: Float64) -> Text {
   }
   out
 }
+
+# ---- Boxes and a camera (Phase 5/7 foundation) ----
+# A box is axis-aligned: centre, velocity and half sizes,
+# never turning. That is the honest subset: crates,
+# platforms and rooms collide exactly, and a turning box
+# is a different, bigger promise nobody has made yet.
+# Bounce follows the spheres: restitution clamped 0..1,
+# a slow floor bounce settles to rest.
+public record Box3 {
+  position: Vec3
+  velocity: Vec3
+  half: Vec3
+  mass: Float64
+  restitution: Float64
+}
+public function box3(position: Vec3, velocity: Vec3, half: Vec3, mass: Float64) -> Result<Box3, Text> {
+  if half.x <= Float64(0) or half.y <= Float64(0) or half.z <= Float64(0) {
+    return failure("a box half size is above zero on every axis")
+  }
+  if half.x > Float64(1000) or half.y > Float64(1000) or half.z > Float64(1000) {
+    return failure("a box half size is at most 1000 on every axis")
+  }
+  if mass <= Float64(0) { return failure("a box needs a mass above zero") }
+  success(Box3 {
+    position: position, velocity: velocity, half: half,
+    mass: mass, restitution: Float64(3) / Float64(4)
+  })
+}
+public function box3_bouncy(position: Vec3, velocity: Vec3, half: Vec3, mass: Float64, restitution: Float64) -> Result<Box3, Text> {
+  define made = try box3(position, velocity, half, mass)
+  change bounce = restitution
+  if bounce < Float64(0) { bounce = Float64(0) }
+  if bounce > Float64(1) { bounce = Float64(1) }
+  success(Box3 {
+    position: made.position, velocity: made.velocity, half: made.half,
+    mass: made.mass, restitution: bounce
+  })
+}
+public function box_min(thing: Box3) -> Vec3 {
+  sub3(thing.position, thing.half)
+}
+public function box_max(thing: Box3) -> Vec3 {
+  add3(thing.position, thing.half)
+}
+function axis_overlap(a_centre: Float64, a_half: Float64, b_centre: Float64, b_half: Float64) -> Float64 {
+  define reach = a_half + b_half
+  change apart = b_centre - a_centre
+  if apart < Float64(0) { apart = -apart }
+  reach - apart
+}
+# How far the boxes overlap on each axis: positive on
+# all three means they truly overlap; the smallest
+# positive axis is the way out.
+public function box_overlap(a: Box3, b: Box3) -> Vec3 {
+  vec3(
+    axis_overlap(a.position.x, a.half.x, b.position.x, b.half.x),
+    axis_overlap(a.position.y, a.half.y, b.position.y, b.half.y),
+    axis_overlap(a.position.z, a.half.z, b.position.z, b.half.z))
+}
+public function boxes_overlap(a: Box3, b: Box3) -> Bool {
+  define overlap = box_overlap(a, b)
+  overlap.x > Float64(0) and overlap.y > Float64(0) and overlap.z > Float64(0)
+}
+public record BoxPair {
+  first: Box3
+  second: Box3
+  hit: Bool
+  axis: Text
+}
+function box_moved(thing: Box3, position: Vec3, velocity: Vec3) -> Box3 {
+  Box3 {
+    position: position, velocity: velocity, half: thing.half,
+    mass: thing.mass, restitution: thing.restitution
+  }
+}
+# Two boxes collide along their least-overlap axis:
+# separate by inverse mass, then exchange a normal
+# impulse by combined restitution if still closing,
+# exactly as collide_spheres does for spheres. axis
+# names the way out ("x", "y" or "z"), or "" for no hit.
+public function collide_boxes(a: Box3, b: Box3) -> Result<BoxPair, Text> {
+  if a.mass <= Float64(0) or b.mass <= Float64(0) {
+    return failure("a box needs a mass above zero")
+  }
+  define overlap = box_overlap(a, b)
+  if overlap.x <= Float64(0) or overlap.y <= Float64(0) or overlap.z <= Float64(0) {
+    return success(BoxPair { first: a, second: b, hit: false, axis: "" })
+  }
+  change axis = "x"
+  change depth = overlap.x
+  if overlap.y < depth {
+    axis = "y"
+    depth = overlap.y
+  }
+  if overlap.z < depth {
+    axis = "z"
+    depth = overlap.z
+  }
+  change normal = vec3(Float64(1), Float64(0), Float64(0))
+  change centre_gap = b.position.x - a.position.x
+  if axis == "y" {
+    normal = vec3(Float64(0), Float64(1), Float64(0))
+    centre_gap = b.position.y - a.position.y
+  }
+  if axis == "z" {
+    normal = vec3(Float64(0), Float64(0), Float64(1))
+    centre_gap = b.position.z - a.position.z
+  }
+  if centre_gap < Float64(0) { normal = scale3(normal, Float64(0) - Float64(1)) }
+  define inverse_a = Float64(1) / a.mass
+  define inverse_b = Float64(1) / b.mass
+  define inverse_total = inverse_a + inverse_b
+  define first = box_moved(a,
+    sub3(a.position, scale3(normal, depth * inverse_a / inverse_total)),
+    a.velocity)
+  define second = box_moved(b,
+    add3(b.position, scale3(normal, depth * inverse_b / inverse_total)),
+    b.velocity)
+  define closing = dot3(sub3(second.velocity, first.velocity), normal)
+  if closing >= Float64(0) {
+    return success(BoxPair { first: first, second: second, hit: true, axis: axis })
+  }
+  define bounce = (a.restitution + b.restitution) / Float64(2)
+  define impulse_size = -(Float64(1) + bounce) * closing / inverse_total
+  define impulse = scale3(normal, impulse_size)
+  success(BoxPair {
+    first: box_moved(first, first.position,
+      sub3(first.velocity, scale3(impulse, inverse_a))),
+    second: box_moved(second, second.position,
+      add3(second.velocity, scale3(impulse, inverse_b))),
+    hit: true, axis: axis
+  })
+}
+# One gravity step and the floor plane, as step_sphere.
+public function step_box(thing: Box3, gravity: Vec3, step_seconds: Float64, floor_y: Float64) -> Result<Box3, Text> {
+  if thing.mass <= Float64(0) { return failure("a box needs a mass above zero") }
+  if step_seconds <= Float64(0) or step_seconds > Float64(1) {
+    return failure("a physics step is above zero and at most one second")
+  }
+  define velocity = add3(thing.velocity, scale3(gravity, step_seconds))
+  define position = add3(thing.position, scale3(velocity, step_seconds))
+  if position.y - thing.half.y >= floor_y {
+    return success(box_moved(thing, position, velocity))
+  }
+  change bounce_y = velocity.y
+  if bounce_y < Float64(0) { bounce_y = -bounce_y * thing.restitution }
+  if bounce_y < Float64(1) / Float64(2) { bounce_y = Float64(0) }
+  success(box_moved(thing,
+    vec3(position.x, floor_y + thing.half.y, position.z),
+    vec3(velocity.x, bounce_y, velocity.z)))
+}
+function bounce_axis(centre: Float64, speed: Float64, half: Float64, low: Float64, high: Float64, restitution: Float64) -> Vec3 {
+  # Answers (centre, speed, hit as 1 or 0) packed in a
+  # Vec3, because this module has no pair type of its own.
+  if centre - half < low {
+    change out_speed = speed
+    if out_speed < Float64(0) { out_speed = -out_speed * restitution }
+    return vec3(low + half, out_speed, Float64(1))
+  }
+  if centre + half > high {
+    change out_speed = speed
+    if out_speed > Float64(0) { out_speed = -out_speed * restitution }
+    return vec3(high - half, out_speed, Float64(1))
+  }
+  vec3(centre, speed, Float64(0))
+}
+# One step inside a room: gravity, then bounce off all
+# six walls. The room must be bigger than the box on
+# every axis, said plainly when it is not.
+public function step_box_in_room(thing: Box3, gravity: Vec3, step_seconds: Float64, room_min: Vec3, room_max: Vec3) -> Result<Box3, Text> {
+  if thing.mass <= Float64(0) { return failure("a box needs a mass above zero") }
+  if step_seconds <= Float64(0) or step_seconds > Float64(1) {
+    return failure("a physics step is above zero and at most one second")
+  }
+  if room_max.x - room_min.x < thing.half.x * Float64(2) or
+      room_max.y - room_min.y < thing.half.y * Float64(2) or
+      room_max.z - room_min.z < thing.half.z * Float64(2) {
+    return failure("the room must be bigger than the box on every axis")
+  }
+  define velocity = add3(thing.velocity, scale3(gravity, step_seconds))
+  define position = add3(thing.position, scale3(velocity, step_seconds))
+  define x_done = bounce_axis(position.x, velocity.x, thing.half.x,
+    room_min.x, room_max.x, thing.restitution)
+  define y_done = bounce_axis(position.y, velocity.y, thing.half.y,
+    room_min.y, room_max.y, thing.restitution)
+  define z_done = bounce_axis(position.z, velocity.z, thing.half.z,
+    room_min.z, room_max.z, thing.restitution)
+  change settle_y = y_done.y
+  if y_done.z == Float64(1) and settle_y > Float64(0) and
+      settle_y < Float64(1) / Float64(2) and position.y < room_min.y + thing.half.y {
+    settle_y = Float64(0)
+  }
+  success(box_moved(thing,
+    vec3(x_done.x, y_done.x, z_done.x),
+    vec3(x_done.y, settle_y, z_done.y)))
+}
+function count_boxes(items: List<Box3>) -> Int {
+  change total = 0
+  for each item in items { total = total + 1 }
+  total
+}
+# Whole box world: gravity and floor for each, then
+# every pair in index order. At most 64 boxes.
+public function step_boxes(boxes: List<Box3>, gravity: Vec3, step_seconds: Float64, floor_y: Float64) -> Result<List<Box3>, Text> {
+  define total = count_boxes(boxes)
+  if total > 64 { return failure("a 3D world holds at most 64 boxes") }
+  change moved: List<Box3> = []
+  for each thing in boxes {
+    moved = append(moved, try step_box(thing, gravity, step_seconds, floor_y))
+  }
+  change i = 0
+  while i < total {
+    change j = i + 1
+    while j < total {
+      define pair = try collide_boxes(moved[i], moved[j])
+      moved[i] = pair.first
+      moved[j] = pair.second
+      j = j + 1
+    }
+    i = i + 1
+  }
+  success(moved)
+}
+# A camera as a value: where it sits, which way it faces
+# (yaw turns right, pitch looks up, both in degrees),
+# and its focal length in pixels. Projection reuses
+# project() above, so the canvas and its centre stay
+# the ones the spheres already draw on.
+public record Camera3 {
+  position: Vec3
+  yaw_degrees: Float64
+  pitch_degrees: Float64
+  focal: Float64
+}
+public function camera3(position: Vec3, yaw_degrees: Float64, pitch_degrees: Float64, focal: Float64) -> Result<Camera3, Text> {
+  if pitch_degrees < Float64(0) - Float64(80) or pitch_degrees > Float64(80) {
+    return failure("a camera pitch is from -80 to 80 degrees")
+  }
+  if focal < Float64(50) or focal > Float64(1000) {
+    return failure("a camera focal length is from 50 to 1000")
+  }
+  change yaw = yaw_degrees
+  while yaw > Float64(180) {
+    yaw = yaw - Float64(360)
+  }
+  while yaw <= Float64(0) - Float64(180) {
+    yaw = yaw + Float64(360)
+  }
+  success(Camera3 {
+    position: position, yaw_degrees: yaw,
+    pitch_degrees: pitch_degrees, focal: focal
+  })
+}
+public function turn_camera3(camera: Camera3, yaw_delta: Float64, pitch_delta: Float64) -> Camera3 {
+  change pitch = camera.pitch_degrees + pitch_delta
+  if pitch < Float64(0) - Float64(80) { pitch = Float64(0) - Float64(80) }
+  if pitch > Float64(80) { pitch = Float64(80) }
+  change yaw = camera.yaw_degrees + yaw_delta
+  while yaw > Float64(180) {
+    yaw = yaw - Float64(360)
+  }
+  while yaw <= Float64(0) - Float64(180) {
+    yaw = yaw + Float64(360)
+  }
+  Camera3 {
+    position: camera.position, yaw_degrees: yaw,
+    pitch_degrees: pitch, focal: camera.focal
+  }
+}
+public function move_camera3(camera: Camera3, move: Vec3) -> Camera3 {
+  Camera3 {
+    position: add3(camera.position, move), yaw_degrees: camera.yaw_degrees,
+    pitch_degrees: camera.pitch_degrees, focal: camera.focal
+  }
+}
+# A world point in camera space: x right, y up, z ahead.
+# Ahead of the camera means z above zero, which is the
+# test project() already makes.
+public function camera_point(camera: Camera3, point: Vec3) -> Vec3 {
+  define relative = sub3(point, camera.position)
+  define unyawed = apply_mat4(
+    rotation_y4(degrees(-camera.yaw_degrees)), relative)
+  apply_mat4(rotation_x4(degrees(camera.pitch_degrees)), unyawed)
+}
+public function project_camera(camera: Camera3, point: Vec3, radius: Float64) -> Option<Projected> {
+  define seen = camera_point(camera, point)
+  # project() measures y from its fixed camera height of
+  # 2, so hand it the camera-space height plus that 2.
+  project(vec3(seen.x, seen.y + Float64(2), seen.z), radius, camera.focal)
+}
+# Draw boxes as screen rectangles from their centres and
+# half sizes. This is the axis-aligned approximation: a
+# box turned relative to the camera still draws as a
+# rectangle, sized by depth. Corners in perspective are
+# a later slice, not claimed here. At most 64 drawn.
+public function draw_boxes(boxes: List<Box3>, camera: Camera3, colour: Text) -> Text {
+  change out = ""
+  change index = 0
+  while index < length(boxes) and index < 64 {
+    define thing = boxes[index]
+    define seen = camera_point(camera, thing.position)
+    match project_camera(camera, thing.position, Float64(0)) {
+      some(placed) => {
+        define scale = camera.focal / seen.z
+        change width = Int(round(thing.half.x * Float64(2) * scale))
+        change height = Int(round(thing.half.y * Float64(2) * scale))
+        if width < 1 { width = 1 }
+        if width > 360 { width = 360 }
+        if height < 1 { height = 1 }
+        if height > 480 { height = 480 }
+        if out != "" { out = out + ";" }
+        out = out + "rect {placed.x - div_floor(width, 2)} {placed.y - div_floor(height, 2)} {width} {height} {safe_colour(colour)}"
+      }
+      none => { }
+    }
+    index = index + 1
+  }
+  if out == "" { return "text 10 40 white nothing in view" }
+  out
+}
