@@ -8,14 +8,16 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.14.0 local, not pushed/tagged** (update-over
-> standard docs/update-over.md + startup snapshot ADR 0043;
-> Jason 1.13.1: Wordfall update-over error, Emberfall ok,
-> starts 11s/13s, saves banner both, no save crash reported).
+> **Status: 1.15.0 local, not pushed/tagged** (blast roadmap
+> ADR 0044: physics joints/sweep/sleep/islands, testing +
+> CLI run-plan, GUI + sandbox words, assets manifest, 3D
+> physics + third app Orbitfall one game per APK; update-over
+> standard docs/update-over.md unchanged).
 > v1.7.1 tagged Latest 40c390f; 1.13.1 pushed bf85bd1 CI #731.
 > Language specified in `docs/spec/language.md`, frozen for 1.0.
-> Proofs: calculator, notes, Emberfall + Wordfall one game per
-> APK, reusable game/physics/engine stdlib. Known limits:
+> Proofs: calculator, notes, Emberfall + Wordfall + Orbitfall
+> one game per APK, reusable game/physics/engine/testing/
+> gui/assets/physics3d stdlib. Known limits:
 > `docs/decisions/0034-complete-switch-over.md`, roadmap deep-dive
 > section, Do-Not-Claim list. ADR index: `docs/decisions/README.md`.
 
@@ -108,3 +110,5 @@ Core crates have **no external dependencies**. Shell uses wry/tao on desktop and
 1.13.1 (25 Dec 2026, local, not pushed/tagged): signing-assert fingerprint transcription fix only. 1.13.0 expected 8c9814f2550f2bfe0ccb7f6de37dfeae0a0d8ce5b6a7e83ce1c1e3b8eb8afb50 was wrong after the 8c9814f2 prefix (browser-report transcription); actual consistent cert is 8c9814f214a350526d363b093ea5ffd2b5d5ee77e86f9c36634a9315e8fb500c. Both are 64 hex chars, so CI now asserts exactly 64 lowercase hex chars for expected and actual (naming lengths) before comparing, and versionCode floor rises to above 11300 (11301). No language/game change; 1.13.0 deep-dive fixes ride along unverified on device. Jason APK update-over test still owed after push/CI; v1.7.1 remains tagged Latest.
 
 - 1.14.0 (30 Dec 2026, local, not pushed/tagged): Jason 1.13.1 — Wordfall will not update over, Emberfall ok; Wordfall start 11s, Emberfall 13s; both saves allowed/not banner visible, no save crash reported (recorded verified as reported; popup/persistence not separately confirmed). Update-over standardised in docs/update-over.md (package per game, one cert fingerprint, versionCode major*10000+minor*100+patch strictly rising, CI asserts all three, one-time uninstall if installed cert differs, export code first). Startup snapshot ADR 0043: checked AST snapshots shipped for both games, shell starts from snapshot skipping lex/parse/check; VM session start Wordfall 8.486s -> 1.583s, Emberfall 9.085s -> 1.955s; Kotlin nativeStart before WebView setup. Snapshot equality + malformed-table tests permanent. Phone start/update-over unverified; v1.7.1 remains tagged Latest.
+
+- 1.15.0 (30 Dec 2026, local, not pushed/tagged, ADR 0044): Jason blast-roadmap chunk, all stages: (1) physics joints/springs, continuous swept collision, sleeping bodies, islands in stdlib/physics.tc; (2) Phase 6 stdlib/testing.tc check/expect/report + examples/testing.tc, CLI run/check argument logic in tools/cli.tc run-plan (host carries out plan, malformed = usage), dedupe/bytecode measured note only (frontend 1852 + checker 4112 parity lines beside runtime.tc 10434; no fake compiler); (3) Phase 7 stdlib/gui.tc widgets/layout/events validated + examples/gui.tc, sandbox safe_path/safe_asset_name words, no network; (4) Phase 8 stdlib/assets.tc manifest/hash/version/licence validation + examples/assets.tc (hash is a checksum, not security); (5) 3D stdlib/physics3d.tc Vec3/Mat4, sphere gravity/plane/sphere collision, perspective projection + examples/physics3d.tc, third app Orbitfall (apps/orbitfall/screen.tc, falling/bouncing projected spheres) own shell feature orbitfall + CI third APK tangocode-orbitfall-apk package uk.tangocode.shell.orbitfall label Orbitfall signing assert/versionCode 11500 floor above 11400, startup snapshot shipped (VM start 3.531s source -> 0.821s snapshot; Emberfall/Wordfall snapshots byte-identical). One game per APK, update-over standard unchanged, breadcrumbs keep. Push/CI + Jason device test owed; Memory Room 1.15.0 node owed parent-side (artifact actions unavailable worker); v1.7.1 remains tagged Latest.
