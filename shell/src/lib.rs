@@ -149,7 +149,7 @@ if(l.indexOf('consent:')==0||l=='delete-data'){if(consentQueued){return}consentQ
 if(busy){queue.push(l);return}
 dispatch(l)}
 window.tangoAck=function(){busy=false;if(inFlight&&(inFlight.indexOf('consent:')==0||inFlight=='delete-data')){consentQueued=false}inFlight=null;var n=queue.next();if(n){dispatch(n)}};
-var timer=null;var last=0;function startGame(){sendTap('start');if(!timer){last=Date.now();timer=setInterval(function(){var now=Date.now();sendTap('frame:'+(now-last));last=now},33)}}
+var timer=null;var last=0;function startGame(){sendTap('start');if(!timer){last=Date.now();timer=setInterval(function(){var now=Date.now();sendTap('frame:'+(now-last));last=now},16)}}
 function hold(id,name){var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){e.preventDefault();if(pid!==null){return}pid=e.pointerId;try{b.setPointerCapture(pid)}catch(err){}sendTap('down:'+name)});['pointerup','pointercancel'].forEach(function(ev){b.addEventListener(ev,function(e){if(e.pointerId!==pid){return}pid=null;sendTap('up:'+name)})})}
 document.getElementById('start').addEventListener('pointerdown',function(e){e.preventDefault();startGame()});document.getElementById('pause').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('pause')});document.getElementById('sound').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('sound')});document.getElementById('scores').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('scores')});document.getElementById('export').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('export')});document.getElementById('save-name').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))});document.getElementById('import').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){e.preventDefault();if(!deleteArmed){deleteArmed=true;e.target.textContent='Tap again to delete';return}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')});function consentTap(l){sendTap(l)}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:allow')});document.getElementById('no-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:deny')});hold('left','left');hold('right','right');hold('jump','jump');
 document.addEventListener('keydown',function(e){if(e.repeat){return}if(e.key=='ArrowLeft'){sendTap('down:left')}else if(e.key=='ArrowRight'){sendTap('down:right')}else if(e.key=='ArrowUp'||e.key==' '){e.preventDefault();sendTap('down:jump')}else if(e.key=='p'){sendTap('pause')}});
@@ -188,7 +188,12 @@ fn int_token(s: &str) -> Option<i64> {
 /// whitelist, text is escaped.
 pub fn draw_script(line: &str) -> Option<String> {
     let body = line.strip_prefix("draw:")?;
-    let mut js = String::from("var c=document.getElementById('game');if(c){var x=c.getContext('2d');x.font='18px sans-serif';");
+    // 1.16.0 FPS pass: reserve once, write in place — a
+    // format! allocation per draw command per frame was
+    // host-side frame cost on top of the interpreter.
+    let mut js = String::with_capacity(body.len() * 2 + 160);
+    js.push_str("var c=document.getElementById('game');if(c){var x=c.getContext('2d');x.font='18px sans-serif';");
+    use std::fmt::Write as _;
     // Tone sequences (game.tune/sound_effect): each beep in
     // one draw line starts after the previous, not all at
     // once. Frequencies stay validated ints either way.
@@ -197,35 +202,36 @@ pub fn draw_script(line: &str) -> Option<String> {
         let parts: Vec<&str> = command.split_whitespace().collect();
         match parts.as_slice() {
             ["clear", colour] if valid_colour(colour) => {
-                js.push_str(&format!("x.fillStyle='{colour}';x.fillRect(0,0,360,480);"))
+                let _ = write!(js, "x.fillStyle='{colour}';x.fillRect(0,0,360,480);");
             }
             ["rect", a, b, w, h, colour] if valid_colour(colour) => {
                 let (a, b, w, h) = (int_token(a)?, int_token(b)?, int_token(w)?, int_token(h)?);
-                js.push_str(&format!(
-                    "x.fillStyle='{colour}';x.fillRect({a},{b},{w},{h});"
-                ))
+                let _ = write!(js, "x.fillStyle='{colour}';x.fillRect({a},{b},{w},{h});");
             }
             ["circle", a, b, r, colour] if valid_colour(colour) => {
                 let (a, b, r) = (int_token(a)?, int_token(b)?, int_token(r)?);
-                js.push_str(&format!(
+                let _ = write!(
+                    js,
                     "x.fillStyle='{colour}';x.beginPath();x.arc({a},{b},{r},0,6.283);x.fill();"
-                ))
+                );
             }
             ["text", a, b, colour, words @ ..] if valid_colour(colour) && !words.is_empty() => {
                 let (a, b) = (int_token(a)?, int_token(b)?);
-                js.push_str(&format!(
+                let _ = write!(
+                    js,
                     "x.fillStyle='{colour}';x.fillText(\"{}\",{a},{b});",
                     escape_js(&words.join(" "))
-                ));
+                );
                 // The page heading mirrors the game's score line.
                 // It was static HTML ("Score 0 Lives 3") and never
                 // updated, so lives looked stuck at 3 on device
                 // even though the program decremented them.
                 if let ["Score", score, "Lives", lives] = words {
                     let (score, lives) = (int_token(score)?, int_token(lives)?);
-                    js.push_str(&format!(
+                    let _ = write!(
+                        js,
                         "document.getElementById('display').textContent=\"Score {score} Lives {lives}\";"
-                    ));
+                    );
                 }
                 // Export code (1.11.0): mirror it into the
                 // page input so it can be copied, not just
@@ -249,7 +255,7 @@ pub fn draw_script(line: &str) -> Option<String> {
                 }
                 let delay = beep_index as f64 * 0.09;
                 beep_index += 1;
-                js.push_str(&format!("try{{var A=window.AudioContext||window.webkitAudioContext;if(A){{window._ac=window._ac||new A();var o=window._ac.createOscillator();var g=window._ac.createGain();o.frequency.value={freq};g.gain.value=0.05;o.connect(g);g.connect(window._ac.destination);var at=window._ac.currentTime+{delay:.2};o.start(at);o.stop(at+0.07)}}}}catch(e){{}}"));
+                let _ = write!(js, "try{{var A=window.AudioContext||window.webkitAudioContext;if(A){{window._ac=window._ac||new A();var o=window._ac.createOscillator();var g=window._ac.createGain();o.frequency.value={freq};g.gain.value=0.05;o.connect(g);g.connect(window._ac.destination);var at=window._ac.currentTime+{delay:.2};o.start(at);o.stop(at+0.07)}}}}catch(e){{}}");
             }
             _ => return None,
         }
@@ -1021,8 +1027,14 @@ fn tap_script_with_root(
     let began = std::time::Instant::now();
     let session = &mut bundled.session;
     let mut host = CaptureHost::default();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        on_big_stack(|| match session.as_mut() {
+    // 1.16.0 FPS pass: no thread spawn per tap. The
+    // session driver already runs the program on its own
+    // big-stack thread; this caller only sends the label
+    // and waits on the channel, shallow work that does
+    // not need a fresh 32 MiB stack every frame. Session
+    // start/reset keep on_big_stack.
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match session.as_mut() {
             Some(session) => {
                 if label == "C" && session.is_poisoned() {
                     let mut reset_host = match game {
@@ -1037,15 +1049,14 @@ fn tap_script_with_root(
                 session.tap(label, &mut host).map_err(|d| format!("{d:?}"))
             }
             None => Err("program did not start".to_string()),
-        })
-    }));
+        }));
     let frame_ms = began.elapsed().as_secs_f64() * 1000.0;
     if let Some(kind) = save_kind {
         // Done vs failed discriminates a program diagnostic /
         // caught panic from a native crash (begin, no done).
         breadcrumb(&format!(
             "stage save tap {kind} {}",
-            if matches!(outcome, Ok(Some(Ok(())))) {
+            if matches!(outcome, Ok(Ok(()))) {
                 "done"
             } else {
                 "failed"
@@ -1053,7 +1064,7 @@ fn tap_script_with_root(
         ));
     }
     let mut script = match outcome {
-        Ok(Some(Ok(()))) => match host.lines.last() {
+        Ok(Ok(())) => match host.lines.last() {
             Some(line) if line.starts_with("draw:") => {
                 // Draw-diff (1.11.0): an identical frame
                 // (title/paused) is ack-only — the canvas
@@ -1069,7 +1080,7 @@ fn tap_script_with_root(
             Some(line) => display_script(line),
             None => status_script("tap received, no output"),
         },
-        Ok(Some(Err(message))) => {
+        Ok(Err(message)) => {
             eprintln!("{message}");
             display_and_status_script("Something went wrong — press C", "error — press C")
         }
@@ -1622,7 +1633,7 @@ mod tests {
         assert!(html.contains("Emberfall") && html.contains("startGame()"));
         assert!(html.contains("hold('left','left')") && html.contains("down:jump"));
         assert!(html.contains("ArrowRight") && html.contains("up:drag"));
-        assert!(html.contains("setInterval") && html.contains("},33)"));
+        assert!(html.contains("setInterval") && html.contains("},16)"));
         assert!(html.contains("class=pad") && html.contains("class=jump"));
         // 1.12.0: input coalesces through the extracted queue,
         // never an unbounded pendingButtons list.
@@ -2185,7 +2196,7 @@ mod tests {
             last_draw: None,
         };
         let script = consent_tap_script(&mut bundled, EMBERFALL, Some(&root), true);
-        assert!(script.contains("Saves allowed - no restart"), "{script}");
+        assert!(script.contains("Saves on - automatic"), "{script}");
         assert!(bundled.session.is_some());
         assert!(read_consent(&root, EMBERFALL_GAME_ID));
         drop(bundled);
@@ -2237,7 +2248,7 @@ mod tests {
         // Allow: remembered, folder created, live gate opened,
         // same session (score/scene survive: no restart).
         let script = tap_with_root(&mut session, "consent:allow", Some(EMBERFALL), Some(&root));
-        assert!(script.contains("Saves allowed - no restart"), "{script}");
+        assert!(script.contains("Saves on - automatic"), "{script}");
         assert!(!script.contains('#') && !script.contains('%'));
         assert!(read_consent(&root, EMBERFALL_GAME_ID));
         assert!(root.join(EMBERFALL_GAME_ID).is_dir());
@@ -2245,7 +2256,7 @@ mod tests {
         assert!(tap_script(&mut session, "start").contains("fillRect"));
         // No saves: revocation remembered and applied at once.
         let script = tap_with_root(&mut session, "consent:deny", Some(EMBERFALL), Some(&root));
-        assert!(script.contains("Saves denied - no restart"), "{script}");
+        assert!(script.contains("Saves off"), "{script}");
         assert!(!read_consent(&root, EMBERFALL_GAME_ID));
         assert!(session.is_some());
         assert!(tap_script(&mut session, "start").contains("fillRect"));
@@ -2264,7 +2275,7 @@ mod tests {
         }
         for _ in 0..2 {
             let script = tap_with_root(&mut session, "consent:allow", Some(EMBERFALL), Some(&root));
-            assert!(script.contains("Saves allowed - no restart"), "{script}");
+            assert!(script.contains("Saves on - automatic"), "{script}");
             assert!(session.is_some());
         }
         assert!(tap_script(&mut session, "start").contains("fillRect"));
@@ -2453,7 +2464,7 @@ mod tests {
     fn popup_clears_on_new_game_both_games() {
         // Jason 25 Dec: game-over popup remained on next game.
         // reset_game never cleared show_panel (deep dive).
-        for game in [EMBERFALL, WORDFALL] {
+        for game in [EMBERFALL, WORDFALL, ORBITFALL] {
             let root = save_test_root(&format!("popup-{}", game.id));
             let mut bundled = BundledSession {
                 session: start_game_session(Some(&root), game.id, game.snapshot),
@@ -2472,13 +2483,69 @@ mod tests {
     }
 
     #[test]
+    fn orbitfall_boundaries_and_autosave_panel() {
+        // Jason 31 Dec: Orbitfall boundaries needed
+        // adjusting, saves automatic in background.
+        // Mash Jump/Left/Right/drag for 600 frames: every
+        // drawn circle centre must stay on the 360x480
+        // canvas (radius-aware walls + ceiling), session
+        // alive, arena border drawn.
+        let root = save_test_root("orbitfall-bounds");
+        let mut bundled = BundledSession {
+            session: start_game_session(Some(&root), ORBITFALL_GAME_ID, ORBITFALL_SNAPSHOT),
+            game: Some(ORBITFALL),
+            last_draw: None,
+        };
+        let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
+        assert!(script.contains("Saves on - automatic"), "{script}");
+        assert!(!script.contains("Top scores"), "{script}");
+        let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
+        let mut script = String::new();
+        for frame in 0..600 {
+            if frame % 30 == 0 {
+                let _ = tap_script_with_root(&mut bundled, "down:jump", Some(&root));
+                let _ = tap_script_with_root(&mut bundled, "down:right", Some(&root));
+                let _ = tap_script_with_root(&mut bundled, "drag:360", Some(&root));
+            }
+            if frame % 30 == 15 {
+                let _ = tap_script_with_root(&mut bundled, "up:right", Some(&root));
+                let _ = tap_script_with_root(&mut bundled, "down:left", Some(&root));
+                let _ = tap_script_with_root(&mut bundled, "drag:0", Some(&root));
+            }
+            if frame % 30 == 29 {
+                let _ = tap_script_with_root(&mut bundled, "up:left", Some(&root));
+            }
+            script = tap_script_with_root(&mut bundled, "frame:16", Some(&root));
+            assert!(
+                !script.contains("Something went wrong"),
+                "frame {frame}: {script}"
+            );
+            // Every arc centre on canvas.
+            for part in script.split("x.arc(").skip(1) {
+                let mut nums = part.split(',');
+                let cx: i64 = nums.next().unwrap_or("0").parse().unwrap_or(-999);
+                let cy: i64 = nums.next().unwrap_or("0").parse().unwrap_or(-999);
+                assert!((0..=360).contains(&cx), "frame {frame} cx {cx}: {script}");
+                assert!((0..=480).contains(&cy), "frame {frame} cy {cy}: {script}");
+            }
+        }
+        assert!(
+            script.contains("fillRect(4,70,352,4)"),
+            "arena border: {script}"
+        );
+        assert!(bundled.session.is_some());
+        drop(bundled);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn save_layers_visible_in_both_games() {
         // 1.11.0 table, both games: sound setting, scores
         // panel, profile name, export code mirrored to the
         // page input, bad import refused, good import lands.
         // Consent denied throughout: layers still work for
         // the session and saving is a plain message.
-        for game in [EMBERFALL, WORDFALL] {
+        for game in [EMBERFALL, WORDFALL, ORBITFALL] {
             let root = save_test_root(&format!("layers-{}", game.id));
             let mut bundled = BundledSession {
                 session: start_game_session(Some(&root), game.id, game.snapshot),
@@ -2487,12 +2554,22 @@ mod tests {
             };
             let script = tap_script_with_root(&mut bundled, "start", Some(&root));
             assert!(script.contains("Score 0 Lives 3"), "{} {script}", game.id);
+            // 1.16.0 automatic saves: sound/profile save in
+            // the background, panel stays shut until Scores.
             let script = tap_script_with_root(&mut bundled, "sound", Some(&root));
             assert!(script.contains("Sound off"), "{} {script}", game.id);
-            assert!(script.contains("Top scores"), "{} {script}", game.id);
-            assert!(script.contains("Saves are off"), "{} {script}", game.id);
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            assert!(script.contains("saves are off"), "{} {script}", game.id);
             let script = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
+            assert!(
+                script.contains("Name saved automatically JASON"),
+                "{} {script}",
+                game.id
+            );
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
             assert!(script.contains("Player JASON"), "{} {script}", game.id);
+            let _ = tap_script_with_root(&mut bundled, "scores", Some(&root));
             let script = tap_script_with_root(&mut bundled, "export", Some(&root));
             assert!(script.contains("Code TANGO1-"), "{} {script}", game.id);
             assert!(
@@ -2507,7 +2584,11 @@ mod tests {
             let code = script[start..].split('"').next().expect("code").to_string();
             let _ = tap_script_with_root(&mut bundled, "profile:OTHER", Some(&root));
             let script = tap_script_with_root(&mut bundled, &format!("import:{code}"), Some(&root));
+            assert!(script.contains("Code imported"), "{} {script}", game.id);
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
             assert!(script.contains("Player JASON"), "{} {script}", game.id);
+            let _ = tap_script_with_root(&mut bundled, "scores", Some(&root));
             let script = tap_script_with_root(
                 &mut bundled,
                 "import:TANGO1-1-1-0-0-0-0-0-0-9999",
@@ -2518,6 +2599,8 @@ mod tests {
                 "{} {script}",
                 game.id
             );
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
+            assert!(script.contains("Top scores"), "{} {script}", game.id);
             let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
             assert!(!script.contains("Top scores"), "{} {script}", game.id);
             assert!(bundled.session.is_some());
@@ -2543,7 +2626,7 @@ mod tests {
 
     #[test]
     fn delete_my_data_removes_folder_and_consent() {
-        for game in [EMBERFALL, WORDFALL] {
+        for game in [EMBERFALL, WORDFALL, ORBITFALL] {
             let root = save_test_root(&format!("delete-{}", game.id));
             let mut bundled = BundledSession {
                 session: start_game_session(Some(&root), game.id, game.snapshot),
@@ -2551,7 +2634,11 @@ mod tests {
                 last_draw: None,
             };
             let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
-            assert!(script.contains("Saves allowed"), "{} {script}", game.id);
+            assert!(
+                script.contains("Saves on - automatic"),
+                "{} {script}",
+                game.id
+            );
             let _ = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
             assert!(
                 root.join(game.id).join("slot1.save").exists(),
@@ -2568,7 +2655,10 @@ mod tests {
             assert!(!root.join(game.id).exists(), "{} folder gone", game.id);
             assert!(!read_consent(&root, game.id), "{} consent gone", game.id);
             assert!(bundled.session.is_some());
-            // Panel already shown by delete, with defaults back.
+            // Panel stays shut after delete (1.16.0);
+            // Scores shows defaults back.
+            assert!(!script.contains("Top scores"), "{} {script}", game.id);
+            let script = tap_script_with_root(&mut bundled, "scores", Some(&root));
             assert!(script.contains("Player Player"), "{} {script}", game.id);
             drop(bundled);
             let _ = std::fs::remove_dir_all(&root);
@@ -2580,7 +2670,7 @@ mod tests {
         // Allow saves, play, change settings mid-game, then
         // a fresh session on the same root sees them: the
         // 1.8.0 save-crash path, both games.
-        for game in [EMBERFALL, WORDFALL] {
+        for game in [EMBERFALL, WORDFALL, ORBITFALL] {
             let root = save_test_root(&format!("persist-{}", game.id));
             let mut bundled = BundledSession {
                 session: start_game_session(Some(&root), game.id, game.snapshot),
@@ -2588,7 +2678,11 @@ mod tests {
                 last_draw: None,
             };
             let script = tap_script_with_root(&mut bundled, "consent:allow", Some(&root));
-            assert!(script.contains("Saves allowed"), "{} {script}", game.id);
+            assert!(
+                script.contains("Saves on - automatic"),
+                "{} {script}",
+                game.id
+            );
             let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
             for _ in 0..10 {
                 let script = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
@@ -2600,7 +2694,11 @@ mod tests {
                 assert!(script.contains("Game frame"), "{} fps {script}", game.id);
             }
             let script = tap_script_with_root(&mut bundled, "profile:JASON", Some(&root));
-            assert!(script.contains("Name saved JASON"), "{} {script}", game.id);
+            assert!(
+                script.contains("Name saved automatically JASON"),
+                "{} {script}",
+                game.id
+            );
             let script = tap_script_with_root(&mut bundled, "sound", Some(&root));
             assert!(script.contains("Sound off"), "{} {script}", game.id);
             drop(bundled);
@@ -2646,7 +2744,11 @@ mod tests {
     #[ignore]
     fn frame_cost_probe() {
         let root = save_test_root("frame-cost");
-        for (game, name) in [(WORDFALL, "wordfall"), (EMBERFALL, "emberfall")] {
+        for (game, name) in [
+            (WORDFALL, "wordfall"),
+            (EMBERFALL, "emberfall"),
+            (ORBITFALL, "orbitfall"),
+        ] {
             let mut bundled = BundledSession {
                 session: start_game_session(Some(&root), game.id, game.snapshot),
                 game: Some(game),
