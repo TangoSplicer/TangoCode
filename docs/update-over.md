@@ -64,3 +64,11 @@ uninstall above succeeds.
 1.15.1 note: shipped snapshots are LF (`.gitattributes`
 `*.snapshot text eol=lf`) and the host folds CRLF checkouts
 to LF before starting a snapshot session.
+
+1.16.0 note (31 Dec 2026): Jason device-tested 1.15.1 —
+Emberfall and Orbitfall installed over, Wordfall errored
+and he did the one-time uninstall + fresh install above.
+1.16.0 (versionCode 11600) should therefore update over
+all three games if package/cert/versionCode stay standard;
+device proof owed, not claimed. Starts were 3s in all
+three games at 1.15.1.
