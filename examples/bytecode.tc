@@ -1,0 +1,158 @@
+# Bytecode words: compile an expression, run it on the
+# measured stack machine, and hand-assemble jumps and a
+# call. Run: tango run examples/bytecode.tc
+use stdlib bytecode
+use stdlib testing
+
+function outcome_text(result: Result<bytecode.Outcome, Text>) -> Text {
+  match result {
+    success(outcome) => bytecode.value_text(outcome.value)
+    failure(problem) => problem
+  }
+}
+function outcome_steps(result: Result<bytecode.Outcome, Text>) -> Int {
+  match result {
+    success(outcome) => outcome.steps
+    failure(problem) => 0 - 1
+  }
+}
+
+change suite = testing.suite("bytecode checks")
+
+# Compiled: locals in first-appearance order, measured.
+match bytecode.compile_expression("price * count + 5") {
+  success(program) => {
+    suite = testing.expect_text(suite, "local order", join(program.names, ","), "price,count")
+    suite = testing.expect_int(suite, "one constant", length(program.constants), 1)
+    show(bytecode.disassemble(program))
+    define outcome = bytecode.run(program,
+      [bytecode.int_value(12), bytecode.int_value(3)], 1000)
+    suite = testing.expect_text(suite, "price times count plus five", outcome_text(outcome), "41")
+    suite = testing.expect_int(suite, "measured steps", outcome_steps(outcome), 6)
+    match outcome {
+      success(done) => {
+        suite = testing.expect_int(suite, "deepest stack", done.deepest, 2)
+      }
+      failure(problem) => {
+        suite = testing.expect_true(suite, "run succeeds", false)
+      }
+    }
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "compile succeeds", false)
+  }
+}
+
+# Dedupe: 7 three times is one shared constant.
+match bytecode.compile_expression("7 + 7 + 7") {
+  success(program) => {
+    suite = testing.expect_int(suite, "deduped constants", length(program.constants), 1)
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "dedupe compiles", false)
+  }
+}
+suite = testing.expect_text(suite, "precedence",
+  outcome_text(bytecode.evaluate("2 + 3 * 4", [], [], 100)), "14")
+suite = testing.expect_text(suite, "brackets",
+  outcome_text(bytecode.evaluate("(2 + 3) * 4", [], [], 100)), "20")
+suite = testing.expect_text(suite, "compare and not",
+  outcome_text(bytecode.evaluate("score >= 10 and not banned",
+    ["score", "banned"], [bytecode.int_value(12), bytecode.bool_value(false)], 100)), "true")
+# Short-circuit jumps: the dividing side never runs.
+suite = testing.expect_text(suite, "and short-circuits",
+  outcome_text(bytecode.evaluate("false and 1 / 0 == 0", [], [], 100)), "false")
+suite = testing.expect_text(suite, "or short-circuits",
+  outcome_text(bytecode.evaluate("true or 1 / 0 == 0", [], [], 100)), "true")
+suite = testing.expect_text(suite, "text joins",
+  outcome_text(bytecode.evaluate("\"em\" + \"ber\"", [], [], 100)), "ember")
+suite = testing.expect_text(suite, "text equal",
+  outcome_text(bytecode.evaluate("\"fall\" == \"fall\"", [], [], 100)), "true")
+suite = testing.expect_text(suite, "division truncates toward zero",
+  outcome_text(bytecode.evaluate("-7 / 2", [], [], 100)), "-3")
+suite = testing.expect_text(suite, "remainder keeps sign",
+  outcome_text(bytecode.evaluate("-7 % 3", [], [], 100)), "-1")
+
+# Hand-assembled call: double 21 in a subroutine.
+match bytecode.assemble([
+    bytecode.push_int(21),
+    bytecode.instruction_arg("call", 3),
+    bytecode.instruction("halt"),
+    bytecode.instruction("dup"),
+    bytecode.instruction("add"),
+    bytecode.instruction("return")
+  ], []) {
+  success(program) => {
+    define outcome = bytecode.run(program, [], 100)
+    suite = testing.expect_text(suite, "call doubles", outcome_text(outcome), "42")
+    suite = testing.expect_int(suite, "call steps", outcome_steps(outcome), 6)
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "call assembles", false)
+  }
+}
+
+# Hand-assembled loop with locals: add 1 to 5.
+match bytecode.assemble([
+    bytecode.push_int(0),
+    bytecode.instruction_arg("store_local", 0),
+    bytecode.push_int(1),
+    bytecode.instruction_arg("store_local", 1),
+    bytecode.instruction_arg("load_local", 1),
+    bytecode.push_int(5),
+    bytecode.instruction("less_equal"),
+    bytecode.instruction_arg("jump_if_false", 17),
+    bytecode.instruction_arg("load_local", 0),
+    bytecode.instruction_arg("load_local", 1),
+    bytecode.instruction("add"),
+    bytecode.instruction_arg("store_local", 0),
+    bytecode.instruction_arg("load_local", 1),
+    bytecode.push_int(1),
+    bytecode.instruction("add"),
+    bytecode.instruction_arg("store_local", 1),
+    bytecode.instruction_arg("jump", 4),
+    bytecode.instruction_arg("load_local", 0),
+    bytecode.instruction("halt")
+  ], ["total", "i"]) {
+  success(program) => {
+    define outcome = bytecode.run(program, [], 1000)
+    suite = testing.expect_text(suite, "loop adds one to five", outcome_text(outcome), "15")
+    suite = testing.expect_int(suite, "loop measured steps", outcome_steps(outcome), 75)
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "loop assembles", false)
+  }
+}
+
+# Failures are sentences, never crashes or hangs.
+suite = testing.expect_text(suite, "divide by zero fails plainly",
+  outcome_text(bytecode.evaluate("1 / 0", [], [], 100)), "cannot divide by zero")
+suite = testing.expect_text(suite, "missing local fails plainly",
+  outcome_text(bytecode.evaluate("price + 1", [], [], 100)), "no value was given for price")
+suite = testing.expect_text(suite, "overflow fails plainly",
+  outcome_text(bytecode.evaluate("2147483647 * 2", [], [], 100)),
+  "that whole number result is outside -2147483648 to 2147483647")
+suite = testing.expect_text(suite, "trailing words fail plainly",
+  outcome_text(bytecode.evaluate("1 2", [], [], 100)),
+  "the expression has extra words after the value")
+match bytecode.assemble([bytecode.instruction_arg("jump", 0)], []) {
+  success(program) => {
+    suite = testing.expect_text(suite, "step limit stops a loop",
+      outcome_text(bytecode.run(program, [], 10)),
+      "the program ran past its step limit of 10")
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "loop assembles for limit", false)
+  }
+}
+match bytecode.assemble([bytecode.instruction("fly")], []) {
+  success(program) => {
+    suite = testing.expect_true(suite, "unknown instruction refused", false)
+  }
+  failure(problem) => {
+    suite = testing.expect_text(suite, "unknown instruction refused", problem, "unknown instruction: fly")
+  }
+}
+
+show(testing.report(suite))
+show(testing.all_passed(suite))

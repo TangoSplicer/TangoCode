@@ -1,0 +1,11 @@
+# Corpus words: the ported language test corpus runs in
+# TangoCode itself. Run: tango run examples/corpus.tc
+use stdlib corpus
+
+define suite = corpus.corpus_suite()
+show(corpus.report(suite))
+show(corpus.all_passed(suite))
+# The stated case count must match the cases that ran,
+# so a dropped case cannot pass unnoticed.
+show(corpus.ran_count(suite))
+show(corpus.expected_cases())

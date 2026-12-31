@@ -3,6 +3,7 @@
 # the same command text the shell draws on its canvas.
 # Run: tango run examples/gui.tc
 use stdlib gui
+use stdlib testing
 
 match gui.column(10, 10, 220, 8, [
     gui.label("title", "Orbitfall"),
@@ -52,3 +53,141 @@ match gui.safe_asset_name("tools/run.exe") {
   success(name) => show(name)
   failure(problem) => show(problem)
 }
+
+# Tree, validation and checked keyboard, as values.
+change gui_suite = testing.suite("gui tree and keyboard checks")
+define tree = [
+  gui.tree_node(gui.box("panel", "purple"), ""),
+  gui.tree_node(gui.label("heading", "Orbitfall"), "panel"),
+  gui.tree_node(gui.button("start", "Start"), "panel"),
+  gui.tree_node(gui.field("name", "Jas"), "panel")
+]
+match gui.validate_tree(tree) {
+  success(nodes) => {
+    gui_suite = testing.expect_text(gui_suite, "tree children",
+      join(gui.tree_children(nodes, "panel"), ","), "heading,start,name")
+    match gui.tree_path(nodes, "name") {
+      success(path) => {
+        gui_suite = testing.expect_text(gui_suite, "tree path",
+          join(path, "/"), "panel/name")
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_true(gui_suite, "tree path works", false)
+      }
+    }
+    match gui.tree_depth(nodes, "name") {
+      success(depth) => {
+        gui_suite = testing.expect_int(gui_suite, "tree depth", depth, 1)
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_true(gui_suite, "tree depth works", false)
+      }
+    }
+  }
+  failure(problem) => {
+    gui_suite = testing.expect_true(gui_suite, "tree validates", false)
+  }
+}
+match gui.validate_tree([
+    gui.tree_node(gui.box("a", "red"), "b"),
+    gui.tree_node(gui.box("b", "blue"), "a")
+  ]) {
+  success(nodes) => {
+    gui_suite = testing.expect_true(gui_suite, "tree cycle refused", false)
+  }
+  failure(problem) => {
+    gui_suite = testing.expect_contains(gui_suite, "tree cycle refused",
+      problem, "16 deep, or has a cycle")
+  }
+}
+match gui.column(10, 10, 220, 8, [
+    gui.label("heading", "Orbitfall"),
+    gui.button("start", "Start"),
+    gui.field("name", "Jas")
+  ]) {
+  success(screen) => {
+    gui_suite = testing.expect_text(gui_suite, "focusable order",
+      join(gui.focusable_ids(screen), ","), "start,name")
+    match gui.validate_screen(screen) {
+      success(checked) => {
+        gui_suite = testing.expect_true(gui_suite, "screen validates", true)
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_true(gui_suite, "screen validates", false)
+      }
+    }
+    match gui.key_checked(screen, "end") {
+      success(event) => {
+        gui_suite = testing.expect_text(gui_suite, "end focuses last field",
+          gui.event_text(event), "focus::name")
+        match gui.key_checked(event.screen, "o") {
+          success(typed) => {
+            match gui.widget_named(typed.screen, "name") {
+              some(item) => {
+                gui_suite = testing.expect_text(gui_suite, "typing edits field",
+                  item.label, "Jaso")
+              }
+              none => {
+                gui_suite = testing.expect_true(gui_suite, "field found", false)
+              }
+            }
+            match gui.key_checked(typed.screen, "backspace") {
+              success(edited) => {
+                match gui.widget_named(edited.screen, "name") {
+                  some(item) => {
+                    gui_suite = testing.expect_text(gui_suite, "backspace edits field",
+                      item.label, "Jas")
+                  }
+                  none => {
+                    gui_suite = testing.expect_true(gui_suite, "field found again", false)
+                  }
+                }
+              }
+              failure(problem) => {
+                gui_suite = testing.expect_true(gui_suite, "backspace works", false)
+              }
+            }
+          }
+          failure(problem) => {
+            gui_suite = testing.expect_true(gui_suite, "typing works", false)
+          }
+        }
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_true(gui_suite, "end key works", false)
+      }
+    }
+    match gui.key_checked(screen, "enter") {
+      success(event) => {
+        gui_suite = testing.expect_true(gui_suite, "enter needs focus", false)
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_text(gui_suite, "enter needs focus",
+          problem, "nothing is focused to press")
+      }
+    }
+    match gui.key_checked(screen, "f13") {
+      success(event) => {
+        gui_suite = testing.expect_true(gui_suite, "unknown key refused", false)
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_text(gui_suite, "unknown key refused",
+          problem, "that key name is not known here: f13")
+      }
+    }
+    match gui.set_label(screen, "heading", "bad;label") {
+      success(changed) => {
+        gui_suite = testing.expect_true(gui_suite, "separator label refused", false)
+      }
+      failure(problem) => {
+        gui_suite = testing.expect_contains(gui_suite, "separator label refused",
+          problem, "no semicolon")
+      }
+    }
+  }
+  failure(problem) => {
+    gui_suite = testing.expect_true(gui_suite, "keyboard screen builds", false)
+  }
+}
+show(testing.report(gui_suite))
+show(testing.all_passed(gui_suite))

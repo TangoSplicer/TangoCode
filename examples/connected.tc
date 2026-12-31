@@ -1,0 +1,107 @@
+# Connected words: declare, check and plan, with nothing
+# sent. Run: tango run examples/connected.tc
+use stdlib connected
+use stdlib testing
+
+function plan_or_problem(result: Result<connected.RequestPlan, Text>) -> Text {
+  match result {
+    success(plan) => "{plan.method} {plan.host}{plan.path}"
+    failure(problem) => problem
+  }
+}
+function reply_or_problem(result: Result<Text, Text>) -> Text {
+  match result {
+    success(words) => words
+    failure(problem) => problem
+  }
+}
+
+change suite = testing.suite("connected checks")
+suite = testing.expect_true(suite, "plain host",
+  connected.valid_host("scores.example.com"))
+suite = testing.expect_false(suite, "wildcard host refused",
+  connected.valid_host("*.example.com"))
+suite = testing.expect_false(suite, "numeric host refused",
+  connected.valid_host("192.168.1.1"))
+suite = testing.expect_false(suite, "bare word host refused",
+  connected.valid_host("localhost"))
+
+match connected.declare("orbitfall", "fetch the public leaderboard",
+    ["scores.example.com"], ["GET", "HEAD"], 65536, true) {
+  success(declared) => {
+    match connected.plan_request(declared, "GET",
+        "https://scores.example.com/board?top=10") {
+      success(plan) => {
+        show(connected.plan_text(plan))
+        suite = testing.expect_text(suite, "plan shape",
+          plan_or_problem(connected.plan_request(declared, "GET",
+            "https://scores.example.com/board?top=10")),
+          "GET scores.example.com/board")
+        suite = testing.expect_text(suite, "reply accepted",
+          reply_or_problem(connected.check_reply(plan, 200, 512, "application/json")),
+          "accept 512 bytes of application/json from scores.example.com")
+        suite = testing.expect_contains(suite, "redirect refused",
+          reply_or_problem(connected.check_reply(plan, 302, 0, "text/html")),
+          "a redirect is not followed")
+        suite = testing.expect_contains(suite, "oversize reply refused",
+          reply_or_problem(connected.check_reply(plan, 200, 70000, "text/plain")),
+          "bigger than the plan allows")
+        suite = testing.expect_contains(suite, "unknown content refused",
+          reply_or_problem(connected.check_reply(plan, 200, 10, "application/x-msdownload")),
+          "not on the checked list")
+      }
+      failure(problem) => {
+        suite = testing.expect_true(suite, "plan succeeds", false)
+      }
+    }
+    suite = testing.expect_true(suite, "declared host allowed",
+      connected.is_allowed_address(declared, "https://scores.example.com/"))
+    suite = testing.expect_false(suite, "subdomain not smuggled in",
+      connected.is_allowed_address(declared, "https://evil.scores.example.com/"))
+    suite = testing.expect_false(suite, "http refused",
+      connected.is_allowed_address(declared, "http://scores.example.com/board"))
+    suite = testing.expect_false(suite, "user name refused",
+      connected.is_allowed_address(declared, "https://jason@scores.example.com/board"))
+    suite = testing.expect_false(suite, "dot dot refused",
+      connected.is_allowed_address(declared, "https://scores.example.com/../secret"))
+    suite = testing.expect_false(suite, "percent escape refused",
+      connected.is_allowed_address(declared, "https://scores.example.com/%2e%2e/secret"))
+    suite = testing.expect_false(suite, "odd port refused",
+      connected.is_allowed_address(declared, "https://scores.example.com:8443/board"))
+    suite = testing.expect_true(suite, "standard port allowed",
+      connected.is_allowed_address(declared, "https://scores.example.com:443/board"))
+    suite = testing.expect_text(suite, "post not planned",
+      plan_or_problem(connected.plan_request(declared, "POST",
+        "https://scores.example.com/board")),
+      "only GET and HEAD can be planned, not POST")
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "declare succeeds", false)
+  }
+}
+
+# A declaration without the user's agreement is refused,
+# and so is one naming a method beyond GET and HEAD.
+match connected.declare("orbitfall", "fetch the public leaderboard",
+    ["scores.example.com"], ["GET"], 65536, false) {
+  success(declared) => {
+    suite = testing.expect_true(suite, "agreement required", false)
+  }
+  failure(problem) => {
+    suite = testing.expect_text(suite, "agreement required", problem,
+      "the user must agree before a program may use the network")
+  }
+}
+match connected.declare("orbitfall", "send scores somewhere",
+    ["scores.example.com"], ["POST"], 65536, true) {
+  success(declared) => {
+    suite = testing.expect_true(suite, "post cannot be declared", false)
+  }
+  failure(problem) => {
+    suite = testing.expect_text(suite, "post cannot be declared", problem,
+      "only GET and HEAD can be declared, not POST")
+  }
+}
+
+show(testing.report(suite))
+show(testing.all_passed(suite))

@@ -2,6 +2,7 @@
 # licences and content hashes, validated and read back.
 # Run: tango run examples/assets.tc
 use stdlib assets
+use stdlib testing
 
 show(assets.valid_version("1.15.0"))
 show(assets.valid_version("1.15"))
@@ -53,3 +54,93 @@ match assets.parse_manifest("not a manifest") {
   success(manifest) => show(manifest.app)
   failure(problem) => show(problem)
 }
+
+# Stronger hash: standard FNV-1a 64 values for ASCII,
+# checked word for word, plus a load pipeline plan.
+function hash_or_problem(result: Result<Text, Text>) -> Text {
+  match result {
+    success(hash) => hash
+    failure(problem) => problem
+  }
+}
+function pipeline_manifest() -> Result<assets.Manifest, Text> {
+  define knight = try assets.entry("art/knight.png", "1.0.0", "own-work",
+    assets.hash_text("knight pixels"))
+  define jump = try assets.entry("sound/jump.wav", "1.1.0", "CC0-1.0",
+    assets.hash_text("jump sound"))
+  define level = try assets.entry("levels/first.json", "1.0.0", "own-work",
+    assets.hash_text("level one"))
+  assets.manifest("orbitfall", "1.15.0", [level, knight, jump])
+}
+change assets_suite = testing.suite("assets pipeline checks")
+assets_suite = testing.expect_text(assets_suite, "strong hash of nothing",
+  hash_or_problem(assets.strong_hash_text("")), "cbf29ce484222325")
+assets_suite = testing.expect_text(assets_suite, "strong hash of a",
+  hash_or_problem(assets.strong_hash_text("a")), "af63dc4c8601ec8c")
+assets_suite = testing.expect_text(assets_suite, "strong hash of foobar",
+  hash_or_problem(assets.strong_hash_text("foobar")), "85944171f73967e8")
+assets_suite = testing.expect_text(assets_suite, "strong hash of knight pixels",
+  hash_or_problem(assets.strong_hash_text("knight pixels")), "23e6039a82c160f5")
+assets_suite = testing.expect_true(assets_suite, "strong hash shape",
+  assets.valid_strong_hash("23e6039a82c160f5"))
+assets_suite = testing.expect_false(assets_suite, "short hash refused",
+  assets.valid_strong_hash("23e6039a"))
+assets_suite = testing.expect_true(assets_suite, "strong hash matches",
+  assets.strong_hash_matches("knight pixels", "23e6039a82c160f5"))
+assets_suite = testing.expect_false(assets_suite, "changed content mismatches",
+  assets.strong_hash_matches("knight pixelz", "23e6039a82c160f5"))
+match pipeline_manifest() {
+  success(manifest) => {
+    define dependencies = [
+      assets.dependency("levels/first.json",
+        ["art/knight.png", "sound/jump.wav"], 12),
+      assets.dependency("art/knight.png", [], 340),
+      assets.dependency("sound/jump.wav", [], 48)
+    ]
+    match assets.load_plan(manifest, dependencies) {
+      success(plan) => {
+        show(join(plan.steps, "\n"))
+        assets_suite = testing.expect_text(assets_suite, "load order waits first",
+          join(plan.order, ","), "art/knight.png,sound/jump.wav,levels/first.json")
+        assets_suite = testing.expect_int(assets_suite, "load total",
+          plan.total_kb, 400)
+        assets_suite = testing.expect_text(assets_suite, "last step words",
+          plan.steps[2],
+          "3. load levels/first.json (12 KB) after art/knight.png, sound/jump.wav")
+      }
+      failure(problem) => {
+        assets_suite = testing.expect_true(assets_suite, "load plan works", false)
+      }
+    }
+    match assets.load_order(manifest, [
+        assets.dependency("art/knight.png", ["levels/first.json"], 1),
+        assets.dependency("levels/first.json", ["art/knight.png"], 1)
+      ]) {
+      success(order) => {
+        assets_suite = testing.expect_true(assets_suite, "circular waits refused", false)
+      }
+      failure(problem) => {
+        assets_suite = testing.expect_contains(assets_suite, "circular waits refused",
+          problem, "go in a circle")
+      }
+    }
+    match assets.verify_strong_contents(manifest,
+        ["level one", "knight pixels", "jump sound"],
+        [hash_or_problem(assets.strong_hash_text("level one")),
+         "23e6039a82c160f5",
+         hash_or_problem(assets.strong_hash_text("jump sound"))]) {
+      success(mismatch) => {
+        assets_suite = testing.expect_text(assets_suite, "strong contents match",
+          mismatch, "")
+      }
+      failure(problem) => {
+        assets_suite = testing.expect_true(assets_suite, "strong verify works", false)
+      }
+    }
+  }
+  failure(problem) => {
+    assets_suite = testing.expect_true(assets_suite, "pipeline manifest builds", false)
+  }
+}
+show(testing.report(assets_suite))
+show(testing.all_passed(assets_suite))

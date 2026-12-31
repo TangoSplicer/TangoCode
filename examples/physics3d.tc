@@ -2,6 +2,7 @@
 # and bouncing spheres, perspective projection to draw
 # commands. Run: tango run examples/physics3d.tc
 use stdlib physics3d
+use stdlib testing
 
 define a = physics3d.vec3(Float64(1), Float64(2), Float64(3))
 define b = physics3d.vec3(Float64(4), Float64(5), Float64(6))
@@ -50,3 +51,186 @@ match physics3d.project(physics3d.vec3(Float64(0), Float64(0), Float64(0) - Floa
   none => show("behind")
 }
 show(physics3d.draw_ground(Float64(0)))
+
+# Boxes: overlap, collide along x, floor and room bounce.
+change physics_suite = testing.suite("physics3d box and camera checks")
+function plain_box(x: Float64, y: Float64, z: Float64, vx: Float64, vy: Float64) -> Result<physics3d.Box3, Text> {
+  physics3d.box3(
+    physics3d.vec3(x, y, z),
+    physics3d.vec3(vx, vy, Float64(0)),
+    physics3d.vec3(Float64(1), Float64(1), Float64(1)),
+    Float64(1))
+}
+match plain_box(Float64(0), Float64(1), Float64(10), Float64(1), Float64(0)) {
+  success(first) => {
+    match plain_box(Float64(3) / Float64(2), Float64(1), Float64(10), Float64(0) - Float64(1), Float64(0)) {
+      success(second) => {
+        physics_suite = testing.expect_true(physics_suite, "boxes overlap",
+          physics3d.boxes_overlap(first, second))
+        physics_suite = testing.expect_float_near(physics_suite, "x overlap",
+          physics3d.box_overlap(first, second).x,
+          Float64(1) / Float64(2), Float64(1) / Float64(1000))
+        match physics3d.collide_boxes(first, second) {
+          success(pair) => {
+            physics_suite = testing.expect_true(physics_suite, "box hit", pair.hit)
+            physics_suite = testing.expect_text(physics_suite, "box hit axis", pair.axis, "x")
+            physics_suite = testing.expect_float_near(physics_suite, "first separated",
+              pair.first.position.x, Float64(0) - Float64(1) / Float64(4),
+              Float64(1) / Float64(1000))
+            physics_suite = testing.expect_float_near(physics_suite, "first bounces back",
+              pair.first.velocity.x, Float64(0) - Float64(3) / Float64(4),
+              Float64(1) / Float64(1000))
+            physics_suite = testing.expect_float_near(physics_suite, "second bounces away",
+              pair.second.velocity.x, Float64(3) / Float64(4),
+              Float64(1) / Float64(1000))
+            physics_suite = testing.expect_false(physics_suite, "separated boxes apart",
+              physics3d.boxes_overlap(pair.first, pair.second))
+          }
+          failure(problem) => {
+            physics_suite = testing.expect_true(physics_suite, "boxes collide", false)
+          }
+        }
+      }
+      failure(problem) => {
+        physics_suite = testing.expect_true(physics_suite, "second box builds", false)
+      }
+    }
+    match plain_box(Float64(0), Float64(6) / Float64(5), Float64(10),
+        Float64(0), Float64(0) - Float64(4)) {
+      success(falling) => {
+        match physics3d.step_box(falling, physics3d.zero3(),
+            Float64(1) / Float64(10), Float64(0)) {
+          success(stepped) => {
+            physics_suite = testing.expect_float_near(physics_suite, "box lands on floor",
+              stepped.position.y, Float64(1), Float64(1) / Float64(1000))
+            physics_suite = testing.expect_float_near(physics_suite, "box bounces up",
+              stepped.velocity.y, Float64(3), Float64(1) / Float64(1000))
+          }
+          failure(problem) => {
+            physics_suite = testing.expect_true(physics_suite, "box steps", false)
+          }
+        }
+      }
+      failure(problem) => {
+        physics_suite = testing.expect_true(physics_suite, "falling box builds", false)
+      }
+    }
+    match physics3d.step_box(first, physics3d.zero3(),
+        Float64(1) / Float64(10), Float64(0)) {
+      success(stepped) => {
+        physics_suite = testing.expect_float_near(physics_suite, "box rests on floor",
+          stepped.position.y, Float64(1), Float64(1) / Float64(1000))
+      }
+      failure(problem) => {
+        physics_suite = testing.expect_true(physics_suite, "box steps", false)
+      }
+    }
+  }
+  failure(problem) => {
+    physics_suite = testing.expect_true(physics_suite, "first box builds", false)
+  }
+}
+match physics3d.box3(
+    physics3d.vec3(Float64(48) / Float64(10), Float64(1), Float64(0)),
+    physics3d.vec3(Float64(4), Float64(0), Float64(0)),
+    physics3d.vec3(Float64(1) / Float64(2), Float64(1) / Float64(2), Float64(1) / Float64(2)),
+    Float64(1)) {
+  success(crate) => {
+    match physics3d.step_box_in_room(crate, physics3d.zero3(),
+        Float64(1) / Float64(10),
+        physics3d.vec3(Float64(0) - Float64(5), Float64(0), Float64(0) - Float64(5)),
+        physics3d.vec3(Float64(5), Float64(5), Float64(5))) {
+      success(stepped) => {
+        physics_suite = testing.expect_float_near(physics_suite, "room wall clamps",
+          stepped.position.x, Float64(9) / Float64(2), Float64(1) / Float64(1000))
+        physics_suite = testing.expect_float_near(physics_suite, "room wall bounces",
+          stepped.velocity.x, Float64(0) - Float64(3), Float64(1) / Float64(1000))
+      }
+      failure(problem) => {
+        physics_suite = testing.expect_true(physics_suite, "room step works", false)
+      }
+    }
+  }
+  failure(problem) => {
+    physics_suite = testing.expect_true(physics_suite, "crate builds", false)
+  }
+}
+match physics3d.box3(physics3d.zero3(), physics3d.zero3(),
+    physics3d.vec3(Float64(0), Float64(1), Float64(1)), Float64(1)) {
+  success(flat) => {
+    physics_suite = testing.expect_true(physics_suite, "flat box refused", false)
+  }
+  failure(problem) => {
+    physics_suite = testing.expect_text(physics_suite, "flat box refused", problem,
+      "a box half size is above zero on every axis")
+  }
+}
+
+# Camera: straight ahead, yawed right, pitched up, behind.
+match physics3d.camera3(physics3d.vec3(Float64(0), Float64(2), Float64(0)),
+    Float64(0), Float64(0), Float64(220)) {
+  success(camera) => {
+    match physics3d.project_camera(camera,
+        physics3d.vec3(Float64(2), Float64(3), Float64(10)), Float64(1)) {
+      some(seen) => {
+        physics_suite = testing.expect_int(physics_suite, "camera screen x", seen.x, 224)
+        physics_suite = testing.expect_int(physics_suite, "camera screen y", seen.y, 278)
+        physics_suite = testing.expect_int(physics_suite, "camera radius", seen.radius, 22)
+      }
+      none => {
+        physics_suite = testing.expect_true(physics_suite, "point in view", false)
+      }
+    }
+    match physics3d.project_camera(camera,
+        physics3d.vec3(Float64(0), Float64(2), Float64(0) - Float64(5)), Float64(1)) {
+      some(seen) => {
+        physics_suite = testing.expect_true(physics_suite, "behind camera hidden", false)
+      }
+      none => {
+        physics_suite = testing.expect_true(physics_suite, "behind camera hidden", true)
+      }
+    }
+    define turned = physics3d.turn_camera3(camera, Float64(90), Float64(0))
+    match physics3d.project_camera(turned,
+        physics3d.vec3(Float64(10), Float64(2), Float64(0)), Float64(1)) {
+      some(seen) => {
+        physics_suite = testing.expect_int(physics_suite, "yaw centres the point", seen.x, 180)
+        physics_suite = testing.expect_int(physics_suite, "yaw keeps height", seen.y, 300)
+      }
+      none => {
+        physics_suite = testing.expect_true(physics_suite, "yawed point in view", false)
+      }
+    }
+    define pitched = physics3d.turn_camera3(camera, Float64(0), Float64(45))
+    match physics3d.project_camera(pitched,
+        physics3d.vec3(Float64(0), Float64(2) + Float64(7071) / Float64(1000),
+          Float64(7071) / Float64(1000)), Float64(1)) {
+      some(seen) => {
+        physics_suite = testing.expect_int(physics_suite, "pitch centres the point", seen.y, 300)
+      }
+      none => {
+        physics_suite = testing.expect_true(physics_suite, "pitched point in view", false)
+      }
+    }
+    define clamped = physics3d.turn_camera3(camera, Float64(190), Float64(100))
+    physics_suite = testing.expect_float_near(physics_suite, "pitch clamped",
+      clamped.pitch_degrees, Float64(80), Float64(1) / Float64(1000))
+    physics_suite = testing.expect_float_near(physics_suite, "yaw wrapped",
+      clamped.yaw_degrees, Float64(0) - Float64(170), Float64(1) / Float64(1000))
+    match plain_box(Float64(0), Float64(2), Float64(10), Float64(0), Float64(0)) {
+      success(crate) => {
+        physics_suite = testing.expect_text(physics_suite, "drawn box",
+          physics3d.draw_boxes([crate], camera, "red"),
+          "rect 158 278 44 44 red")
+      }
+      failure(problem) => {
+        physics_suite = testing.expect_true(physics_suite, "drawn crate builds", false)
+      }
+    }
+  }
+  failure(problem) => {
+    physics_suite = testing.expect_true(physics_suite, "camera builds", false)
+  }
+}
+show(testing.report(physics_suite))
+show(testing.all_passed(physics_suite))
