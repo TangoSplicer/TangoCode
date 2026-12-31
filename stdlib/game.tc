@@ -517,7 +517,8 @@ public function save_text(keys: List<Text>, values: List<Int>) -> Result<Text, T
 # version line and a checksum line, last, that matches the
 # body above it. Anything else is not a save we wrote.
 public function save_ok(saved: Text) -> Bool {
-  define lines = split(saved, "\n")
+  # Windows CRLF saves verify exactly like LF saves.
+  define lines = split(replace(saved, "\r\n", "\n"), "\n")
   change last = length(lines) - 1
   while last >= 0 and trim(lines[last]) == "" { last = last - 1 }
   if last < 0 { return false }
@@ -534,7 +535,7 @@ public function save_ok(saved: Text) -> Bool {
 }
 public function save_value(saved: Text, key: Text) -> Option<Int> {
   if not save_ok(saved) { return none }
-  define lines = split(saved, "\n")
+  define lines = split(replace(saved, "\r\n", "\n"), "\n")
   # In v2, version and checksum are the format's own lines,
   # never the game's values. A v1 file may still hold a
   # game key called version, so only v2 reserves them.
@@ -815,7 +816,7 @@ public function save_data_from_saved(saved: Text) -> SaveData {
   change name_code = 0
   change top: List<Int> = [0, 0, 0, 0, 0]
   if save_ok(saved) {
-    define lines = split(saved, "\n")
+    define lines = split(replace(saved, "\r\n", "\n"), "\n")
     define is_v2 = trim(lines[0]) == "tango-save-2"
     change seen_best = false
     change seen_sound = false
