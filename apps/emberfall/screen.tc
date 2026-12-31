@@ -57,6 +57,7 @@ change show_panel = false
 change export_text = ""
 change panel_text = ""
 change panel_dirty = true
+change autosave_pending = false
 
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
@@ -80,9 +81,24 @@ function load_data() -> Unit {
 function persist(done_message: Text) -> Unit {
   match game.save_save_data(1, data, score) {
     success(done) => { message = done_message }
-    failure(problem) => { message = "Saves are off - tap Allow saves" }
+    failure(problem) => { message = "{done_message} - saves are off" }
   }
   panel_dirty = true
+}
+# Background autosave (1.16.0): a best change mid-run
+# only marks pending; the write flushes on pause, at a
+# terminal scene, or every 240 ticks — never on the
+# catch/gem frame that Jason felt hitch. Silent on
+# success; consent denied stays a plain message.
+function flush_autosave() -> Unit {
+  if autosave_pending {
+    autosave_pending = false
+    match game.save_save_data(1, data, score) {
+      success(done) => { }
+      failure(problem) => { message = "Saves are off - tap Allow saves" }
+    }
+    panel_dirty = true
+  }
 }
 function fold_score() -> Unit {
   change best = data.best
@@ -271,6 +287,11 @@ function step() -> Unit {
     persist("Banner reached - score saved")
     show_panel = true
   }
+  if score > data.best {
+    data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+    autosave_pending = true
+  }
+  if tick % 240 == 0 { flush_autosave() }
   camera = hero_x + 12 - 180
   if camera < 0 { camera = 0 }
   if camera > 1240 { camera = 1240 }
@@ -423,20 +444,23 @@ function draw() -> Unit {
 function on_tap(label: Text) -> Unit {
   if label == "consent-applied:allow" {
     load_data()
-    show_panel = true
+    show_panel = false
     panel_dirty = true
-    message = "Saves allowed - no restart"
+    # Automatic background save (1.16.0, Jason): consent
+    # once, then best/scores/settings save themselves;
+    # no panel covers the game and no manual save tap.
+    persist("Saves on - automatic")
     draw()
   } else if label == "consent-applied:deny" {
-    show_panel = true
+    show_panel = false
     panel_dirty = true
-    message = "Saves denied - no restart"
+    message = "Saves off"
     draw()
   } else if label == "data-deleted" {
     data = game.save_data_new()
     export_text = ""
     apply_data()
-    show_panel = true
+    show_panel = false
     panel_dirty = true
     message = "Your data is deleted"
     draw()
@@ -445,6 +469,7 @@ function on_tap(label: Text) -> Unit {
     scene = "playing"
     draw()
   } else if label == "pause" {
+    flush_autosave()
     if scene == "playing" {
       scene = "paused"
     } else if scene == "paused" {
@@ -456,8 +481,7 @@ function on_tap(label: Text) -> Unit {
     change sound_value = 0
     if sound_on { sound_value = 1 }
     data = game.SaveData { best: data.best, sound: sound_value, name_code: data.name_code, top: data.top }
-    show_panel = true
-    if sound_on { persist("Sound on") } else { persist("Sound off") }
+    if sound_on { persist("Sound on - saved automatically") } else { persist("Sound off - saved automatically") }
     draw()
   } else if label == "scores" {
     show_panel = not show_panel
@@ -474,10 +498,9 @@ function on_tap(label: Text) -> Unit {
       success(code) => {
         data = game.SaveData { best: data.best, sound: data.sound, name_code: code, top: data.top }
         apply_data()
-        show_panel = true
-        persist("Name saved {player_name}")
+        persist("Name saved automatically {player_name}")
       }
-      failure(problem) => { message = problem; show_panel = true }
+      failure(problem) => { message = problem }
     }
     draw()
   } else if starts_with(label, "import:") {
@@ -486,10 +509,10 @@ function on_tap(label: Text) -> Unit {
         data = imported
         apply_data()
         export_text = ""
-        show_panel = true
-        persist("Code imported")
+        show_panel = false
+        persist("Code imported - saved automatically")
       }
-      failure(problem) => { message = problem; show_panel = true }
+      failure(problem) => { message = problem }
     }
     draw()
   } else if label == "down:left" or label == "left" {
