@@ -732,15 +732,33 @@ impl MetaHost<'_> {
                         return failure_answer("that file would grow too large");
                     }
                 }
-                let result = if matches!(request, HostRequest::FileWrite(_, _)) {
-                    std::fs::write(&resolved, text)
-                } else {
-                    use std::io::Write;
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&resolved)
-                        .and_then(|mut file| file.write_all(text.as_bytes()))
+                // Windows sharing violation (raw OS error
+                // 32) / PermissionDenied on a just-written
+                // save file is transient (indexer/antivirus):
+                // retry briefly, other errors immediate.
+                let mut attempt = 0;
+                let result = loop {
+                    let result = if matches!(request, HostRequest::FileWrite(_, _)) {
+                        std::fs::write(&resolved, text)
+                    } else {
+                        use std::io::Write;
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&resolved)
+                            .and_then(|mut file| file.write_all(text.as_bytes()))
+                    };
+                    match result {
+                        Err(error)
+                            if attempt < 5
+                                && (error.kind() == std::io::ErrorKind::PermissionDenied
+                                    || error.raw_os_error() == Some(32)) =>
+                        {
+                            attempt += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+                        }
+                        result => break result,
+                    }
                 };
                 match result {
                     Ok(()) => ok_answer("saved"),
@@ -2098,7 +2116,13 @@ while running {
     /// snapshot shape fails TC109 instead of running.
     #[test]
     fn snapshot_session_roundtrip_and_malformed_table() {
-        let source = "change count = 0\nshow(\"ready-count\")\nfunction on_tap(label: Text) -> Unit {\n  count = count + 1\n  show(label + \" \" + text(count))\n}\n";
+        // 1.16.1: CRLF/backslash literals in the program
+        // (save code replace(saved, "\\r\\n", ...)) must
+        // survive snapshot + CRLF checkout: atom() escapes
+        // CR/backslash so payload folding cannot corrupt
+        // length prefixes. Lengths: "a\\r\\nb"=4 chars,
+        // "c\\\\rd"=4 chars (backslash + r, not CR).
+        let source = "change count = 0\nshow(\"ready-count\")\nshow(text(length(\"a\\r\\nb\")))\nshow(text(length(\"c\\\\rd\")))\nfunction on_tap(label: Text) -> Unit {\n  count = count + 1\n  show(label + \" \" + text(count))\n}\n";
         let snapshot = snapshot_source(source, &|_| None).expect("snapshot");
         assert!(snapshot.starts_with("TANGO-SNAPSHOT-1\n"), "{snapshot:.80}");
         // Deterministic: a fresh snapshot is byte-identical.
@@ -2110,7 +2134,16 @@ while running {
         session.tap("go", &mut host).expect("tap after reset");
         assert_eq!(
             host.lines,
-            vec!["ready-count", "go 1", "ready-count", "go 1"]
+            vec![
+                "ready-count",
+                "4",
+                "4",
+                "go 1",
+                "ready-count",
+                "4",
+                "4",
+                "go 1"
+            ]
         );
         drop(session);
         for bad in [
