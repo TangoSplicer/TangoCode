@@ -262,7 +262,9 @@ function draw() -> Unit {
     change drawn = Int(round(scale))
     if drawn < 1 { drawn = 1 }
     if drawn > 240 { drawn = 240 }
-    change shine = drawn / 4
+    # Whole pixels only: drawn / 4 is Decimal and the
+    # shell draw validator rejects 108.5 (draw ignored).
+    change shine = Int((drawn - drawn % 4) / 4)
     if shine < 1 { shine = 1 }
     commands = commands + ";circle {screen_x} {screen_y} {drawn} {colours[i]};circle {screen_x - shine} {screen_y - shine} {shine} white"
   }
