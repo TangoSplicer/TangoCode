@@ -107,6 +107,8 @@ jobs:
         run: cargo fmt --manifest-path shell/Cargo.toml --check
       - name: Test shell
         run: cargo test --manifest-path shell/Cargo.toml --lib --locked
+      - name: Check shell Orbitfall feature
+        run: cargo check --manifest-path shell/Cargo.toml --lib --locked --no-default-features --features orbitfall
   android-apk:
     name: Android APK
     # A2 (1.6.1): this job holds the TANGO_* signing secrets and
@@ -205,9 +207,9 @@ jobs:
           # game as its own app (label + package suffix + save
           # folder), no in-app switch restart.
           mkdir -p artifacts
-          for game in emberfall wordfall; do
+          for game in emberfall wordfall orbitfall; do
           echo "== building $game APK =="
-          if [ "$game" = wordfall ]; then FEATURES="--no-default-features --features wordfall"; LABEL="Wordfall"; SUFFIX=".wordfall"; else FEATURES="--features emberfall"; LABEL="Emberfall"; SUFFIX=""; fi
+          if [ "$game" = wordfall ]; then FEATURES="--no-default-features --features wordfall"; LABEL="Wordfall"; SUFFIX=".wordfall"; elif [ "$game" = orbitfall ]; then FEATURES="--no-default-features --features orbitfall"; LABEL="Orbitfall"; SUFFIX=".orbitfall"; else FEATURES="--features emberfall"; LABEL="Emberfall"; SUFFIX=""; fi
           cargo apk build --lib --release --manifest-path shell/Cargo.toml $FEATURES
           mkdir -p shell/android/app/src/main/jniLibs/arm64-v8a
           cp shell/target/aarch64-linux-android/release/libtango_shell.so shell/android/app/src/main/jniLibs/arm64-v8a/
@@ -286,7 +288,7 @@ jobs:
           GRADLE_CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' shell/android/app/build.gradle | head -1)
           echo "versionCode apk=$VERSION_CODE gradle=$GRADLE_CODE"
           if [ "$VERSION_CODE" != "$GRADLE_CODE" ]; then echo "::error::versionCode mismatch apk vs gradle"; exit 1; fi
-          if [ "$VERSION_CODE" -le 11301 ]; then echo "::error::versionCode $VERSION_CODE not above 1.13.1 (11301): update-over would be refused as downgrade"; exit 1; fi
+          if [ "$VERSION_CODE" -le 11400 ]; then echo "::error::versionCode $VERSION_CODE not above 1.14.0 (11400): update-over would be refused as downgrade"; exit 1; fi
           grep -q "Java_uk_tangocode_shell_MainActivity_nativePrewarm" /tmp/so-strings.txt || nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "nativePrewarm" || { echo "::error::nativePrewarm missing"; exit 1; }
           echo "SIGNING: asserted consistent certificate + package + versionCode — updates over previous consistently-signed builds."
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
@@ -304,4 +306,10 @@ jobs:
         with:
           name: tangocode-wordfall-apk
           path: artifacts/tangocode-wordfall.apk
+          if-no-files-found: error
+      - name: Upload Orbitfall APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tangocode-orbitfall-apk
+          path: artifacts/tangocode-orbitfall.apk
           if-no-files-found: error
