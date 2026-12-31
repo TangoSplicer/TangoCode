@@ -22,7 +22,7 @@ three match the installed app:
   Back up the keystore and passwords offline — losing them
   ends update-over for every installed copy.
 - versionCode only ever rises: `major*10000 + minor*100 +
-  patch` (1.15.0 = 11500), bumped every shipped build,
+  patch` (1.15.1 = 11501), bumped every shipped build,
   including fix-only builds. Android refuses a downgrade.
 
 ## What CI asserts on every APK (all three games)
@@ -34,8 +34,8 @@ In `.github/workflows/ci.yml`, per game, before upload:
    chars, expected and actual printed with lengths.
 2. `aapt dump badging` package equals that game's package.
 3. APK versionCode equals `shell/android/app/build.gradle`
-   and is above the previous shipped floor (11400 at
-   1.15.0; raise the floor each release).
+   and is above the previous shipped floor (11500 at
+   1.15.1; raise the floor each release).
 
 A green run with these asserts means the APK updates over
 any install carrying the same package and certificate with
@@ -60,3 +60,7 @@ updates over, Jason 30 Dec 2026); whether Wordfall's
 installed certificate differs is unverified until the
 install-over attempt and, if it errors, the one-time
 uninstall above succeeds.
+
+1.15.1 note: shipped snapshots are LF (`.gitattributes`
+`*.snapshot text eol=lf`) and the host folds CRLF checkouts
+to LF before starting a snapshot session.
