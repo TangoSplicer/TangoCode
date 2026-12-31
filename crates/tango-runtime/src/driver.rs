@@ -1023,6 +1023,16 @@ pub(crate) fn check(
     )
 }
 
+/// Normalise snapshot line endings to LF (1.15.1 Windows
+/// CI): a Windows checkout can turn the shipped LF snapshot
+/// into CRLF, which breaks the header lines and every
+/// length prefix, so the drift comparison failed and the
+/// shell session never started. Only CRLF pairs fold; a
+/// lone CR inside the AST payload is data and stays.
+pub(crate) fn normalize_snapshot_line_endings(snapshot: &str) -> String {
+    snapshot.replace("\r\n", "\n")
+}
+
 /// Load+check `source` and return its checked AST snapshot
 /// (1.14.0): the exact text `Session::start_snapshot` runs
 /// without lexing/parsing/checking again. Snapshot equality
@@ -1049,7 +1059,9 @@ pub fn snapshot_source(
         &RuntimeSource::Embedded,
     )?;
     match host.lines.as_slice() {
-        [snapshot] if snapshot.starts_with("TANGO-SNAPSHOT-1\n") => Ok(snapshot.clone()),
+        [snapshot] if snapshot.starts_with("TANGO-SNAPSHOT-1\n") => {
+            Ok(normalize_snapshot_line_endings(snapshot))
+        }
         _ => Err(internal_error("snapshot mode produced no snapshot")),
     }
 }
@@ -1227,8 +1239,10 @@ impl Session {
         snapshot: &str,
         host: &mut (dyn Host + Send),
     ) -> Result<Session, Diagnostic> {
+        // Windows checkouts may hand us CRLF (1.15.1).
+        let snapshot = normalize_snapshot_line_endings(snapshot);
         Self::start_with(
-            snapshot,
+            &snapshot,
             true,
             host,
             RuntimeSource::Embedded,
@@ -2119,6 +2133,42 @@ while running {
         assert_ne!(error.code, "TC109");
     }
 
+    /// 1.15.1 Windows CI: a CRLF checkout of a shipped
+    /// snapshot must compare equal and start (the shell
+    /// one_game program did not start), while a lone CR
+    /// inside the payload stays data. Malformed CRLF
+    /// shapes still fail TC109.
+    #[test]
+    fn snapshot_crlf_checkout_starts_and_compares() {
+        assert_eq!(normalize_snapshot_line_endings("a\r\nb\rc\n"), "a\nb\rc\n");
+        let source = "change count = 0\nshow(\"ready-count\")\nfunction on_tap(label: Text) -> Unit {\n  count = count + 1\n  show(label + \" \" + text(count))\n}\n";
+        let snapshot = snapshot_source(source, &|_| None).expect("snapshot");
+        let crlf = snapshot.replace('\n', "\r\n");
+        assert_eq!(
+            normalize_snapshot_line_endings(&crlf),
+            normalize_snapshot_line_endings(&snapshot)
+        );
+        let mut host = RecordingHost::default();
+        let mut session = Session::start_snapshot(&crlf, &mut host).expect("CRLF start");
+        session.tap("go", &mut host).expect("tap");
+        session.reset(&mut host).expect("reset from CRLF snapshot");
+        session.tap("go", &mut host).expect("tap after reset");
+        assert_eq!(
+            host.lines,
+            vec!["ready-count", "go 1", "ready-count", "go 1"]
+        );
+        drop(session);
+        for bad in [
+            "TANGO-SNAPSHOT-1\r\n",
+            "TANGO-SNAPSHOT-1\r\ndeclares-allow-files\r\n0\r\nfiles\r\n1\r\n0\r\nast\r\n1\r\nxy",
+        ] {
+            let mut host = RecordingHost::default();
+            let error =
+                Session::start_snapshot(bad, &mut host).expect_err("malformed CRLF must fail");
+            assert_eq!(error.code, "TC109", "{bad:?}");
+        }
+    }
+
     /// Shipped game snapshots must equal a fresh snapshot of
     /// the game source (drift guard) and start + tap. This
     /// pays the full check the phone no longer pays.
@@ -2142,7 +2192,11 @@ while running {
             ),
         ] {
             let fresh = snapshot_source(source, &|_| None).expect("fresh snapshot");
-            assert_eq!(fresh, shipped, "{name} snapshot drifted; regenerate");
+            assert_eq!(
+                normalize_snapshot_line_endings(&fresh),
+                normalize_snapshot_line_endings(shipped),
+                "{name} snapshot drifted; regenerate"
+            );
             let mut host = RecordingHost::default();
             let mut session = Session::start_snapshot(shipped, &mut host).expect("snapshot start");
             session.tap("start", &mut host).expect("start tap");
@@ -2166,7 +2220,11 @@ while running {
             let source =
                 std::fs::read_to_string(root.join(format!("apps/{game}/screen.tc"))).unwrap();
             let snapshot = snapshot_source(&source, &|_| None).expect("snapshot");
-            std::fs::write(root.join(format!("apps/{game}/screen.snapshot")), snapshot).unwrap();
+            std::fs::write(
+                root.join(format!("apps/{game}/screen.snapshot")),
+                normalize_snapshot_line_endings(&snapshot),
+            )
+            .unwrap();
         }
     }
 
