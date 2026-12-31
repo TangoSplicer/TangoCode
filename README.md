@@ -8,17 +8,19 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.15.1 local, not pushed/tagged** (Windows
-> snapshot CRLF fix over 1.15.0 blast roadmap
-> ADR 0044: physics joints/sweep/sleep/islands, testing +
-> CLI run-plan, GUI + sandbox words, assets manifest, 3D
-> physics + third app Orbitfall one game per APK; update-over
-> standard docs/update-over.md unchanged).
-> v1.7.1 tagged Latest 40c390f; 1.13.1 pushed bf85bd1 CI #731.
+> **Status: 1.16.0 local, not pushed/tagged** (ADR 0045:
+> automatic background saves all three games, Orbitfall
+> boundaries + save layers, FPS timer/thread/text/frame
+> work, Phase 6 bytecode subset + corpus, Phase 7 GUI
+> tree/keyboard, Phase 8 asset hash/pipeline, 3D boxes/
+> camera, Phase 9 connected plans sandbox-gated, no
+> network execution; update-over docs/update-over.md).
+> 1.15.1 pushed 81a9c57 CI #763 green, Jason device-tested
+> 31 Dec (3s starts all games); v1.7.1 tagged Latest 40c390f.
 > Language specified in `docs/spec/language.md`, frozen for 1.0.
 > Proofs: calculator, notes, Emberfall + Wordfall + Orbitfall
 > one game per APK, reusable game/physics/engine/testing/
-> gui/assets/physics3d stdlib. Known limits:
+> gui/assets/physics3d/bytecode/corpus/connected stdlib. Known limits:
 > `docs/decisions/0034-complete-switch-over.md`, roadmap deep-dive
 > section, Do-Not-Claim list. ADR index: `docs/decisions/README.md`.
 
