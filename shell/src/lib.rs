@@ -521,6 +521,28 @@ pub fn consent_path(root: &std::path::Path, game: &str) -> Option<std::path::Pat
     valid_game_id(game).then(|| root.join(format!("{game}.consent")))
 }
 
+/// Windows can briefly refuse a just-written file while an
+/// indexer/antivirus holds it (sharing violation, raw OS
+/// error 32; also PermissionDenied). Consent/delete/save
+/// writes retry that transient refusal a few times instead
+/// of failing the tap/test; every other error is immediate.
+fn retry_transient<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut attempt = 0;
+    loop {
+        match work() {
+            Err(error)
+                if attempt < 5
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(32)) =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Remembered consent for a game. Only the exact word
 /// "allowed" grants; missing, unreadable, "denied" or garbled
 /// consent is denied.
@@ -541,14 +563,16 @@ pub fn write_consent(root: &std::path::Path, game: &str, allowed: bool) -> std::
             "invalid game id",
         ));
     };
-    std::fs::create_dir_all(root)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(path)?;
-    file.write_all(if allowed { b"allowed\n" } else { b"denied\n" })?;
-    file.sync_all()
+    retry_transient(|| {
+        std::fs::create_dir_all(root)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&path)?;
+        file.write_all(if allowed { b"allowed\n" } else { b"denied\n" })?;
+        file.sync_all()
+    })
 }
 
 /// True when the game folder's total file bytes fit the
@@ -850,14 +874,14 @@ pub fn delete_game_data(root: &std::path::Path, game: &str) -> std::io::Result<(
     };
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-            std::fs::remove_file(&dir)?;
+            retry_transient(|| std::fs::remove_file(&dir))?;
         }
-        Ok(_) => std::fs::remove_dir_all(&dir)?,
+        Ok(_) => retry_transient(|| std::fs::remove_dir_all(&dir))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     if let Some(path) = consent_path(root, game) {
-        match std::fs::remove_file(path) {
+        match retry_transient(|| std::fs::remove_file(&path)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -1526,9 +1550,20 @@ mod tests {
     /// A fresh save root under the temp dir, unique per test
     /// name so parallel tests cannot share consent or saves.
     fn save_test_root(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("tango-save-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        root
+        // Unique per call, not just per name+pid: a stale or
+        // briefly locked root from an earlier run/test must
+        // never leak consent or saves into this one (Windows
+        // CI #777 save-test failures).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "tango-save-{name}-{}-{n}-{stamp}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -1944,6 +1979,44 @@ mod tests {
         assert!(!read_consent(&root, "../emberfall"));
         assert!(write_consent(&root, "../emberfall", true).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn consent_crlf_and_transient_retry_and_unique_roots() {
+        // Windows checkout/editor CRLF consent still grants
+        // only the exact word; garbled CRLF stays denied.
+        let root = save_test_root("consent-crlf");
+        std::fs::create_dir_all(&root).expect("root");
+        for (text, allowed) in [
+            ("allowed\r\n", true),
+            ("denied\r\n", false),
+            ("allowed extra\r\n", false),
+            (" allowed \r\n", true),
+        ] {
+            std::fs::write(root.join("emberfall.consent"), text).expect("write consent");
+            assert_eq!(read_consent(&root, EMBERFALL_GAME_ID), allowed, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        // Transient sharing refusals retry; other errors do not.
+        let mut calls = 0;
+        let ok: std::io::Result<i32> = retry_transient(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(std::io::Error::from_raw_os_error(32))
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!(ok.expect("retried"), 7);
+        assert_eq!(calls, 3);
+        let mut calls = 0;
+        let bad: std::io::Result<i32> = retry_transient(|| {
+            calls += 1;
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no"))
+        });
+        assert!(bad.is_err());
+        assert_eq!(calls, 1);
+        assert_ne!(save_test_root("same"), save_test_root("same"));
     }
 
     #[test]
