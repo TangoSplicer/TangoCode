@@ -4,9 +4,15 @@
 # spheres draw smaller, nearer ones bigger, ground
 # lines converge. Left/Right nudge every sphere,
 # Jump launches them up, drag pulls them sideways.
-# Score counts floor bounces. No save file: the shell
-# consent buttons still work, this game keeps nothing.
+# Score counts floor bounces. Best bounces autosave
+# in the background after consent (1.16.0), like the
+# other games; the panel only opens on Scores/Export.
+# Boundaries (1.16.0, Jason): walls are radius-aware
+# and inside the projected view at every depth, with a
+# ceiling, so a sphere can never leave the picture.
+allow files
 use stdlib physics3d
+use stdlib game
 change scene = "title"
 change score = 0
 change tick = 0
@@ -14,99 +20,264 @@ change accumulator = 0
 change left_held = false
 change right_held = false
 change message = "Tap Start"
-change spheres: List<physics3d.Sphere> = []
+# Flat sphere state (1.16.0 FPS): parallel lists, no
+# nested records rebuilt per frame. physics3d still
+# validates the starting spheres in reset_game; the
+# step/draw arithmetic below is the same numbers as
+# physics3d.step_world3/collide_spheres/project for
+# these three radius-1, restitution-0.8 spheres.
+change px: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+change py: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+change pz: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+change vx: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+change vy: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+change vz: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+define f0 = Float64(0)
+define f1 = Float64(1)
+define f2 = Float64(2)
+define f4 = Float64(4)
+define f8 = Float64(8)
+define f12 = Float64(12)
+define f14 = Float64(14)
+define f20 = Float64(20)
+define f60 = Float64(60)
+define f220 = Float64(220)
+define gravity_step = Float64(981) / Float64(6000)
+define restitution = Float64(4) / Float64(5)
+define half = Float64(1) / Float64(2)
+define tenth = Float64(1) / Float64(10)
+define masses: List<Float64> = [Float64(1), Float64(1), Float64(2)]
 change was_falling: List<Bool> = [true, true, true]
 define colours: List<Text> = ["red", "yellow", "green"]
+define ground_text = "rect 0 410 360 2 gray;rect 0 363 360 2 gray;rect 0 344 360 2 gray;rect 0 334 360 2 gray;rect 0 328 360 2 gray;rect 0 323 360 2 gray"
+change data = game.save_data_new()
+change player_name = "Player"
+change sound_on = true
+change show_panel = false
+change export_text = ""
+change panel_text = ""
+change panel_dirty = true
+change autosave_pending = false
+function apply_data() -> Unit {
+  player_name = game.save_data_name(data)
+  sound_on = data.sound != 0
+  panel_dirty = true
+}
+function load_data() -> Unit {
+  match game.load_save_data(1) {
+    success(saved) => { data = saved }
+    failure(problem) => { }
+  }
+  apply_data()
+}
+function persist(done_message: Text) -> Unit {
+  match game.save_save_data(1, data, score) {
+    success(done) => { message = done_message }
+    failure(problem) => { message = "{done_message} - saves are off" }
+  }
+  panel_dirty = true
+}
+function flush_autosave() -> Unit {
+  if autosave_pending {
+    autosave_pending = false
+    match game.save_save_data(1, data, score) {
+      success(done) => { }
+      failure(problem) => { message = "Saves are off - tap Allow saves" }
+    }
+    panel_dirty = true
+  }
+}
+load_data()
 
-function make_spheres() -> List<physics3d.Sphere> {
-  change out: List<physics3d.Sphere> = []
+function reset_game() -> Unit {
+  show_panel = false
+  panel_dirty = true
+  # Starting spheres validated through physics3d, then
+  # held flat (see state comment above).
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(0) - Float64(3), Float64(6), Float64(10)), physics3d.vec3(Float64(1), Float64(0), Float64(0)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
-    success(ball) => { out = append(out, ball) }
+    success(ball) => {
+      px[0] = ball.position.x; py[0] = ball.position.y; pz[0] = ball.position.z
+      vx[0] = ball.velocity.x; vy[0] = ball.velocity.y; vz[0] = ball.velocity.z
+    }
     failure(problem) => { }
   }
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(0), Float64(9), Float64(14)), physics3d.vec3(Float64(0) - Float64(1), Float64(0), Float64(1) / Float64(2)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
-    success(ball) => { out = append(out, ball) }
+    success(ball) => {
+      px[1] = ball.position.x; py[1] = ball.position.y; pz[1] = ball.position.z
+      vx[1] = ball.velocity.x; vy[1] = ball.velocity.y; vz[1] = ball.velocity.z
+    }
     failure(problem) => { }
   }
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(3), Float64(12), Float64(18)), physics3d.vec3(Float64(1) / Float64(2), Float64(0), Float64(0) - Float64(1) / Float64(2)), Float64(1), Float64(2), Float64(4) / Float64(5)) {
-    success(ball) => { out = append(out, ball) }
+    success(ball) => {
+      px[2] = ball.position.x; py[2] = ball.position.y; pz[2] = ball.position.z
+      vx[2] = ball.velocity.x; vy[2] = ball.velocity.y; vz[2] = ball.velocity.z
+    }
     failure(problem) => { }
   }
-  out
-}
-function reset_game() -> Unit {
-  spheres = make_spheres()
   was_falling = [true, true, true]
   score = 0
   tick = 0
   accumulator = 0
   message = "Bouncing in 3D"
 }
-# Keep spheres in the arena: side walls at x -6 and 6,
-# depth walls at z 6 and 22, reflecting velocity.
-function keep_in_arena(ball: physics3d.Sphere) -> physics3d.Sphere {
-  change x = ball.position.x
-  change z = ball.position.z
-  change vx = ball.velocity.x
-  change vz = ball.velocity.z
-  if x < Float64(0) - Float64(6) { x = Float64(0) - Float64(6); vx = -vx }
-  if x > Float64(6) { x = Float64(6); vx = -vx }
-  if z < Float64(6) { z = Float64(6); vz = -vz }
-  if z > Float64(22) { z = Float64(22); vz = -vz }
-  physics3d.Sphere {
-    position: physics3d.vec3(x, ball.position.y, z),
-    velocity: physics3d.vec3(vx, ball.velocity.y, vz),
-    radius: ball.radius, mass: ball.mass, restitution: ball.restitution
-  }
+# Keep one sphere inside the visible arena (1.16.0):
+# side limit shrinks near the camera so the projected
+# circle (centre 180 + x*220/z, radius 220/z) always
+# fits the 360 canvas with margin; depth 8..20, ceiling
+# y 14, speed caps so a launch cannot tunnel out.
+function keep_in_arena(i: Int) -> Unit {
+  if pz[i] < f8 { pz[i] = f8; vz[i] = -vz[i] }
+  if pz[i] > f20 { pz[i] = f20; vz[i] = -vz[i] }
+  change limit = pz[i] * Float64(65) / Float64(100) - f1
+  if limit > Float64(6) { limit = Float64(6) }
+  if px[i] < -limit { px[i] = -limit; vx[i] = -vx[i] }
+  if px[i] > limit { px[i] = limit; vx[i] = -vx[i] }
+  if py[i] > f14 { py[i] = f14; vy[i] = -vy[i] }
+  if vx[i] > f8 { vx[i] = f8 }
+  if vx[i] < f0 - f8 { vx[i] = f0 - f8 }
+  if vz[i] > f8 { vz[i] = f8 }
+  if vz[i] < f0 - f8 { vz[i] = f0 - f8 }
+  if vy[i] > f12 { vy[i] = f12 }
 }
 function nudge(sideways: Float64, upwards: Float64) -> Unit {
-  change out: List<physics3d.Sphere> = []
-  for each ball in spheres {
-    out = append(out, physics3d.Sphere {
-      position: ball.position,
-      velocity: physics3d.vec3(ball.velocity.x + sideways, ball.velocity.y + upwards, ball.velocity.z),
-      radius: ball.radius, mass: ball.mass, restitution: ball.restitution
-    })
+  change i = 0
+  while i < 3 {
+    vx[i] = vx[i] + sideways
+    vy[i] = vy[i] + upwards
+    i = i + 1
   }
-  spheres = out
+}
+function collide_pair(a: Int, b: Int) -> Unit {
+  # Same impulse maths as physics3d.collide_spheres
+  # for radius 1 + 1, restitution 0.8 both.
+  define dx = px[b] - px[a]
+  define dy = py[b] - py[a]
+  define dz = pz[b] - pz[a]
+  define gap2 = dx * dx + dy * dy + dz * dz
+  if gap2 > f4 { return }
+  change gap = f0
+  match square_root(gap2) {
+    success(value) => { gap = value }
+    failure(problem) => { }
+  }
+  change nx = f1
+  change ny = f0
+  change nz = f0
+  if gap > f0 {
+    nx = dx / gap
+    ny = dy / gap
+    nz = dz / gap
+  }
+  define inverse_a = f1 / masses[a]
+  define inverse_b = f1 / masses[b]
+  define inverse_total = inverse_a + inverse_b
+  define overlap = f2 - gap
+  if overlap > f0 {
+    px[a] = px[a] - nx * overlap * inverse_a / inverse_total
+    py[a] = py[a] - ny * overlap * inverse_a / inverse_total
+    pz[a] = pz[a] - nz * overlap * inverse_a / inverse_total
+    px[b] = px[b] + nx * overlap * inverse_b / inverse_total
+    py[b] = py[b] + ny * overlap * inverse_b / inverse_total
+    pz[b] = pz[b] + nz * overlap * inverse_b / inverse_total
+  }
+  define closing = (vx[b] - vx[a]) * nx + (vy[b] - vy[a]) * ny + (vz[b] - vz[a]) * nz
+  if closing < f0 {
+    define impulse = -(f1 + restitution) * closing / inverse_total
+    vx[a] = vx[a] - nx * impulse * inverse_a
+    vy[a] = vy[a] - ny * impulse * inverse_a
+    vz[a] = vz[a] - nz * impulse * inverse_a
+    vx[b] = vx[b] + nx * impulse * inverse_b
+    vy[b] = vy[b] + ny * impulse * inverse_b
+    vz[b] = vz[b] + nz * impulse * inverse_b
+  }
+  keep_in_arena(a)
+  keep_in_arena(b)
 }
 function step() -> Unit {
   tick = tick + 1
-  if left_held { nudge(Float64(0) - Float64(1) / Float64(10), Float64(0)) }
-  if right_held { nudge(Float64(1) / Float64(10), Float64(0)) }
-  match physics3d.step_world3(spheres, physics3d.earth_gravity3(), Float64(1) / Float64(60), Float64(0)) {
-    success(next) => {
-      change out: List<physics3d.Sphere> = []
-      change i = 0
-      for each ball in next {
-        define kept = keep_in_arena(ball)
-        # A bounce is falling turning to rising at the floor.
-        if was_falling[i] and kept.velocity.y > Float64(0) and kept.position.y < kept.radius + Float64(1) / Float64(2) {
-          score = score + 1
-        }
-        was_falling[i] = kept.velocity.y < Float64(0)
-        out = append(out, kept)
-        i = i + 1
-      }
-      spheres = out
+  if left_held { nudge(f0 - tenth, f0) }
+  if right_held { nudge(tenth, f0) }
+  change i = 0
+  while i < 3 {
+    vy[i] = vy[i] - gravity_step
+    py[i] = py[i] + vy[i] / f60
+    if py[i] < f1 {
+      py[i] = f1
+      if vy[i] < f0 { vy[i] = -vy[i] * restitution }
+      if vy[i] < half { vy[i] = f0 }
     }
-    failure(problem) => { message = problem }
+    px[i] = px[i] + vx[i] / f60
+    pz[i] = pz[i] + vz[i] / f60
+    keep_in_arena(i)
+    if was_falling[i] and vy[i] > f0 and py[i] < f1 + half {
+      score = score + 1
+      if score > data.best {
+        data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+        autosave_pending = true
+      }
+    }
+    was_falling[i] = vy[i] < f0
+    i = i + 1
   }
+  collide_pair(0, 1)
+  collide_pair(0, 2)
+  collide_pair(1, 2)
+  if tick % 240 == 0 { flush_autosave() }
+}
+function panel() -> Text {
+  if panel_dirty {
+    panel_dirty = false
+    change sound_word = "off"
+    if sound_on { sound_word = "on" }
+    change out = "rect 30 140 300 190 black"
+    out = out + ";text 45 168 white Player {player_name}"
+    out = out + ";text 45 192 white Sound {sound_word}"
+    out = out + ";text 45 216 yellow Top scores"
+    out = out + ";text 45 240 white 1 {data.top[0]}  2 {data.top[1]}  3 {data.top[2]}"
+    out = out + ";text 45 264 white 4 {data.top[3]}  5 {data.top[4]}"
+    if export_text != "" {
+      out = out + ";text 45 292 white Code {export_text}"
+    } else {
+      out = out + ";text 45 292 gray Tap Export for a code"
+    }
+    out = out + ";text 45 316 gray Sound Scores Export below"
+    panel_text = out
+  }
+  panel_text
 }
 function draw() -> Unit {
-  change commands = "clear blue"
-  commands = commands + ";" + physics3d.draw_ground(Float64(0))
-  if length(spheres) > 0 {
-    commands = commands + ";" + physics3d.draw_spheres_colours(spheres, colours)
+  # Cached ground + visible arena border (1.16.0);
+  # projection inlined, same formula as
+  # physics3d.project (focal 220, far-to-near order).
+  change commands = "clear blue;{ground_text};rect 4 70 352 4 white;rect 4 70 4 340 white;rect 352 70 4 340 white;rect 4 406 352 4 white"
+  change order: List<Int> = [0, 1, 2]
+  if pz[order[0]] < pz[order[1]] { define held = order[0]; order[0] = order[1]; order[1] = held }
+  if pz[order[1]] < pz[order[2]] { define held = order[1]; order[1] = order[2]; order[2] = held }
+  if pz[order[0]] < pz[order[1]] { define held = order[0]; order[0] = order[1]; order[1] = held }
+  for each i in order {
+    define scale = f220 / pz[i]
+    define screen_x = Int(round(Float64(180) + px[i] * scale))
+    define screen_y = Int(round(Float64(300) - (py[i] - f2) * scale))
+    change drawn = Int(round(scale))
+    if drawn < 1 { drawn = 1 }
+    if drawn > 240 { drawn = 240 }
+    change shine = drawn / 4
+    if shine < 1 { shine = 1 }
+    commands = commands + ";circle {screen_x} {screen_y} {drawn} {colours[i]};circle {screen_x - shine} {screen_y - shine} {shine} white"
   }
   commands = commands + ";text 10 24 white Score {score} Lives 3"
-  commands = commands + ";text 10 48 white Orbitfall 3D"
+  if data.best > 0 { commands = commands + ";text 10 48 white Best {data.best}" }
+  commands = commands + ";text 220 48 white Orbitfall 3D"
   commands = commands + ";text 10 464 white {message}"
   if scene == "title" {
     commands = commands + ";rect 60 180 240 90 black;text 90 220 white Tap Start to bounce"
   }
   if scene == "paused" {
     commands = commands + ";rect 60 180 240 90 black;text 120 220 white Paused"
+  }
+  if show_panel {
+    commands = commands + ";" + panel()
   }
   show("draw:" + commands)
 }
@@ -115,11 +286,31 @@ scene = "title"
 message = "Tap Start"
 draw()
 function on_tap(label: Text) -> Unit {
-  if label == "start" {
+  if label == "consent-applied:allow" {
+    load_data()
+    show_panel = false
+    panel_dirty = true
+    persist("Saves on - automatic")
+    draw()
+  } else if label == "consent-applied:deny" {
+    show_panel = false
+    panel_dirty = true
+    message = "Saves off"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = false
+    panel_dirty = true
+    message = "Your data is deleted"
+    draw()
+  } else if label == "start" {
     reset_game()
     scene = "playing"
     draw()
   } else if label == "pause" {
+    flush_autosave()
     if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
     draw()
   } else if label == "down:left" {
@@ -168,11 +359,44 @@ function on_tap(label: Text) -> Unit {
       if steps == 5 { accumulator = 0 }
       draw()
     }
-  } else if label == "scores" {
-    message = "Bounces so far {score}"
+  } else if label == "sound" {
+    sound_on = not sound_on
+    change sound_value = 0
+    if sound_on { sound_value = 1 }
+    data = game.SaveData { best: data.best, sound: sound_value, name_code: data.name_code, top: data.top }
+    if sound_on { persist("Sound on - saved automatically") } else { persist("Sound off - saved automatically") }
     draw()
-  } else if label == "sound" or label == "export" or starts_with(label, "profile:") or starts_with(label, "import:") {
-    message = "Orbitfall keeps no save"
+  } else if label == "scores" {
+    show_panel = not show_panel
+    panel_dirty = true
+    draw()
+  } else if label == "export" {
+    export_text = game.save_data_code(data)
+    show_panel = true
+    panel_dirty = true
+    message = "Copy your code below"
+    draw()
+  } else if starts_with(label, "profile:") {
+    match game.name_to_code(replace(label, "profile:", "")) {
+      success(code) => {
+        data = game.SaveData { best: data.best, sound: data.sound, name_code: code, top: data.top }
+        apply_data()
+        persist("Name saved automatically {player_name}")
+      }
+      failure(problem) => { message = problem }
+    }
+    draw()
+  } else if starts_with(label, "import:") {
+    match game.save_data_from_code(replace(label, "import:", "")) {
+      success(imported) => {
+        data = imported
+        apply_data()
+        export_text = ""
+        show_panel = false
+        persist("Code imported - saved automatically")
+      }
+      failure(problem) => { message = problem }
+    }
     draw()
   }
 }
