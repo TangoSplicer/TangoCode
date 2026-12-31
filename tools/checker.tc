@@ -99,7 +99,14 @@ function tok_col(offset: Int) -> Int {
 }
 
 function atom(value: Text) -> Text {
-  "A" + text(length(value)) + ":" + value
+  # Escape backslash and CR (1.16.1): a snapshot payload
+  # must never contain a raw CR, or Windows CRLF folding
+  # corrupts every length prefix after a "\r\n" literal.
+  if not contains(value, "\\") and not contains(value, "\r") {
+    return "A" + text(length(value)) + ":" + value
+  }
+  define encoded = replace(replace(value, "\\", "\\\\"), "\r", "\\r")
+  "A" + text(length(encoded)) + ":" + encoded
 }
 
 function node(kind: Text, line: Int, col: Int, children: List<Text>) -> Text {
@@ -1881,7 +1888,25 @@ function atom_at(at: Int) -> Text {
     ast_pos = ast_pos + 1
     i = i + 1
   }
-  value
+  if not contains(value, "\\") { return value }
+  change out = ""
+  define letters = split(value, "")
+  change j = 0
+  while j < length(letters) {
+    if letters[j] == "\\" and j + 1 < length(letters) and letters[j + 1] == "r" {
+      out = out + "\r"
+      j = j + 2
+    } else {
+      if letters[j] == "\\" and j + 1 < length(letters) and letters[j + 1] == "\\" {
+        out = out + "\\"
+        j = j + 2
+      } else {
+        out = out + letters[j]
+        j = j + 1
+      }
+    }
+  }
+  out
 }
 
 function slice_text(value: Text, from_at: Int, end_at: Int) -> Text {
