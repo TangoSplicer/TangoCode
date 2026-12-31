@@ -327,7 +327,10 @@ pub enum Value {
     Integer(i64),
     Decimal(Decimal),
     Float(f64),
-    Text(String),
+    /// Shared text (1.16.0 FPS pass): cloning a value
+    /// (every variable lookup) used to copy the whole
+    /// string — draw lines and cached segments included.
+    Text(std::sync::Arc<str>),
     Bool(bool),
     Unit,
     Success(Box<Value>),
@@ -1895,7 +1898,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                 Work::Visit(Expr::Decimal {
                     coefficient, scale, ..
                 }) => values.push(Value::Decimal(Decimal::new(*coefficient, *scale))),
-                Work::Visit(Expr::Text { value, .. }) => values.push(Value::Text(value.clone())),
+                Work::Visit(Expr::Text { value, .. }) => {
+                    values.push(Value::Text(std::sync::Arc::from(value.as_str())))
+                }
                 Work::Visit(Expr::Bool { value, .. }) => values.push(Value::Bool(*value)),
                 Work::Visit(Expr::Name { name, span }) => match self.lookup(name, scopes) {
                     Some(value) => values.push(value),
@@ -2233,8 +2238,9 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                         Value::Task(task) => task,
                         _ => return Err(type_error(*span).into()),
                     };
-                    let failure =
-                        |message: &str| Value::Failure(Box::new(Value::Text(message.to_string())));
+                    let failure = |message: &str| {
+                        Value::Failure(Box::new(Value::Text(std::sync::Arc::from(message))))
+                    };
                     if task.awaited.swap(true, Ordering::SeqCst) {
                         values.push(failure(
                             "this task's result was already taken — a task can be awaited once",
@@ -2300,7 +2306,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                             return Err(memory_limit(*span, "text").into());
                         }
                     }
-                    values.push(Value::Text(out));
+                    values.push(Value::Text(std::sync::Arc::from(out)));
                 }
                 Work::Visit(Expr::Map { entries, .. }) => {
                     let mut values_entries: Vec<(Value, Value)> = Vec::new();
@@ -2350,7 +2356,7 @@ impl<'s, 'e> Interpreter<'s, 'e> {
                                     values.push(Value::Success(Box::new(value.clone())))
                                 }
                                 None => values.push(Value::Failure(Box::new(Value::Text(
-                                    format!("no entry for {key} in this map"),
+                                    std::sync::Arc::from(format!("no entry for {key} in this map")),
                                 )))),
                             }
                         }
@@ -2606,7 +2612,7 @@ fn success_float(value: f64, problem: &str) -> Value {
     if value.is_finite() {
         Value::Success(Box::new(Value::Float(value)))
     } else {
-        Value::Failure(Box::new(Value::Text(problem.to_string())))
+        Value::Failure(Box::new(Value::Text(std::sync::Arc::from(problem))))
     }
 }
 
@@ -2618,7 +2624,8 @@ fn builtin<'e>(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value, Diagnostic> {
     let float = |index: usize| as_float(&args[index]).unwrap_or(f64::NAN);
-    let failure = |message: &str| Value::Failure(Box::new(Value::Text(message.to_string())));
+    let failure =
+        |message: &str| Value::Failure(Box::new(Value::Text(std::sync::Arc::from(message))));
     Ok(match name {
         "power" => success_float(float(0).powf(float(1)), "that power has no real answer"),
         "square_root" => {
@@ -2751,7 +2758,9 @@ fn builtin<'e>(
                         Ok(text) if text.len() > limits().text_bytes => {
                             failure("that file is too large to read into memory")
                         }
-                        Ok(text) => Value::Success(Box::new(Value::Text(text))),
+                        Ok(text) => {
+                            Value::Success(Box::new(Value::Text(std::sync::Arc::from(text))))
+                        }
                         Err(error) if error.to_string() == "too large" => {
                             failure("that file is too large to read into memory")
                         }
@@ -2772,7 +2781,7 @@ fn builtin<'e>(
                         }
                     }
                     let result = if name == "write_file" {
-                        std::fs::write(&resolved, text)
+                        std::fs::write(&resolved, &**text)
                     } else {
                         use std::io::Write;
                         std::fs::OpenOptions::new()
@@ -2782,7 +2791,9 @@ fn builtin<'e>(
                             .and_then(|mut file| file.write_all(text.as_bytes()))
                     };
                     match result {
-                        Ok(()) => Value::Success(Box::new(Value::Text("saved".to_string()))),
+                        Ok(()) => {
+                            Value::Success(Box::new(Value::Text(std::sync::Arc::from("saved"))))
+                        }
                         Err(error) => failure(&format!("could not save `{path}`: {error}")),
                     }
                 }
@@ -2796,7 +2807,7 @@ fn builtin<'e>(
                 Some(answer) if answer.len() > limits().text_bytes => {
                     failure("that answer is too large")
                 }
-                Some(answer) => Value::Success(Box::new(Value::Text(answer))),
+                Some(answer) => Value::Success(Box::new(Value::Text(std::sync::Arc::from(answer)))),
                 None => failure("input ended"),
             }
         }
@@ -2860,7 +2871,7 @@ fn builtin<'e>(
             if text.len() > limits().text_bytes {
                 return Err(memory_limit(span, "text"));
             }
-            Value::Text(text)
+            Value::Text(std::sync::Arc::from(text))
         }
         "length" => match &args[0] {
             Value::List(items) => Value::Integer(items.len() as i64),
@@ -2887,7 +2898,9 @@ fn builtin<'e>(
                 };
                 match picked {
                     Some(value) => Value::Success(Box::new(value.clone())),
-                    None => Value::Failure(Box::new(Value::Text("this list is empty".to_string()))),
+                    None => Value::Failure(Box::new(Value::Text(std::sync::Arc::from(
+                        "this list is empty",
+                    )))),
                 }
             }
             _ => return Err(type_error(span)),
@@ -2917,10 +2930,10 @@ fn builtin<'e>(
         "remove" => match (&args[0], &args[1]) {
             (Value::List(items), Value::Integer(at)) => {
                 if *at < 0 || *at as usize >= items.len() {
-                    Value::Failure(Box::new(Value::Text(format!(
+                    Value::Failure(Box::new(Value::Text(std::sync::Arc::from(format!(
                         "index {at} is outside this list of {} item(s)",
                         items.len()
-                    ))))
+                    )))))
                 } else {
                     let mut next = (**items).clone();
                     next.remove(*at as usize);
@@ -2946,7 +2959,7 @@ fn builtin<'e>(
             (Value::Text(text), Value::Text(from)) => match &args[2] {
                 Value::Text(to) => {
                     if !from.is_empty() && to.len() > from.len() {
-                        let hits = text.matches(from.as_str()).count();
+                        let hits = text.matches(&**from).count();
                         let grown = text
                             .len()
                             .saturating_add(hits.saturating_mul(to.len() - from.len()));
@@ -2957,17 +2970,17 @@ fn builtin<'e>(
                     Value::Text(if from.is_empty() {
                         text.clone()
                     } else {
-                        text.replace(from.as_str(), to)
+                        std::sync::Arc::from(text.replace(&**from, to))
                     })
                 }
                 _ => return Err(type_error(span)),
             },
             (Value::List(items), Value::Integer(at)) => {
                 if *at < 0 || *at as usize >= items.len() {
-                    Value::Failure(Box::new(Value::Text(format!(
+                    Value::Failure(Box::new(Value::Text(std::sync::Arc::from(format!(
                         "index {at} is outside this list of {} item(s)",
                         items.len()
-                    ))))
+                    )))))
                 } else {
                     let mut next = (**items).clone();
                     next[*at as usize] = args[2].clone();
@@ -3006,16 +3019,18 @@ fn builtin<'e>(
                 let count = if sep.is_empty() {
                     text.chars().count()
                 } else {
-                    text.matches(sep.as_str()).count() + 1
+                    text.matches(&**sep).count() + 1
                 };
                 if count > limits().list_items {
                     return Err(memory_limit(span, "list"));
                 }
                 Value::List(Arc::new(if sep.is_empty() {
-                    text.chars().map(|c| Value::Text(c.to_string())).collect()
+                    text.chars()
+                        .map(|c| Value::Text(std::sync::Arc::from(c.to_string())))
+                        .collect()
                 } else {
-                    text.split(sep.as_str())
-                        .map(|p| Value::Text(p.to_string()))
+                    text.split(&**sep)
+                        .map(|p| Value::Text(std::sync::Arc::from(p)))
                         .collect()
                 }))
             }
@@ -3032,23 +3047,23 @@ fn builtin<'e>(
                 if total > limits().text_bytes {
                     return Err(memory_limit(span, "text"));
                 }
-                Value::Text(parts.join(sep))
+                Value::Text(std::sync::Arc::from(parts.join(sep)))
             }
             _ => return Err(type_error(span)),
         },
         "trim" | "upper" | "lower" => match &args[0] {
-            Value::Text(text) => Value::Text(match name {
+            Value::Text(text) => Value::Text(std::sync::Arc::from(match name {
                 "trim" => text.trim().to_string(),
                 "upper" => text.to_uppercase(),
                 _ => text.to_lowercase(),
-            }),
+            })),
             _ => return Err(type_error(span)),
         },
         "starts_with" | "ends_with" => match (&args[0], &args[1]) {
             (Value::Text(text), Value::Text(part)) => Value::Bool(if name == "starts_with" {
-                text.starts_with(part.as_str())
+                text.starts_with(&**part)
             } else {
-                text.ends_with(part.as_str())
+                text.ends_with(&**part)
             }),
             _ => return Err(type_error(span)),
         },
@@ -3061,7 +3076,7 @@ fn builtin<'e>(
         },
         "contains" => match &args[0] {
             Value::Text(text) => match &args[1] {
-                Value::Text(part) => Value::Bool(text.contains(part.as_str())),
+                Value::Text(part) => Value::Bool(text.contains(&**part)),
                 _ => return Err(type_error(span)),
             },
             Value::List(items) => Value::Bool(items.contains(&args[1])),
@@ -3141,12 +3156,14 @@ fn binary_value(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<V
     // Text joining and comparisons of Text/Bool first.
     match (&left, &right) {
         (Value::Text(_), Value::Text(_)) if op == BinaryOp::Add => {
-            if let (Value::Text(mut left), Value::Text(right)) = (left, right) {
+            if let (Value::Text(left), Value::Text(right)) = (left, right) {
                 if left.len().saturating_add(right.len()) > limits().text_bytes {
                     return Err(memory_limit(span, "text"));
                 }
-                left.push_str(&right);
-                return Ok(Value::Text(left));
+                let mut joined = String::with_capacity(left.len() + right.len());
+                joined.push_str(&left);
+                joined.push_str(&right);
+                return Ok(Value::Text(std::sync::Arc::from(joined)));
             }
             return Err(type_error(span));
         }
@@ -3338,6 +3355,9 @@ pub(crate) fn embedded_stdlib_source(name: &str) -> Option<&'static str> {
         "gui" => include_str!("../../../stdlib/gui.tc"),
         "assets" => include_str!("../../../stdlib/assets.tc"),
         "physics3d" => include_str!("../../../stdlib/physics3d.tc"),
+        "bytecode" => include_str!("../../../stdlib/bytecode.tc"),
+        "corpus" => include_str!("../../../stdlib/corpus.tc"),
+        "connected" => include_str!("../../../stdlib/connected.tc"),
         _ => return None,
     })
 }
@@ -7142,6 +7162,8 @@ show(physics3d.draw_ground(Float64(0)))
                     "false",
                     "art/knight.png",
                     "an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf",
+                    "gui tree and keyboard checks: 12 of 12 checks passed",
+                    "true",
                 ],
             ),
             (
@@ -7161,6 +7183,9 @@ show(physics3d.draw_ground(Float64(0)))
                     "an asset name ends in a known kind: png, jpg, gif, wav, mp3, ogg, txt, md, json, tc, ttf or otf",
                     "that licence is not on the checked list: whatever",
                     "a manifest needs a header and an app line",
+                    "1. load art/knight.png (340 KB)\n2. load sound/jump.wav (48 KB)\n3. load levels/first.json (12 KB) after art/knight.png, sound/jump.wav",
+                    "assets pipeline checks: 13 of 13 checks passed",
+                    "true",
                 ],
             ),
             (
@@ -7178,6 +7203,33 @@ show(physics3d.draw_ground(Float64(0)))
                     "224 322 22",
                     "behind",
                     "rect 0 410 360 2 gray;rect 0 363 360 2 gray;rect 0 344 360 2 gray;rect 0 334 360 2 gray;rect 0 328 360 2 gray;rect 0 323 360 2 gray",
+                    "physics3d box and camera checks: 24 of 24 checks passed",
+                    "true",
+                ],
+            ),
+            (
+                "bytecode.tc",
+                &[
+                    "0: load_local 0\n1: load_local 1\n2: mul\n3: push_const 0 (int 5)\n4: add\n5: halt",
+                    "bytecode checks: 25 of 25 checks passed",
+                    "true",
+                ],
+            ),
+            (
+                "corpus.tc",
+                &[
+                    "corpus checks: 48 of 48 checks passed",
+                    "true",
+                    "48",
+                    "48",
+                ],
+            ),
+            (
+                "connected.tc",
+                &[
+                    "plan only, nothing sent\norbitfall: fetch the public leaderboard\nGET https://scores.example.com/board?top=10\nhost scores.example.com path /board query top=10\nat most 65536 bytes back",
+                    "connected checks: 20 of 20 checks passed",
+                    "true",
                 ],
             ),
             (
@@ -9065,6 +9117,16 @@ show(physics3d.draw_ground(Float64(0)))
             assert_eq!(value, value);
         }
         assert_ne!(Value::Integer(1), Value::Text("1".into()));
+        // 1.16.0 FPS pass: cloning a text value shares the
+        // allocation instead of copying the string.
+        let shared = Value::Text("draw:clear blue".into());
+        let cloned = shared.clone();
+        match (&shared, &cloned) {
+            (Value::Text(a), Value::Text(b)) => {
+                assert!(std::sync::Arc::ptr_eq(a, b), "text clone must share")
+            }
+            _ => panic!("text values"),
+        }
         assert_ne!(
             Value::Record("P".into(), vec![("x".into(), Value::Integer(1))]),
             Value::Record("Q".into(), vec![("x".into(), Value::Integer(1))])
