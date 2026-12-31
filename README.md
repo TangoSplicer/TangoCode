@@ -8,7 +8,8 @@ itself (`tools/runtime.tc`); Rust is the thin host and bootstrap that
 executes that runtime and keeps the process, filesystem, sandbox and
 shell boundaries (ADR 0034).
 
-> **Status: 1.15.0 local, not pushed/tagged** (blast roadmap
+> **Status: 1.15.1 local, not pushed/tagged** (Windows
+> snapshot CRLF fix over 1.15.0 blast roadmap
 > ADR 0044: physics joints/sweep/sleep/islands, testing +
 > CLI run-plan, GUI + sandbox words, assets manifest, 3D
 > physics + third app Orbitfall one game per APK; update-over
