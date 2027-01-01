@@ -7822,6 +7822,25 @@ show(physics3d.draw_ground(Float64(0)))
         }
     }
 
+    fn normalize_line_endings(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn spine_drift_comparison_normalizes_crlf() {
+        // Windows checkout may give .part CRLF while generated
+        // .tc is LF-pinned (or vice versa); drift is content.
+        let lf = "one\ntwo\n";
+        let crlf = "one\r\ntwo\r\n";
+        assert_eq!(normalize_line_endings(lf), normalize_line_endings(crlf));
+        assert_ne!(
+            normalize_line_endings("one\ntwo\n"),
+            normalize_line_endings("one\r\nthree\r\n")
+        );
+        // Lone CR is data, not a line ending: preserved.
+        assert_eq!(normalize_line_endings("a\rb\n"), "a\rb\n");
+    }
+
     #[test]
     fn spine_generated_tools_match_parts() {
         // ADR 0047: frontend/checker/runtime are generated
@@ -7837,7 +7856,8 @@ show(physics3d.draw_ground(Float64(0)))
             include_str!("../../../tools/spine/frontend-main.part")
         );
         assert!(
-            frontend == include_str!("../../../tools/frontend.tc"),
+            normalize_line_endings(&frontend)
+                == normalize_line_endings(include_str!("../../../tools/frontend.tc")),
             "tools/frontend.tc drifted from tools/spine parts; run tango run tools/generate.tc"
         );
         let checker = format!(
@@ -7847,7 +7867,8 @@ show(physics3d.draw_ground(Float64(0)))
             include_str!("../../../tools/spine/checker-main.part")
         );
         assert!(
-            checker == include_str!("../../../tools/checker.tc"),
+            normalize_line_endings(&checker)
+                == normalize_line_endings(include_str!("../../../tools/checker.tc")),
             "tools/checker.tc drifted from tools/spine parts; run tango run tools/generate.tc"
         );
         let runtime = format!(
@@ -7857,7 +7878,8 @@ show(physics3d.draw_ground(Float64(0)))
             include_str!("../../../tools/spine/runtime.part")
         );
         assert!(
-            runtime == include_str!("../../../tools/runtime.tc"),
+            normalize_line_endings(&runtime)
+                == normalize_line_endings(include_str!("../../../tools/runtime.tc")),
             "tools/runtime.tc drifted from tools/spine parts; run tango run tools/generate.tc"
         );
         // The spine itself is the only lexer/parser/checker
