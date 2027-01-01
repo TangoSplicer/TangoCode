@@ -1,0 +1,23 @@
+match ask("File to read: ") {
+  success(path) => {
+    match read_file(path) {
+      success(source) => {
+        if lex_source(source) {
+          define ast = parse_program()
+          if error_code == "" {
+            check_program(ast)
+          }
+          if error_code == "" {
+            show("ok")
+          } else {
+            show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+          }
+        } else {
+          show("error " + error_code + " at " + text(error_line) + ":" + text(error_col) + " " + error_message)
+        }
+      }
+      failure(problem) => show(problem)
+    }
+  }
+  failure(problem) => show(problem)
+}
