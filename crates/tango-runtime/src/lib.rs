@@ -3981,10 +3981,44 @@ pub fn run_source_bootstrap(source: &str, host: &mut (dyn Host + Send)) -> Resul
 }
 
 /// [`run_source_bootstrap`] with a module loader for the tool.
+///
+/// Caps are the user-program contract (`Limits::BOOTSTRAP`:
+/// 1M loop, 256 depth, 50M fuel), never the scaled driver
+/// caps. This path is the parity reference for
+/// `tools/runtime.tc`, so scaling it (1.18.0, ADR 0047) made
+/// the reference accept loops to 100M that the user runtime
+/// correctly stops at 1M — CI #805. Spine tools that carry
+/// the whole lexer/parser/checker use
+/// the scaled spine-tool entry point instead.
 pub fn run_source_bootstrap_with_loader(
     source: &str,
     host: &mut (dyn Host + Send),
     loader: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), Diagnostic> {
+    run_bootstrap_with_limits(source, host, loader, Limits::BOOTSTRAP)
+}
+
+/// Run a generated spine tool (`tools/frontend.tc`,
+/// `tools/checker.tc`) on the bootstrap interpreter under
+/// driver-scaled caps, like `tools/runtime.tc` itself
+/// (ADR 0047): the tool splits a whole program AST into
+/// characters and recurses over nesting the user caps
+/// allow, so user caps would kill it on legal input.
+/// Trusted embedded tools only — never a user program,
+/// and never the parity reference for user caps.
+#[cfg(test)]
+pub(crate) fn run_spine_tool_bootstrap(
+    source: &str,
+    host: &mut (dyn Host + Send),
+) -> Result<(), Diagnostic> {
+    run_bootstrap_with_limits(source, host, &|_| None, Limits::DRIVER)
+}
+
+fn run_bootstrap_with_limits(
+    source: &str,
+    host: &mut (dyn Host + Send),
+    loader: &(dyn Fn(&str) -> Option<String> + Sync),
+    caps: Limits,
 ) -> Result<(), Diagnostic> {
     // Run on a thread with a generous stack: the 256 call-depth
     // limit must produce TC103, never a host stack overflow.
@@ -3997,11 +4031,7 @@ pub fn run_source_bootstrap_with_loader(
             .spawn_scoped(scope, move || {
                 let program = load_program(source, loader)?;
                 tango_semantics::check(&program)?;
-                // ADR 0047: spine tools carry the whole
-                // lexer/parser/checker and split a whole
-                // program AST into characters; run them
-                // under driver-scaled caps, like runtime.tc.
-                execute_with_limits(&program, host, Limits::DRIVER, false)
+                execute_with_limits(&program, host, caps, false)
             })
             .map_err(|_| driver::internal_error("could not start the tool thread"))?;
         handle
@@ -7786,7 +7816,7 @@ show(physics3d.draw_ground(Float64(0)))
             root: dir.to_path_buf(),
         };
         let frontend = include_str!("../../../tools/frontend.tc");
-        match run_source_bootstrap(frontend, &mut host) {
+        match run_spine_tool_bootstrap(frontend, &mut host) {
             Ok(()) => host.lines.join("\n"),
             Err(diagnostic) => format!("frontend itself failed: {diagnostic:?}"),
         }
@@ -8091,7 +8121,7 @@ show(physics3d.draw_ground(Float64(0)))
                 root: dir.to_path_buf(),
             };
             let frontend = include_str!("../../../tools/frontend.tc");
-            let result = run_source_bootstrap(frontend, &mut host);
+            let result = run_spine_tool_bootstrap(frontend, &mut host);
             assert!(result.is_ok(), "utf8 read is a value: {result:?}");
             assert!(
                 host.lines.iter().any(|l| l.contains("input.tc")),
@@ -8540,7 +8570,7 @@ show(physics3d.draw_ground(Float64(0)))
             root: dir.to_path_buf(),
         };
         let checker = include_str!("../../../tools/checker.tc");
-        match run_source_bootstrap(checker, &mut host) {
+        match run_spine_tool_bootstrap(checker, &mut host) {
             Ok(()) => host.lines.join("\n"),
             Err(diagnostic) => format!("checker itself failed: {diagnostic:?}"),
         }
@@ -9032,6 +9062,43 @@ show(physics3d.draw_ground(Float64(0)))
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_caps_are_user_contract_spine_caps_scaled() {
+        // CI #805 regression (1.18.1): ADR 0047 scaled every
+        // bootstrap execution to driver caps, so the parity
+        // reference ran a user loop to 100M while
+        // tools/runtime.tc correctly stopped it at 1M.
+        // Bootstrap = user contract; spine tools = scaled.
+        let loop_source = "change i = 0\nwhile i < 1000001 { i = i + 1 }\nshow(i)\n";
+        let mut host = RecordingHost::default();
+        let err = run_source_bootstrap(loop_source, &mut host)
+            .expect_err("bootstrap loop must stop at the user 1M cap");
+        assert_eq!(err.code, codes::LOOP_LIMIT);
+        assert!(
+            err.message.contains("more than 1000000 times"),
+            "{}",
+            err.message
+        );
+        assert!(host.lines.is_empty(), "{:?}", host.lines);
+        // Same loop completes under scaled spine caps.
+        let mut host = RecordingHost::default();
+        run_spine_tool_bootstrap(loop_source, &mut host)
+            .expect("spine caps allow past 1M iterations");
+        assert_eq!(host.lines, vec!["1000001".to_string()]);
+        // Depth separates the same way: 300 > user 256.
+        let depth_source =
+            "function down(n: Int) -> Int { if n == 0 { return 0 }\n down(n - 1) }\nshow(down(300))\n";
+        let mut host = RecordingHost::default();
+        let err = run_source_bootstrap(depth_source, &mut host)
+            .expect_err("bootstrap depth must stop at the user 256 cap");
+        assert_eq!(err.code, "TC103");
+        let mut host = RecordingHost::default();
+        run_spine_tool_bootstrap(depth_source, &mut host).expect("spine caps allow past 256 depth");
+        assert_eq!(host.lines, vec!["0".to_string()]);
+        // User-path agreement is the parity table case
+        // "while true { }" above, now comparing equal caps.
     }
 
     // 1.4 coverage gate: user programs now run in TangoCode,
