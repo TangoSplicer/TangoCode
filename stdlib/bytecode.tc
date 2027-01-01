@@ -1,8 +1,10 @@
 # Bytecode words (Phase 6 foundation): a small measured
 # compiler and stack machine written in TangoCode itself.
-# It compiles one expression (whole numbers, true/false,
-# text, named locals, arithmetic, comparisons, and/or/not
-# with short-circuit jumps, brackets) to instructions,
+# It compiles one expression, or a block of statements
+# (define/change/assign, if/else, while, final value;
+# 1.17.0 Phase 6), whole numbers, true/false, text,
+# named locals, arithmetic, comparisons, and/or/not
+# with short-circuit jumps, brackets, to instructions,
 # and runs hand-assembled instructions with locals, jumps
 # and calls. It is a measured subset, not the whole
 # language: no floats, lists, records or functions yet,
@@ -818,4 +820,287 @@ public function evaluate(source: Text, names: List<Text>, values: List<Value>, m
     locals = append(locals, found)
   }
   run(program, locals, max_steps)
+}
+
+# ---- Blocks (1.17.0 Phase 6): statements to bytecode ----
+# compile_block("change total = 0; change i = 1;
+#   while i <= 5 { total = total + i; i = i + 1 }; total")
+# Statements end with ; if/while bodies use { }. The
+# final expression is the block's value. Locals are
+# collected in first-use order, same as expressions.
+function read_name(p: Parser) -> Parser {
+  change current = skip_spaces(p)
+  define word = peek_word(current)
+  if word == "" {
+    return fail_at(current, "a name was expected here")
+  }
+  change pos = current.pos + length(word)
+  while pos < length(current.letters) and
+      contains("0123456789", current.letters[pos]) {
+    pos = pos + 1
+  }
+  # Re-read whole name including digits/underscores.
+  change name = ""
+  change at = current.pos
+  while at < pos {
+    name = name + current.letters[at]
+    at = at + 1
+  }
+  if length(name) > 40 {
+    return fail_at(current, "a local name is at most 40 characters")
+  }
+  if name == "true" or name == "false" or name == "and" or
+      name == "or" or name == "not" or name == "if" or
+      name == "else" or name == "while" or name == "define" or
+      name == "change" {
+    return fail_at(current, "{name} is a word of the language, not a local name")
+  }
+  parser_copy(current, pos, current.code, current.constants,
+    append(current.names, name), current.problem, current.depth)
+}
+function slot_for(p: Parser, name: Text) -> Parser {
+  change index = 0
+  while index < length(p.names) {
+    if p.names[index] == name {
+      return parser_copy(p, p.pos, p.code, p.constants,
+        append(p.names, "{index}"), p.problem, p.depth)
+    }
+    index = index + 1
+  }
+  if length(p.names) >= 256 {
+    return fail_at(p, "a program holds at most 256 locals")
+  }
+  parser_copy(p, p.pos, p.code, p.constants,
+    append(append(p.names, name), "{length(p.names)}"),
+    p.problem, p.depth)
+}
+function expect_char(p: Parser, wanted: Text, problem: Text) -> Parser {
+  change current = skip_spaces(p)
+  if current.problem != "" { return current }
+  if peek(current) != wanted { return fail_at(current, problem) }
+  parser_copy(current, current.pos + 1, current.code,
+    current.constants, current.names, current.problem, current.depth)
+}
+function parse_statements(p: Parser, nested: Bool) -> Parser {
+  change current = skip_spaces(p)
+  while current.problem == "" {
+    if peek(current) == "" {
+      if nested {
+        return fail_at(current, "a block opened with {{ is never closed")
+      }
+      return current
+    }
+    if peek(current) == "}}" {
+      if nested { return current }
+      return fail_at(current, "a }} closes a block that was never opened")
+    }
+    if peek(current) == ";" {
+      current = skip_spaces(parser_copy(current, current.pos + 1,
+        current.code, current.constants, current.names,
+        current.problem, current.depth))
+    } else {
+      current = parse_statement(current, nested)
+      current = skip_spaces(current)
+      if peek(current) == ";" {
+        current = skip_spaces(parser_copy(current, current.pos + 1,
+          current.code, current.constants, current.names,
+          current.problem, current.depth))
+      }
+    }
+  }
+  current
+}
+function parse_body(p: Parser) -> Parser {
+  change current = expect_char(p, "{{", "a {{ opens the block here")
+  current = parse_statements(deeper(current), true)
+  current = shallower(current)
+  expect_char(current, "}}", "a block opened with {{ is never closed")
+}
+function parse_statement(p: Parser, nested: Bool) -> Parser {
+  change current = skip_spaces(p)
+  define word = peek_word(current)
+  if word == "define" or word == "change" {
+    change next = parser_copy(current, current.pos + length(word),
+      current.code, current.constants, current.names,
+      current.problem, current.depth)
+    next = read_name(next)
+    if next.problem != "" { return next }
+    define name = next.names[length(next.names) - 1]
+    next = parser_copy(next, next.pos, next.code, next.constants,
+      drop_last_text(next.names), next.problem, next.depth)
+    next = expect_char(next, "=", "define and change need = and a value")
+    if peek(skip_spaces(next)) == "=" {
+      return fail_at(next, "define and change need one =, not ==")
+    }
+    next = parse_or(next)
+    next = slot_for(next, name)
+    if next.problem != "" { return next }
+    define slot = match parse_int(next.names[length(next.names) - 1]) {
+      success(value) => value
+      failure(problem) => 0
+    }
+    next = parser_copy(next, next.pos, next.code, next.constants,
+      drop_last_text(next.names), next.problem, next.depth)
+    return emit(next, instruction_arg("store_local", slot))
+  }
+  if word == "if" {
+    change next = parser_copy(current, current.pos + 2,
+      current.code, current.constants, current.names,
+      current.problem, current.depth)
+    next = parse_or(next)
+    next = emit_op(next, "require_bool")
+    define jump_false = length(next.code)
+    next = emit(next, instruction_arg("jump_if_false", 0))
+    next = parse_body(next)
+    change spaced = skip_spaces(next)
+    if peek_word(spaced) == "else" {
+      define jump_end = length(spaced.code)
+      change with_jump = emit(spaced, instruction_arg("jump", 0))
+      with_jump = patch_jump(with_jump, jump_false, length(with_jump.code))
+      change after_else = parser_copy(with_jump, with_jump.pos + 4,
+        with_jump.code, with_jump.constants, with_jump.names,
+        with_jump.problem, with_jump.depth)
+      after_else = parse_body(after_else)
+      return patch_jump(after_else, jump_end, length(after_else.code))
+    }
+    return patch_jump(next, jump_false, length(next.code))
+  }
+  if word == "while" {
+    change next = parser_copy(current, current.pos + 5,
+      current.code, current.constants, current.names,
+      current.problem, current.depth)
+    define loop_start = length(next.code)
+    next = parse_or(next)
+    next = emit_op(next, "require_bool")
+    define jump_false = length(next.code)
+    next = emit(next, instruction_arg("jump_if_false", 0))
+    next = parse_body(next)
+    next = emit(next, instruction_arg("jump", loop_start))
+    return patch_jump(next, jump_false, length(next.code))
+  }
+  # Assignment name = expression, or a plain expression
+  # statement whose value is popped. The final value of
+  # a block is handled by compile_block, not here: a
+  # statement followed by ; or } pops its value.
+  change probe = read_name(current)
+  if probe.problem == "" {
+    define name = probe.names[length(probe.names) - 1]
+    change spaced = skip_spaces(probe)
+    if peek(spaced) == "=" and peek_second(spaced) != "=" {
+      change next = parser_copy(spaced, spaced.pos + 1, spaced.code,
+        spaced.constants, drop_last_text(spaced.names),
+        spaced.problem, spaced.depth)
+      next = parse_or(next)
+      next = slot_for(next, name)
+      if next.problem != "" { return next }
+      define slot = match parse_int(next.names[length(next.names) - 1]) {
+        success(value) => value
+        failure(problem) => 0
+      }
+      next = parser_copy(next, next.pos, next.code, next.constants,
+        drop_last_text(next.names), next.problem, next.depth)
+      return emit(next, instruction_arg("store_local", slot))
+    }
+  }
+  change next = parse_or(current)
+  emit_op(next, "pop")
+}
+function drop_last_text(values: List<Text>) -> List<Text> {
+  change out: List<Text> = []
+  change i = 0
+  while i + 1 < length(values) {
+    out = append(out, values[i])
+    i = i + 1
+  }
+  out
+}
+public function compile_block(source: Text) -> Result<Program, Text> {
+  if trim(source) == "" { return failure("a block cannot be empty") }
+  if length(source) > 8000 {
+    return failure("a block is at most 8000 characters")
+  }
+  define beginning = Parser {
+    letters: split(source, ""), pos: 0, code: [], constants: [],
+    names: [], problem: "", depth: 0
+  }
+  # Split final value: compile statements until the last
+  # top-level ; then the remainder as the value. Simpler
+  # and honest: statements pop their values, so compile
+  # all but require the source to end with a final
+  # expression after the last ; or } at depth zero.
+  change split_at = 0 - 1
+  change depth = 0
+  change i = 0
+  change in_text = false
+  while i < length(beginning.letters) {
+    define letter = beginning.letters[i]
+    if in_text {
+      if letter == "\\" { i = i + 1 }
+      else if letter == "\"" { in_text = false }
+    } else if letter == "\"" {
+      in_text = true
+    } else if letter == "{{" or letter == "(" {
+      depth = depth + 1
+    } else if letter == "}}" or letter == ")" {
+      depth = depth - 1
+      if depth == 0 and letter == "}}" { split_at = i + 1 }
+    } else if letter == ";" and depth == 0 {
+      split_at = i + 1
+    }
+    i = i + 1
+  }
+  if depth > 0 {
+    return failure("a block opened with {{ is never closed")
+  }
+  if depth < 0 {
+    return failure("a }} closes a block that was never opened")
+  }
+  if split_at < 0 {
+    # No statements: a plain expression block.
+    return compile_expression(source)
+  }
+  change head = ""
+  change tail = ""
+  change at = 0
+  while at < length(beginning.letters) {
+    if at < split_at { head = head + beginning.letters[at] }
+    else { tail = tail + beginning.letters[at] }
+    at = at + 1
+  }
+  if trim(tail) == "" {
+    return failure("a block ends with a value, like total on its own line")
+  }
+  define head_parser = Parser {
+    letters: split(head, ""), pos: 0, code: [], constants: [],
+    names: [], problem: "", depth: 0
+  }
+  change parsed = parse_statements(head_parser, false)
+  if parsed.problem != "" { return failure(parsed.problem) }
+  # Final value in the same parser, sharing locals.
+  change with_tail = parser_copy(parsed, 0, parsed.code,
+    parsed.constants, parsed.names, parsed.problem, 0)
+  with_tail = Parser {
+    letters: split(tail, ""), pos: 0, code: with_tail.code,
+    constants: with_tail.constants, names: with_tail.names,
+    problem: "", depth: 0
+  }
+  change done = skip_spaces(parse_or(with_tail))
+  if done.problem != "" { return failure(done.problem) }
+  done = skip_spaces(done)
+  if peek(done) == ";" {
+    done = skip_spaces(parser_copy(done, done.pos + 1, done.code,
+      done.constants, done.names, done.problem, done.depth))
+  }
+  if done.pos < length(done.letters) {
+    return failure("the block has extra words after its final value")
+  }
+  done = emit_op(done, "halt")
+  if done.problem != "" { return failure(done.problem) }
+  validate_program(Program {
+    code: done.code, constants: done.constants, names: done.names
+  })
+}
+public function run_block(source: Text, max_steps: Int) -> Result<Outcome, Text> {
+  define program = try compile_block(source)
+  run(program, [], max_steps)
 }
