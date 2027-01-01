@@ -58,6 +58,11 @@ change export_text = ""
 change panel_text = ""
 change panel_dirty = true
 change autosave_pending = false
+change stress_on = false
+change stress_x: List<Int> = []
+change stress_y: List<Int> = []
+change stress_vx: List<Int> = []
+change stress_vy: List<Int> = []
 
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
@@ -291,10 +296,41 @@ function step() -> Unit {
     data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
     autosave_pending = true
   }
+  step_stress()
   if tick % 240 == 0 { flush_autosave() }
   camera = hero_x + 12 - 180
   if camera < 0 { camera = 0 }
   if camera > 1240 { camera = 1240 }
+}
+
+function toggle_stress() -> Unit {
+  stress_on = not stress_on
+  if stress_on and length(stress_x) == 0 {
+    change i = 0
+    while i < 60 {
+      stress_x = append(stress_x, (i * 47) % 340 + 10)
+      stress_y = append(stress_y, 80 + (i * 31) % 300)
+      stress_vx = append(stress_vx, (i % 5) - 2)
+      stress_vy = append(stress_vy, (i % 7) - 3)
+      i = i + 1
+    }
+  }
+  if stress_on { message = "Stress on: 60 sparks, 12 goblins" } else { message = "Stress off" }
+}
+function step_stress() -> Unit {
+  if not stress_on { return }
+  change i = 0
+  while i < length(stress_x) {
+    stress_vy[i] = stress_vy[i] + 1
+    if stress_vy[i] > 8 { stress_vy[i] = 8 }
+    stress_x[i] = stress_x[i] + stress_vx[i]
+    stress_y[i] = stress_y[i] + stress_vy[i]
+    if stress_x[i] < 8 { stress_x[i] = 8; stress_vx[i] = -stress_vx[i] }
+    if stress_x[i] > 352 { stress_x[i] = 352; stress_vx[i] = -stress_vx[i] }
+    if stress_y[i] > 392 { stress_y[i] = 392; stress_vy[i] = Int((0 - stress_vy[i] * 3 - (0 - stress_vy[i] * 3) % 4) / 4) }
+    if stress_y[i] < 70 { stress_y[i] = 70; stress_vy[i] = -stress_vy[i] }
+    i = i + 1
+  }
 }
 function background() -> Text {
   if bg_camera != camera {
@@ -408,6 +444,20 @@ function draw() -> Unit {
       spark_i = spark_i + 1
     }
   }
+  if stress_on {
+    change si = 0
+    while si < length(stress_x) {
+      commands = commands + ";circle {stress_x[si]} {stress_y[si]} 4 yellow"
+      si = si + 1
+    }
+    change gi = 0
+    while gi < 12 {
+      define gx = (gi * 83 + tick * 2) % 340
+      commands = commands + ";circle {gx + 10} 377 9 green;rect {gx + 2} 384 16 12 red"
+      gi = gi + 1
+    }
+    commands = commands + ";text 200 24 yellow Stress 72"
+  }
   commands = commands + ";" + hud()
   if scene == "won" {
     commands = commands + ";text 105 220 white Banner Reached"
@@ -475,6 +525,9 @@ function on_tap(label: Text) -> Unit {
     } else if scene == "paused" {
       scene = "playing"
     }
+    draw()
+  } else if label == "stress" {
+    toggle_stress()
     draw()
   } else if label == "sound" {
     sound_on = not sound_on
