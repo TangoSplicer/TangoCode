@@ -31,7 +31,20 @@ change letter_y_sub = 6400
 change letter_vy_sub = 60
 change message = "Catch the next letter"
 change pending_sound = ""
-change particles: List<game.Particle> = []
+# Flat particle ring (1.17.0 catch-FPS fix, Jason):
+# fixed 64 slots written in place, no record rebuild
+# or list append on the catch frame or any step.
+change part_x: List<Int> = []
+change part_y: List<Int> = []
+change part_vx: List<Int> = []
+change part_vy: List<Int> = []
+change part_life: List<Int> = []
+change part_colour: List<Text> = []
+change part_next = 0
+change stress_on = false
+change stress_x: List<Int> = []
+change stress_y: List<Int> = []
+change stress_vy: List<Int> = []
 define words: List<Text> = ["CAT", "GEM", "KNIGHT", "BANNER", "EMBER", "QUEST"]
 define decoys: List<Text> = ["X", "Z", "Q", "J", "V", "Y"]
 # Cached word state (1.11.0 speed pass).
@@ -130,11 +143,62 @@ refresh_word()
 # the held list with no intermediate list or calls on
 # the catch frame. Skipped when the list is already
 # full of sparks, so it can never grow without bound.
+function init_particles() -> Unit {
+  if length(part_x) > 0 { return }
+  change i = 0
+  while i < 64 {
+    part_x = append(part_x, 0); part_y = append(part_y, 0)
+    part_vx = append(part_vx, 0); part_vy = append(part_vy, 0)
+    part_life = append(part_life, 0); part_colour = append(part_colour, "white")
+    i = i + 1
+  }
+}
+init_particles()
 function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
-  if length(particles) > 56 { return }
   change i = 0
   while i < count {
-    particles = append(particles, game.Particle { x: x, y: y, vx: (i * 37) % 11 - 5, vy: (i * 53) % 9 - 7, life: 14 + (i * 7) % 16, colour: colour })
+    define slot = part_next
+    part_next = part_next + 1
+    if part_next >= 64 { part_next = 0 }
+    part_x[slot] = x; part_y[slot] = y
+    part_vx[slot] = (i * 37) % 11 - 5
+    part_vy[slot] = (i * 53) % 9 - 7
+    part_life[slot] = 14 + (i * 7) % 16
+    part_colour[slot] = colour
+    i = i + 1
+  }
+}
+function step_particles() -> Unit {
+  change i = 0
+  while i < 64 {
+    if part_life[i] > 0 {
+      part_life[i] = part_life[i] - 1
+      part_x[i] = part_x[i] + part_vx[i]
+      part_y[i] = part_y[i] + part_vy[i]
+      part_vy[i] = part_vy[i] + 1
+    }
+    i = i + 1
+  }
+}
+function toggle_stress() -> Unit {
+  stress_on = not stress_on
+  if stress_on and length(stress_x) == 0 {
+    change i = 0
+    while i < 48 {
+      stress_x = append(stress_x, 16 + (i * 61) % 320)
+      stress_y = append(stress_y, 80 + (i * 43) % 320)
+      stress_vy = append(stress_vy, 1 + i % 4)
+      i = i + 1
+    }
+  }
+  if stress_on { message = "Stress on: 48 extra letters" } else { message = "Stress off" }
+}
+function step_stress() -> Unit {
+  if not stress_on { return }
+  change i = 0
+  while i < length(stress_x) {
+    stress_y[i] = stress_y[i] + stress_vy[i]
+    if stress_y[i] > 420 { stress_y[i] = 76 }
     i = i + 1
   }
 }
@@ -166,7 +230,9 @@ function reset_game() -> Unit {
   word_index = 0
   letter_index = 0
   spawn_count = 0
-  particles = []
+  part_next = 0
+  change clear_i = 0
+  while clear_i < 64 { part_life[clear_i] = 0; clear_i = clear_i + 1 }
   message = "Catch the next letter"
   refresh_word()
   spawn_letter()
@@ -222,7 +288,8 @@ function catch_letter() -> Unit {
 }
 function step() -> Unit {
   tick = tick + 1
-  if length(particles) > 0 { particles = game.particles_step(particles, 1) }
+  step_particles()
+  step_stress()
   change move = 0
   if left_held { move = move - 1 }
   if right_held { move = move + 1 }
@@ -312,19 +379,22 @@ function draw() -> Unit {
   if show_panel {
     commands = commands + ";" + panel()
   }
-  if length(particles) > 0 {
-    # Inline particle draw (1.11.0): same circles as
-    # game.particles_draw, no per-spark function calls.
-    change spark_i = 0
-    while spark_i < length(particles) {
-      define spark = particles[spark_i]
-      if spark.life > 0 {
-        change radius = 1
-        if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
-        commands = commands + ";circle {spark.x} {spark.y} {radius} {spark.colour}"
-      }
-      spark_i = spark_i + 1
+  change spark_i = 0
+  while spark_i < 64 {
+    if part_life[spark_i] > 0 {
+      change radius = 1
+      if part_life[spark_i] >= 24 { radius = 5 } else if part_life[spark_i] >= 16 { radius = 4 } else if part_life[spark_i] >= 10 { radius = 3 } else if part_life[spark_i] >= 5 { radius = 2 }
+      commands = commands + ";circle {part_x[spark_i]} {part_y[spark_i]} {radius} {part_colour[spark_i]}"
     }
+    spark_i = spark_i + 1
+  }
+  if stress_on {
+    change si = 0
+    while si < length(stress_x) {
+      commands = commands + ";rect {stress_x[si]} {stress_y[si]} 20 20 orange;text {stress_x[si] + 5} {stress_y[si] + 15} black {decoys[si % 6]}"
+      si = si + 1
+    }
+    commands = commands + ";text 240 24 yellow Stress 48"
   }
   if pending_sound != "" {
     # Inline tones (1.12.0): the exact game.sound_effect
@@ -369,6 +439,9 @@ function on_tap(label: Text) -> Unit {
   } else if label == "pause" {
     flush_autosave()
     if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
+    draw()
+  } else if label == "stress" {
+    toggle_stress()
     draw()
   } else if label == "sound" {
     sound_on = not sound_on
