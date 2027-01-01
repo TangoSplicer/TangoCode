@@ -3997,7 +3997,11 @@ pub fn run_source_bootstrap_with_loader(
             .spawn_scoped(scope, move || {
                 let program = load_program(source, loader)?;
                 tango_semantics::check(&program)?;
-                execute(&program, host)
+                // ADR 0047: spine tools carry the whole
+                // lexer/parser/checker and split a whole
+                // program AST into characters; run them
+                // under driver-scaled caps, like runtime.tc.
+                execute_with_limits(&program, host, Limits::DRIVER, false)
             })
             .map_err(|_| driver::internal_error("could not start the tool thread"))?;
         handle
@@ -7211,7 +7215,7 @@ show(physics3d.draw_ground(Float64(0)))
                 "bytecode.tc",
                 &[
                     "0: load_local 0\n1: load_local 1\n2: mul\n3: push_const 0 (int 5)\n4: add\n5: halt",
-                    "bytecode checks: 25 of 25 checks passed",
+                    "bytecode checks: 37 of 37 checks passed",
                     "true",
                 ],
             ),
@@ -7785,6 +7789,64 @@ show(physics3d.draw_ground(Float64(0)))
         match run_source_bootstrap(frontend, &mut host) {
             Ok(()) => host.lines.join("\n"),
             Err(diagnostic) => format!("frontend itself failed: {diagnostic:?}"),
+        }
+    }
+
+    #[test]
+    fn spine_generated_tools_match_parts() {
+        // ADR 0047: frontend/checker/runtime are generated
+        // from tools/spine/*.part by tools/generate.tc.
+        // Hand-editing a generated file, or changing a part
+        // without regenerating, fails here.
+        let spine = include_str!("../../../tools/spine/spine.part");
+        let frontend = format!(
+            "{}{}{}{}",
+            include_str!("../../../tools/spine/frontend-header.part"),
+            spine,
+            include_str!("../../../tools/spine/frontend-render.part"),
+            include_str!("../../../tools/spine/frontend-main.part")
+        );
+        assert!(
+            frontend == include_str!("../../../tools/frontend.tc"),
+            "tools/frontend.tc drifted from tools/spine parts; run tango run tools/generate.tc"
+        );
+        let checker = format!(
+            "{}{}{}",
+            include_str!("../../../tools/spine/checker-header.part"),
+            spine,
+            include_str!("../../../tools/spine/checker-main.part")
+        );
+        assert!(
+            checker == include_str!("../../../tools/checker.tc"),
+            "tools/checker.tc drifted from tools/spine parts; run tango run tools/generate.tc"
+        );
+        let runtime = format!(
+            "{}{}{}",
+            include_str!("../../../tools/spine/runtime-header.part"),
+            spine,
+            include_str!("../../../tools/spine/runtime.part")
+        );
+        assert!(
+            runtime == include_str!("../../../tools/runtime.tc"),
+            "tools/runtime.tc drifted from tools/spine parts; run tango run tools/generate.tc"
+        );
+        // The spine itself is the only lexer/parser/checker
+        // copy: its marker function appears once per tool.
+        for (name, tool) in [
+            ("frontend", frontend.as_str()),
+            ("checker", checker.as_str()),
+            ("runtime", runtime.as_str()),
+        ] {
+            assert_eq!(
+                tool.matches("function lex_source(").count(),
+                1,
+                "{name} must contain exactly one spine lexer"
+            );
+            assert_eq!(
+                tool.matches("function check_program(").count(),
+                1,
+                "{name} must contain exactly one spine checker"
+            );
         }
     }
 
@@ -8784,16 +8846,18 @@ show(physics3d.draw_ground(Float64(0)))
                 "checker soup parity: {source:?}"
             );
         }
-        // Depth boundaries: the TangoCode parser caps
-        // expression nesting at 64 (frontend gap), so deeper
-        // input is a clean TC006 here where Rust accepts it;
-        // at and inside the cap, parity is exact.
+        // Depth boundaries: ADR 0047 spine parser is
+        // iterative to the Rust boundary — 127 parentheses
+        // inside show(...) check ok in both, the 128th is
+        // TC006 at the same span in both.
         let paren = |n: usize| format!("show({}1{})\n", "(".repeat(n), ")".repeat(n));
-        assert_eq!(checker_run(&paren(63), &dir), checker_expected(&paren(63)));
-        assert!(checker_expected(&paren(100)) == "ok");
-        assert!(
-            checker_run(&paren(100), &dir).starts_with("error TC006 at "),
-            "checker depth gap is a clean TC006"
+        assert_eq!(
+            checker_run(&paren(127), &dir),
+            checker_expected(&paren(127))
+        );
+        assert_eq!(
+            checker_run(&paren(128), &dir),
+            checker_expected(&paren(128))
         );
         let chain = format!("show({})\n", vec!["1"; 100].join(" + "));
         assert_eq!(checker_run(&chain, &dir), checker_expected(&chain));
