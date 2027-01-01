@@ -47,3 +47,5 @@ Index generated from filenames; each ADR is the record.
 - 0043 update-over standard and startup snapshot (1.14.0, local)
 - [0044 blast roadmap physics testing gui assets 3d](0044-blast-roadmap-physics-testing-gui-assets-3d.md) (1.15.0, pushed c9a655b, CI #757 Windows red, superseded by 1.15.1)
 - [0045 automatic saves fps phase6-9 foundations](0045-automatic-saves-fps-phase6-9-foundations.md) (1.16.0, local)
+- [0046 stress top boundary bytecode blocks](0046-stress-top-boundary-bytecode-blocks.md) (1.17.0, local)
+- [0047 single source spine dedupe](0047-single-source-spine-dedupe.md) (1.18.0, local)
