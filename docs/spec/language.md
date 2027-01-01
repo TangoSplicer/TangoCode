@@ -269,7 +269,7 @@ write/read-back, content verification (checksum, not a
 security hash). `use stdlib physics3d` (1.15.0): Vec3/
 Mat4, rigid spheres, gravity/plane/sphere collision,
 perspective projection to draw commands. 1.16.0 adds:
-`use stdlib bytecode` (measured expression-compiler +
+`use stdlib bytecode` (measured expression/block compiler +
 stack-VM subset, constants deduped, step-limit refusal;
 not a production compiler), `use stdlib corpus` (48
 ported test-corpus cases), gui widget tree/focus/
@@ -362,3 +362,5 @@ raised again but stay explainable forever.
 | TC229 | showing or dropping an Option |
 
 1.13.0 note (ADR 0042): the driver bundle allow-files bit means the program declares `allow files`; the host live file gate is authoritative per operation and toggles without session restart. Undeclared programs are denied before host file access. Language semantics unchanged.
+
+- 1.17.0 (1 Jan 2027, local, not pushed/tagged, ADR 0046): Jason 1.16.1 — Termux all exact; Emberfall install-over 2s FPS better, stress test requested; saves all passed; Wordfall install-over 2/3s catch/miss/game over, slight FPS drop on catch, saves passed; Orbitfall install-over 3s FPS good, balls out through top line, saves passed; no other issues. Fixes: depth-aware Orbitfall ceiling (py <= 1+222*z/220), shell mash asserts whole circles in arena; visible Stress test button all games (Emberfall 60 sparks+12 goblins, Wordfall 48 letters, Orbitfall 24 spheres); Wordfall flat 64-slot particle ring, no record/append on catch frame. Phase 6: bytecode compile_block/run_block (define/change/assign, if/else, while, final value), examples 25->37 checks; dedupe stale frontend/checker headers corrected, triple-copy dedupe still open. versionCode 11700, CI floor above 11601. Push/CI + Jason numbered checks owed; v1.7.1 Latest.
