@@ -154,5 +154,31 @@ match bytecode.assemble([bytecode.instruction("fly")], []) {
   }
 }
 
+# Blocks (1.17.0): statements compile to the same VM.
+suite = testing.expect_text(suite, "block while sums",
+  outcome_text(bytecode.run_block("change total = 0; change i = 1; while i <= 5 {{ total = total + i; i = i + 1 }}; total", 1000)), "15")
+suite = testing.expect_text(suite, "block if else",
+  outcome_text(bytecode.run_block("define score = 7; if score > 5 {{ score = score + 10 }} else {{ score = 0 }}; score", 1000)), "17")
+suite = testing.expect_text(suite, "block if false",
+  outcome_text(bytecode.run_block("change score = 3; if score > 5 {{ score = 99 }}; score", 1000)), "3")
+suite = testing.expect_text(suite, "block nested while",
+  outcome_text(bytecode.run_block("change total = 0; change i = 0; while i < 3 {{ change j = 0; while j < 3 {{ total = total + 1; j = j + 1 }}; i = i + 1 }}; total", 10000)), "9")
+suite = testing.expect_text(suite, "block text local",
+  outcome_text(bytecode.run_block("define word = \"tan\"; word = word + \"go\"; word", 1000)), "tango")
+suite = testing.expect_text(suite, "block plain expression",
+  outcome_text(bytecode.run_block("2 + 3 * 4", 1000)), "14")
+suite = testing.expect_text(suite, "block unset local fails",
+  outcome_text(bytecode.run_block("change total = missing + 1; total", 1000)), "local 0 has not been set")
+suite = testing.expect_text(suite, "block needs final value",
+  outcome_text(bytecode.run_block("change total = 1;", 1000)), "a block ends with a value, like total on its own line")
+suite = testing.expect_text(suite, "block unclosed fails",
+  outcome_text(bytecode.run_block("change total = 0; while total < 3 {{ total = total + 1; total", 1000)), "a block opened with {{ is never closed")
+suite = testing.expect_text(suite, "block condition must be bool",
+  outcome_text(bytecode.run_block("change total = 0; if total {{ total = 1 }}; total", 1000)), "require_bool needs a true/false value")
+suite = testing.expect_text(suite, "block step limit",
+  outcome_text(bytecode.run_block("change i = 0; while true {{ i = i + 1 }}; i", 50)), "the program ran past its step limit of 50")
+suite = testing.expect_text(suite, "block assignment creates local",
+  outcome_text(bytecode.run_block("total = 40 + 2; total", 1000)), "42")
+
 show(testing.report(suite))
 show(testing.all_passed(suite))
