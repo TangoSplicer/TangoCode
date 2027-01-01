@@ -288,7 +288,7 @@ jobs:
           GRADLE_CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' shell/android/app/build.gradle | head -1)
           echo "versionCode apk=$VERSION_CODE gradle=$GRADLE_CODE"
           if [ "$VERSION_CODE" != "$GRADLE_CODE" ]; then echo "::error::versionCode mismatch apk vs gradle"; exit 1; fi
-          if [ "$VERSION_CODE" -le 11600 ]; then echo "::error::versionCode $VERSION_CODE not above 1.16.0 (11600): update-over would be refused as downgrade"; exit 1; fi
+          if [ "$VERSION_CODE" -le 11700 ]; then echo "::error::versionCode $VERSION_CODE not above 1.17.0 (11700): update-over would be refused as downgrade"; exit 1; fi
           grep -q "Java_uk_tangocode_shell_MainActivity_nativePrewarm" /tmp/so-strings.txt || nm -D shell/android/app/src/main/jniLibs/arm64-v8a/libtango_shell.so | grep -q "nativePrewarm" || { echo "::error::nativePrewarm missing"; exit 1; }
           echo "SIGNING: asserted consistent certificate + package + versionCode — updates over previous consistently-signed builds."
           echo "APK contains own MainActivity host, dex, libtango_shell.so with JNI symbols and $LABEL page"
