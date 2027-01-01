@@ -135,7 +135,7 @@ pub fn emberfall_html_with_status(status: &str) -> String {
          <h1 id=title>{title}</h1><canvas id=game width=360 height=480></canvas>\
          <h2 class=display id=display>Score 0 Lives 3</h2>\
          <div class=top><button id=start>Start</button><button id=pause>Pause</button></div><div class=pad><div class=move><button id=left>◀ Left</button><button id=right>Right ▶</button></div><button class=jump id=jump>Jump</button></div><div class=saves><button id=allow-saves>Allow saves</button><button id=no-saves>No saves</button></div>\
-         <div class=saves><button id=sound>Sound on/off</button><button id=scores>Scores</button><button id=export>Export</button><button id=delete-data>Delete my data</button></div>\
+         <div class=saves><button id=sound>Sound on/off</button><button id=scores>Scores</button><button id=export>Export</button><button id=stress>Stress test</button><button id=delete-data>Delete my data</button></div>\
          <div class=saves><input id=code size=18 maxlength=90 placeholder='Name or code'><button id=save-name>Save name</button><button id=import>Import code</button></div>\
          <p class=status id=fps>Frame not measured yet</p><p class=status id=status>{status}</p>\
          <script>"
@@ -151,7 +151,7 @@ dispatch(l)}
 window.tangoAck=function(){busy=false;if(inFlight&&(inFlight.indexOf('consent:')==0||inFlight=='delete-data')){consentQueued=false}inFlight=null;var n=queue.next();if(n){dispatch(n)}};
 var timer=null;var last=0;function startGame(){sendTap('start');if(!timer){last=Date.now();timer=setInterval(function(){var now=Date.now();sendTap('frame:'+(now-last));last=now},16)}}
 function hold(id,name){var b=document.getElementById(id);var pid=null;b.addEventListener('pointerdown',function(e){e.preventDefault();if(pid!==null){return}pid=e.pointerId;try{b.setPointerCapture(pid)}catch(err){}sendTap('down:'+name)});['pointerup','pointercancel'].forEach(function(ev){b.addEventListener(ev,function(e){if(e.pointerId!==pid){return}pid=null;sendTap('up:'+name)})})}
-document.getElementById('start').addEventListener('pointerdown',function(e){e.preventDefault();startGame()});document.getElementById('pause').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('pause')});document.getElementById('sound').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('sound')});document.getElementById('scores').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('scores')});document.getElementById('export').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('export')});document.getElementById('save-name').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))});document.getElementById('import').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){e.preventDefault();if(!deleteArmed){deleteArmed=true;e.target.textContent='Tap again to delete';return}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')});function consentTap(l){sendTap(l)}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:allow')});document.getElementById('no-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:deny')});hold('left','left');hold('right','right');hold('jump','jump');
+document.getElementById('start').addEventListener('pointerdown',function(e){e.preventDefault();startGame()});document.getElementById('pause').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('pause')});document.getElementById('sound').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('sound')});document.getElementById('scores').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('scores')});document.getElementById('export').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('export')});document.getElementById('stress').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('stress')});document.getElementById('save-name').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('profile:'+document.getElementById('code').value.trim().toUpperCase().slice(0,8))});document.getElementById('import').addEventListener('pointerdown',function(e){e.preventDefault();sendTap('import:'+document.getElementById('code').value.trim().toUpperCase())});var deleteArmed=false;document.getElementById('delete-data').addEventListener('pointerdown',function(e){e.preventDefault();if(!deleteArmed){deleteArmed=true;e.target.textContent='Tap again to delete';return}deleteArmed=false;e.target.textContent='Delete my data';consentTap('delete-data')});function consentTap(l){sendTap(l)}document.getElementById('allow-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:allow')});document.getElementById('no-saves').addEventListener('pointerdown',function(e){e.preventDefault();consentTap('consent:deny')});hold('left','left');hold('right','right');hold('jump','jump');
 document.addEventListener('keydown',function(e){if(e.repeat){return}if(e.key=='ArrowLeft'){sendTap('down:left')}else if(e.key=='ArrowRight'){sendTap('down:right')}else if(e.key=='ArrowUp'||e.key==' '){e.preventDefault();sendTap('down:jump')}else if(e.key=='p'){sendTap('pause')}});
 document.addEventListener('keyup',function(e){if(e.key=='ArrowLeft'){sendTap('up:left')}else if(e.key=='ArrowRight'){sendTap('up:right')}else if(e.key=='ArrowUp'||e.key==' '){sendTap('up:jump')}});
 var cv=document.getElementById('game');var dragPid=null;function drag(e){var r=cv.getBoundingClientRect();var x=Math.round((e.clientX-r.left)*360/r.width);if(x<0){x=0}if(x>360){x=360}sendTap('drag:'+x)}
@@ -2600,6 +2600,19 @@ mod tests {
                 let cy: i64 = nums.next().unwrap_or("0").parse().unwrap_or(-999);
                 assert!((0..=360).contains(&cx), "frame {frame} cx {cx}: {script}");
                 assert!((0..=480).contains(&cy), "frame {frame} cy {cy}: {script}");
+                let radius: i64 = nums.next().unwrap_or("0").parse().unwrap_or(999);
+                // Jason 1 Jan: balls went through the top
+                // line; whole circle inside arena border.
+                assert!(
+                    cy - radius >= 70,
+                    "frame {frame} top {}: {script}",
+                    cy - radius
+                );
+                assert!(
+                    cx - radius >= 4 && cx + radius <= 356,
+                    "frame {frame} side {cx}+/-{radius}"
+                );
+                assert!(cy + radius <= 410, "frame {frame} bottom {}", cy + radius);
             }
         }
         assert!(
@@ -2809,6 +2822,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn stress_mode_visible_all_games() {
+        for game in [EMBERFALL, WORDFALL, ORBITFALL] {
+            let root = save_test_root(&format!("stress-{}", game.id));
+            let mut bundled = BundledSession {
+                session: start_game_session(Some(&root), game.id, game.snapshot),
+                game: Some(game),
+                last_draw: None,
+            };
+            let _ = tap_script_with_root(&mut bundled, "start", Some(&root));
+            let script = tap_script_with_root(&mut bundled, "stress", Some(&root));
+            assert!(script.contains("Stress on:"), "{} {script}", game.id);
+            let mut script = String::new();
+            for _ in 0..30 {
+                script = tap_script_with_root(&mut bundled, "frame:16", Some(&root));
+            }
+            assert!(script.contains("Stress"), "{} {script}", game.id);
+            assert!(
+                !script.contains("Something went wrong"),
+                "{} {script}",
+                game.id
+            );
+            let script = tap_script_with_root(&mut bundled, "stress", Some(&root));
+            assert!(script.contains("Stress off"), "{} {script}", game.id);
+            drop(bundled);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// Frame-cost probe (1.11.0 speed pass): run with
     /// --ignored --nocapture. Times tap_script frame:33
     /// (the shell timer) for both games, Emberfall split
@@ -2831,6 +2873,7 @@ mod tests {
             if name == "emberfall" {
                 let _ = tap_script_with_root(&mut bundled, "down:right", Some(&root));
             }
+            let _ = tap_script_with_root(&mut bundled, "stress", Some(&root));
             for segment in 0..3 {
                 let frames = 120;
                 let began = std::time::Instant::now();
