@@ -54,3 +54,5 @@ in TangoCode above a thin host.
 - Beginner-facing language, spec and diagnostics are
   unchanged; only internal tool structure broke, as Jason
   approved.
+
+1.18.1 correction (CI #805): scaled caps apply only to generated spine tools and runtime.tc, never to the bootstrap parity reference or CLI tools; bootstrap keeps user contract caps (loop 1M vs driver 100M).
