@@ -56,3 +56,5 @@ in TangoCode above a thin host.
   approved.
 
 1.18.1 correction (CI #805): scaled caps apply only to generated spine tools and runtime.tc, never to the bootstrap parity reference or CLI tools; bootstrap keeps user contract caps (loop 1M vs driver 100M).
+
+1.18.2 correction: drift comparison normalizes CRLF/LF both sides and tools/spine/*.part is LF-pinned in .gitattributes; content drift still fails, lone CR preserved.
