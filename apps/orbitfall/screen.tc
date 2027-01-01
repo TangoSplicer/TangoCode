@@ -58,6 +58,11 @@ change export_text = ""
 change panel_text = ""
 change panel_dirty = true
 change autosave_pending = false
+change stress_on = false
+change stress_x: List<Int> = []
+change stress_y: List<Int> = []
+change stress_vx: List<Int> = []
+change stress_vy: List<Int> = []
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
   sound_on = data.sound != 0
@@ -133,7 +138,14 @@ function keep_in_arena(i: Int) -> Unit {
   if limit > Float64(6) { limit = Float64(6) }
   if px[i] < -limit { px[i] = -limit; vx[i] = -vx[i] }
   if px[i] > limit { px[i] = limit; vx[i] = -vx[i] }
-  if py[i] > f14 { py[i] = f14; vy[i] = -vy[i] }
+  # Depth-aware ceiling (1.17.0, Jason: balls went
+  # through the top line): projected top edge is
+  # 300-(py-2)*220/z-220/z, which must stay below the
+  # arena top (70) with margin, so py <= 1+222*z/220.
+  # A flat y=14 ceiling escaped near the camera.
+  change ceiling = f1 + pz[i] * Float64(222) / f220
+  if ceiling > f14 { ceiling = f14 }
+  if py[i] > ceiling { py[i] = ceiling; if vy[i] > f0 { vy[i] = -vy[i] } }
   if vx[i] > f8 { vx[i] = f8 }
   if vx[i] < f0 - f8 { vx[i] = f0 - f8 }
   if vz[i] > f8 { vz[i] = f8 }
@@ -223,7 +235,38 @@ function step() -> Unit {
   collide_pair(0, 1)
   collide_pair(0, 2)
   collide_pair(1, 2)
+  step_stress()
   if tick % 240 == 0 { flush_autosave() }
+}
+
+function toggle_stress() -> Unit {
+  stress_on = not stress_on
+  if stress_on and length(stress_x) == 0 {
+    change i = 0
+    while i < 24 {
+      stress_x = append(stress_x, 30 + (i * 53) % 300)
+      stress_y = append(stress_y, 100 + (i * 37) % 260)
+      stress_vx = append(stress_vx, (i % 5) - 2)
+      stress_vy = append(stress_vy, (i % 7) - 3)
+      i = i + 1
+    }
+  }
+  if stress_on { message = "Stress on: 24 extra spheres" } else { message = "Stress off" }
+}
+function step_stress() -> Unit {
+  if not stress_on { return }
+  change i = 0
+  while i < length(stress_x) {
+    stress_vy[i] = stress_vy[i] + 1
+    if stress_vy[i] > 9 { stress_vy[i] = 9 }
+    stress_x[i] = stress_x[i] + stress_vx[i]
+    stress_y[i] = stress_y[i] + stress_vy[i]
+    if stress_x[i] < 24 { stress_x[i] = 24; stress_vx[i] = -stress_vx[i] }
+    if stress_x[i] > 336 { stress_x[i] = 336; stress_vx[i] = -stress_vx[i] }
+    if stress_y[i] < 92 { stress_y[i] = 92; stress_vy[i] = -stress_vy[i] }
+    if stress_y[i] > 388 { stress_y[i] = 388; stress_vy[i] = Int((0 - stress_vy[i] * 3 - (0 - stress_vy[i] * 3) % 4) / 4) }
+    i = i + 1
+  }
 }
 function panel() -> Text {
   if panel_dirty {
@@ -267,6 +310,14 @@ function draw() -> Unit {
     change shine = Int((drawn - drawn % 4) / 4)
     if shine < 1 { shine = 1 }
     commands = commands + ";circle {screen_x} {screen_y} {drawn} {colours[i]};circle {screen_x - shine} {screen_y - shine} {shine} white"
+  }
+  if stress_on {
+    change si = 0
+    while si < length(stress_x) {
+      commands = commands + ";circle {stress_x[si]} {stress_y[si]} {8 + si % 10} {colours[si % 3]}"
+      si = si + 1
+    }
+    commands = commands + ";text 200 24 yellow Stress 24"
   }
   commands = commands + ";text 10 24 white Score {score} Lives 3"
   if data.best > 0 { commands = commands + ";text 10 48 white Best {data.best}" }
@@ -361,6 +412,9 @@ function on_tap(label: Text) -> Unit {
       if steps == 5 { accumulator = 0 }
       draw()
     }
+  } else if label == "stress" {
+    toggle_stress()
+    draw()
   } else if label == "sound" {
     sound_on = not sound_on
     change sound_value = 0
