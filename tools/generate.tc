@@ -1,0 +1,45 @@
+allow files
+
+# Regenerate the three spine tools from their single
+# source parts in spine/ (ADR 0047). Run from the
+# repo root: tango run tools/generate.tc
+# frontend.tc, checker.tc and runtime.tc are generated;
+# never edit them by hand — edit the .part files, run
+# this, and the drift test in CI proves they match.
+
+function read_part(path: Text) -> Text {
+  change result = ""
+  match read_file(path) {
+    success(source) => { result = source }
+    failure(problem) => show("cannot read " + path + ": " + problem)
+  }
+  result
+}
+
+function write_generated(path: Text, source: Text) -> Bool {
+  change result = false
+  match write_file(path, source) {
+    success(done) => {
+      show("generated " + path)
+      result = true
+    }
+    failure(problem) => show("cannot write " + path + ": " + problem)
+  }
+  result
+}
+
+define spine: Text = read_part("spine/spine.part")
+define frontend: Text = read_part("spine/frontend-header.part") + spine + read_part("spine/frontend-render.part") + read_part("spine/frontend-main.part")
+define checker: Text = read_part("spine/checker-header.part") + spine + read_part("spine/checker-main.part")
+define runtime: Text = read_part("spine/runtime-header.part") + spine + read_part("spine/runtime.part")
+
+if spine == "" or frontend == spine or checker == spine or runtime == spine {
+  show("generation failed: a part is missing")
+} else {
+  define ok_frontend: Bool = write_generated("frontend.tc", frontend)
+  define ok_checker: Bool = write_generated("checker.tc", checker)
+  define ok_runtime: Bool = write_generated("runtime.tc", runtime)
+  if ok_frontend and ok_checker and ok_runtime {
+    show("spine generation complete")
+  }
+}
