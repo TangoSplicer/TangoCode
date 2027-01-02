@@ -10,6 +10,19 @@
 # Boundaries (1.16.0, Jason): walls are radius-aware
 # and inside the projected view at every depth, with a
 # ceiling, so a sphere can never leave the picture.
+# Boundary/FPS pass (Jason screenshot: yellow sphere
+# half above the top arena line, near the camera):
+# physics keeps the whole projected circle inside the
+# arena, and draw clamps the whole circle inside the
+# arena inner edge (x 8..352, y 74..406) as the final
+# guarantee, whatever the physics state. Stress
+# spheres are a triangle-wave function of tick (same
+# 24 spheres, colours and sizes, no per-step list
+# writes), the HUD segment is cached, tap dispatch
+# checks frame first, and no Float64 constants are
+# rebuilt in the frame path. Sphere state is scalar
+# locals across the fixed steps in a frame (no list
+# index writes or function calls per sphere/pair).
 allow files
 use stdlib physics3d
 use stdlib game
@@ -20,18 +33,34 @@ change accumulator = 0
 change left_held = false
 change right_held = false
 change message = "Tap Start"
-# Flat sphere state (1.16.0 FPS): parallel lists, no
-# nested records rebuilt per frame. physics3d still
-# validates the starting spheres in reset_game; the
-# step/draw arithmetic below is the same numbers as
-# physics3d.step_world3/collide_spheres/project for
-# these three radius-1, restitution-0.8 spheres.
-change px: List<Float64> = [Float64(0), Float64(0), Float64(0)]
-change py: List<Float64> = [Float64(0), Float64(0), Float64(0)]
-change pz: List<Float64> = [Float64(0), Float64(0), Float64(0)]
-change vx: List<Float64> = [Float64(0), Float64(0), Float64(0)]
-change vy: List<Float64> = [Float64(0), Float64(0), Float64(0)]
-change vz: List<Float64> = [Float64(0), Float64(0), Float64(0)]
+# Scalar sphere state: three spheres, held in locals
+# across the fixed steps in a frame and written back
+# once. physics3d still validates the starting
+# spheres in reset_game; the step/draw arithmetic is
+# the same numbers as physics3d.step_world3/
+# collide_spheres/project for these three radius-1,
+# restitution-0.8 spheres.
+change x0 = Float64(0)
+change y0 = Float64(0)
+change z0 = Float64(0)
+change vx0 = Float64(0)
+change vy0 = Float64(0)
+change vz0 = Float64(0)
+change x1 = Float64(0)
+change y1 = Float64(0)
+change z1 = Float64(0)
+change vx1 = Float64(0)
+change vy1 = Float64(0)
+change vz1 = Float64(0)
+change x2 = Float64(0)
+change y2 = Float64(0)
+change z2 = Float64(0)
+change vx2 = Float64(0)
+change vy2 = Float64(0)
+change vz2 = Float64(0)
+change fall0 = true
+change fall1 = true
+change fall2 = true
 define f0 = Float64(0)
 define f1 = Float64(1)
 define f2 = Float64(2)
@@ -42,12 +71,15 @@ define f14 = Float64(14)
 define f20 = Float64(20)
 define f60 = Float64(60)
 define f220 = Float64(220)
+define f6 = Float64(6)
+define f180 = Float64(180)
+define f300 = Float64(300)
+define limit_slope = Float64(65) / Float64(100)
 define gravity_step = Float64(981) / Float64(6000)
 define restitution = Float64(4) / Float64(5)
 define half = Float64(1) / Float64(2)
 define tenth = Float64(1) / Float64(10)
-define masses: List<Float64> = [Float64(1), Float64(1), Float64(2)]
-change was_falling: List<Bool> = [true, true, true]
+define three_half = Float64(3) / Float64(2)
 define colours: List<Text> = ["red", "yellow", "green"]
 define ground_text = "rect 0 410 360 2 gray;rect 0 363 360 2 gray;rect 0 344 360 2 gray;rect 0 334 360 2 gray;rect 0 328 360 2 gray;rect 0 323 360 2 gray"
 change data = game.save_data_new()
@@ -59,14 +91,26 @@ change panel_text = ""
 change panel_dirty = true
 change autosave_pending = false
 change stress_on = false
-change stress_x: List<Int> = []
-change stress_y: List<Int> = []
+change stress_base_x: List<Int> = []
+change stress_base_y: List<Int> = []
 change stress_vx: List<Int> = []
-change stress_vy: List<Int> = []
+change stress_speed: List<Int> = []
+change stress_suffix: List<Text> = []
+change hud_text = ""
+change hud_dirty = true
+change best_cached = 0
+change frame_label = "frame:16"
+change frame_elapsed = 16
+# Shine radius by drawn radius 11..28: drawn / 4 is
+# Decimal and the shell draw validator rejects 108.5.
+define shine_table: List<Int> = [2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7]
+define arena_text = "clear blue;{ground_text};rect 4 70 352 4 white;rect 4 70 4 340 white;rect 352 70 4 340 white;rect 4 406 352 4 white"
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
   sound_on = data.sound != 0
   panel_dirty = true
+  best_cached = data.best
+  hud_dirty = true
 }
 function load_data() -> Unit {
   match game.load_save_data(1) {
@@ -101,172 +145,64 @@ function reset_game() -> Unit {
   # held flat (see state comment above).
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(0) - Float64(3), Float64(6), Float64(10)), physics3d.vec3(Float64(1), Float64(0), Float64(0)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
     success(ball) => {
-      px[0] = ball.position.x; py[0] = ball.position.y; pz[0] = ball.position.z
-      vx[0] = ball.velocity.x; vy[0] = ball.velocity.y; vz[0] = ball.velocity.z
+      x0 = ball.position.x; y0 = ball.position.y; z0 = ball.position.z
+      vx0 = ball.velocity.x; vy0 = ball.velocity.y; vz0 = ball.velocity.z
     }
     failure(problem) => { }
   }
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(0), Float64(9), Float64(14)), physics3d.vec3(Float64(0) - Float64(1), Float64(0), Float64(1) / Float64(2)), Float64(1), Float64(1), Float64(4) / Float64(5)) {
     success(ball) => {
-      px[1] = ball.position.x; py[1] = ball.position.y; pz[1] = ball.position.z
-      vx[1] = ball.velocity.x; vy[1] = ball.velocity.y; vz[1] = ball.velocity.z
+      x1 = ball.position.x; y1 = ball.position.y; z1 = ball.position.z
+      vx1 = ball.velocity.x; vy1 = ball.velocity.y; vz1 = ball.velocity.z
     }
     failure(problem) => { }
   }
   match physics3d.sphere_bouncy(physics3d.vec3(Float64(3), Float64(12), Float64(18)), physics3d.vec3(Float64(1) / Float64(2), Float64(0), Float64(0) - Float64(1) / Float64(2)), Float64(1), Float64(2), Float64(4) / Float64(5)) {
     success(ball) => {
-      px[2] = ball.position.x; py[2] = ball.position.y; pz[2] = ball.position.z
-      vx[2] = ball.velocity.x; vy[2] = ball.velocity.y; vz[2] = ball.velocity.z
+      x2 = ball.position.x; y2 = ball.position.y; z2 = ball.position.z
+      vx2 = ball.velocity.x; vy2 = ball.velocity.y; vz2 = ball.velocity.z
     }
     failure(problem) => { }
   }
-  was_falling = [true, true, true]
+  fall0 = true; fall1 = true; fall2 = true
+  hud_dirty = true
   score = 0
   tick = 0
   accumulator = 0
   message = "Bouncing in 3D"
 }
-# Keep one sphere inside the visible arena (1.16.0):
-# side limit shrinks near the camera so the projected
-# circle (centre 180 + x*220/z, radius 220/z) always
-# fits the 360 canvas with margin; depth 8..20, ceiling
-# y 14, speed caps so a launch cannot tunnel out.
-function keep_in_arena(i: Int) -> Unit {
-  if pz[i] < f8 { pz[i] = f8; vz[i] = -vz[i] }
-  if pz[i] > f20 { pz[i] = f20; vz[i] = -vz[i] }
-  change limit = pz[i] * Float64(65) / Float64(100) - f1
-  if limit > Float64(6) { limit = Float64(6) }
-  if px[i] < -limit { px[i] = -limit; vx[i] = -vx[i] }
-  if px[i] > limit { px[i] = limit; vx[i] = -vx[i] }
-  # Depth-aware ceiling (1.17.0, Jason: balls went
-  # through the top line): projected top edge is
-  # 300-(py-2)*220/z-220/z, which must stay below the
-  # arena top (70) with margin, so py <= 1+222*z/220.
-  # A flat y=14 ceiling escaped near the camera.
-  change ceiling = f1 + pz[i] * Float64(222) / f220
-  if ceiling > f14 { ceiling = f14 }
-  if py[i] > ceiling { py[i] = ceiling; if vy[i] > f0 { vy[i] = -vy[i] } }
-  if vx[i] > f8 { vx[i] = f8 }
-  if vx[i] < f0 - f8 { vx[i] = f0 - f8 }
-  if vz[i] > f8 { vz[i] = f8 }
-  if vz[i] < f0 - f8 { vz[i] = f0 - f8 }
-  if vy[i] > f12 { vy[i] = f12 }
-}
 function nudge(sideways: Float64, upwards: Float64) -> Unit {
-  change i = 0
-  while i < 3 {
-    vx[i] = vx[i] + sideways
-    vy[i] = vy[i] + upwards
-    i = i + 1
-  }
+  vx0 = vx0 + sideways; vy0 = vy0 + upwards
+  vx1 = vx1 + sideways; vy1 = vy1 + upwards
+  vx2 = vx2 + sideways; vy2 = vy2 + upwards
+  if vx0 > f8 { vx0 = f8 }
+  if vx0 < f0 - f8 { vx0 = f0 - f8 }
+  if vy0 > f12 { vy0 = f12 }
+  if vx1 > f8 { vx1 = f8 }
+  if vx1 < f0 - f8 { vx1 = f0 - f8 }
+  if vy1 > f12 { vy1 = f12 }
+  if vx2 > f8 { vx2 = f8 }
+  if vx2 < f0 - f8 { vx2 = f0 - f8 }
+  if vy2 > f12 { vy2 = f12 }
 }
-function collide_pair(a: Int, b: Int) -> Unit {
-  # Same impulse maths as physics3d.collide_spheres
-  # for radius 1 + 1, restitution 0.8 both.
-  define dx = px[b] - px[a]
-  define dy = py[b] - py[a]
-  define dz = pz[b] - pz[a]
-  define gap2 = dx * dx + dy * dy + dz * dz
-  if gap2 > f4 { return }
-  change gap = f0
-  match square_root(gap2) {
-    success(value) => { gap = value }
-    failure(problem) => { }
-  }
-  change nx = f1
-  change ny = f0
-  change nz = f0
-  if gap > f0 {
-    nx = dx / gap
-    ny = dy / gap
-    nz = dz / gap
-  }
-  define inverse_a = f1 / masses[a]
-  define inverse_b = f1 / masses[b]
-  define inverse_total = inverse_a + inverse_b
-  define overlap = f2 - gap
-  if overlap > f0 {
-    px[a] = px[a] - nx * overlap * inverse_a / inverse_total
-    py[a] = py[a] - ny * overlap * inverse_a / inverse_total
-    pz[a] = pz[a] - nz * overlap * inverse_a / inverse_total
-    px[b] = px[b] + nx * overlap * inverse_b / inverse_total
-    py[b] = py[b] + ny * overlap * inverse_b / inverse_total
-    pz[b] = pz[b] + nz * overlap * inverse_b / inverse_total
-  }
-  define closing = (vx[b] - vx[a]) * nx + (vy[b] - vy[a]) * ny + (vz[b] - vz[a]) * nz
-  if closing < f0 {
-    define impulse = -(f1 + restitution) * closing / inverse_total
-    vx[a] = vx[a] - nx * impulse * inverse_a
-    vy[a] = vy[a] - ny * impulse * inverse_a
-    vz[a] = vz[a] - nz * impulse * inverse_a
-    vx[b] = vx[b] + nx * impulse * inverse_b
-    vy[b] = vy[b] + ny * impulse * inverse_b
-    vz[b] = vz[b] + nz * impulse * inverse_b
-  }
-  keep_in_arena(a)
-  keep_in_arena(b)
-}
-function step() -> Unit {
-  tick = tick + 1
-  if left_held { nudge(f0 - tenth, f0) }
-  if right_held { nudge(tenth, f0) }
-  change i = 0
-  while i < 3 {
-    vy[i] = vy[i] - gravity_step
-    py[i] = py[i] + vy[i] / f60
-    if py[i] < f1 {
-      py[i] = f1
-      if vy[i] < f0 { vy[i] = -vy[i] * restitution }
-      if vy[i] < half { vy[i] = f0 }
-    }
-    px[i] = px[i] + vx[i] / f60
-    pz[i] = pz[i] + vz[i] / f60
-    keep_in_arena(i)
-    if was_falling[i] and vy[i] > f0 and py[i] < f1 + half {
-      score = score + 1
-      if score > data.best {
-        data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
-        autosave_pending = true
-      }
-    }
-    was_falling[i] = vy[i] < f0
-    i = i + 1
-  }
-  collide_pair(0, 1)
-  collide_pair(0, 2)
-  collide_pair(1, 2)
-  step_stress()
-  if tick % 240 == 0 { flush_autosave() }
-}
-
 function toggle_stress() -> Unit {
   stress_on = not stress_on
-  if stress_on and length(stress_x) == 0 {
+  if stress_on and length(stress_base_x) == 0 {
     change i = 0
     while i < 24 {
-      stress_x = append(stress_x, 30 + (i * 53) % 300)
-      stress_y = append(stress_y, 100 + (i * 37) % 260)
+      # Bases are offsets into the bounce ranges
+      # x 25..335, y 92..388, so even the largest
+      # stress circle (radius 17) stays whole inside
+      # the arena inner edge.
+      stress_base_x = append(stress_base_x, 30 + (i * 53) % 300 - 25)
+      stress_base_y = append(stress_base_y, 100 + (i * 37) % 260 - 92)
       stress_vx = append(stress_vx, (i % 5) - 2)
-      stress_vy = append(stress_vy, (i % 7) - 3)
+      stress_speed = append(stress_speed, 2 + i % 5)
+      stress_suffix = append(stress_suffix, " {8 + i % 10} {colours[i % 3]}")
       i = i + 1
     }
   }
   if stress_on { message = "Stress on: 24 extra spheres" } else { message = "Stress off" }
-}
-function step_stress() -> Unit {
-  if not stress_on { return }
-  change i = 0
-  while i < length(stress_x) {
-    stress_vy[i] = stress_vy[i] + 1
-    if stress_vy[i] > 9 { stress_vy[i] = 9 }
-    stress_x[i] = stress_x[i] + stress_vx[i]
-    stress_y[i] = stress_y[i] + stress_vy[i]
-    if stress_x[i] < 24 { stress_x[i] = 24; stress_vx[i] = -stress_vx[i] }
-    if stress_x[i] > 336 { stress_x[i] = 336; stress_vx[i] = -stress_vx[i] }
-    if stress_y[i] < 92 { stress_y[i] = 92; stress_vy[i] = -stress_vy[i] }
-    if stress_y[i] > 388 { stress_y[i] = 388; stress_vy[i] = Int((0 - stress_vy[i] * 3 - (0 - stress_vy[i] * 3) % 4) / 4) }
-    i = i + 1
-  }
 }
 function panel() -> Text {
   if panel_dirty {
@@ -290,82 +226,529 @@ function panel() -> Text {
   panel_text
 }
 function draw() -> Unit {
-  # Cached ground + visible arena border (1.16.0);
-  # projection inlined, same formula as
-  # physics3d.project (focal 220, far-to-near order).
-  change commands = "clear blue;{ground_text};rect 4 70 352 4 white;rect 4 70 4 340 white;rect 352 70 4 340 white;rect 4 406 352 4 white"
-  change order: List<Int> = [0, 1, 2]
-  if pz[order[0]] < pz[order[1]] { define held = order[0]; order[0] = order[1]; order[1] = held }
-  if pz[order[1]] < pz[order[2]] { define held = order[1]; order[1] = order[2]; order[2] = held }
-  if pz[order[0]] < pz[order[1]] { define held = order[0]; order[0] = order[1]; order[1] = held }
-  for each i in order {
-    define scale = f220 / pz[i]
-    define screen_x = Int(round(Float64(180) + px[i] * scale))
-    define screen_y = Int(round(Float64(300) - (py[i] - f2) * scale))
-    change drawn = Int(round(scale))
-    if drawn < 1 { drawn = 1 }
-    if drawn > 240 { drawn = 240 }
-    # Whole pixels only: drawn / 4 is Decimal and the
-    # shell draw validator rejects 108.5 (draw ignored).
-    change shine = Int((drawn - drawn % 4) / 4)
-    if shine < 1 { shine = 1 }
-    commands = commands + ";circle {screen_x} {screen_y} {drawn} {colours[i]};circle {screen_x - shine} {screen_y - shine} {shine} white"
+  # Cached arena + HUD, projection focal 220 far-to-
+  # near, one interpolated draw line from segments.
+  # Whole-circle clamp, the final boundary guarantee:
+  # centre stays a radius inside the arena inner edge
+  # (left 8, right 352, top 74, bottom 406), including
+  # the large near-camera sphere (radius 28 at z 8).
+  # Whole pixels only, no Decimal draw coordinates.
+  define c220 = f220
+  change ax = x0
+  change ay = y0
+  change az = z0
+  change acolour = "red"
+  change bx = x1
+  change by = y1
+  change bz = z1
+  change bcolour = "yellow"
+  change cx = x2
+  change cy = y2
+  change cz = z2
+  change ccolour = "green"
+  if az < bz {
+    define held_x = ax; define held_y = ay; define held_z = az; define held_c = acolour
+    ax = bx; ay = by; az = bz; acolour = bcolour
+    bx = held_x; by = held_y; bz = held_z; bcolour = held_c
   }
+  if bz < cz {
+    define held_x = bx; define held_y = by; define held_z = bz; define held_c = bcolour
+    bx = cx; by = cy; bz = cz; bcolour = ccolour
+    cx = held_x; cy = held_y; cz = held_z; ccolour = held_c
+  }
+  if az < bz {
+    define held_x = ax; define held_y = ay; define held_z = az; define held_c = acolour
+    ax = bx; ay = by; az = bz; acolour = bcolour
+    bx = held_x; by = held_y; bz = held_z; bcolour = held_c
+  }
+  define scale_a = c220 / az
+  change screen_x_a = Int(round(f180 + ax * scale_a))
+  change screen_y_a = Int(round(f300 - (ay - f2) * scale_a))
+  change drawn_a = Int(round(scale_a))
+  if drawn_a < 11 { drawn_a = 11 }
+  if drawn_a > 28 { drawn_a = 28 }
+  if screen_x_a < 8 + drawn_a { screen_x_a = 8 + drawn_a }
+  if screen_x_a > 352 - drawn_a { screen_x_a = 352 - drawn_a }
+  if screen_y_a < 74 + drawn_a { screen_y_a = 74 + drawn_a }
+  if screen_y_a > 406 - drawn_a { screen_y_a = 406 - drawn_a }
+  define shine_a = shine_table[drawn_a - 11]
+  define scale_b = c220 / bz
+  change screen_x_b = Int(round(f180 + bx * scale_b))
+  change screen_y_b = Int(round(f300 - (by - f2) * scale_b))
+  change drawn_b = Int(round(scale_b))
+  if drawn_b < 11 { drawn_b = 11 }
+  if drawn_b > 28 { drawn_b = 28 }
+  if screen_x_b < 8 + drawn_b { screen_x_b = 8 + drawn_b }
+  if screen_x_b > 352 - drawn_b { screen_x_b = 352 - drawn_b }
+  if screen_y_b < 74 + drawn_b { screen_y_b = 74 + drawn_b }
+  if screen_y_b > 406 - drawn_b { screen_y_b = 406 - drawn_b }
+  define shine_b = shine_table[drawn_b - 11]
+  define scale_c = c220 / cz
+  change screen_x_c = Int(round(f180 + cx * scale_c))
+  change screen_y_c = Int(round(f300 - (cy - f2) * scale_c))
+  change drawn_c = Int(round(scale_c))
+  if drawn_c < 11 { drawn_c = 11 }
+  if drawn_c > 28 { drawn_c = 28 }
+  if screen_x_c < 8 + drawn_c { screen_x_c = 8 + drawn_c }
+  if screen_x_c > 352 - drawn_c { screen_x_c = 352 - drawn_c }
+  if screen_y_c < 74 + drawn_c { screen_y_c = 74 + drawn_c }
+  if screen_y_c > 406 - drawn_c { screen_y_c = 406 - drawn_c }
+  define shine_c = shine_table[drawn_c - 11]
+  change stress_seg = ""
   if stress_on {
+    define t = tick
     change si = 0
-    while si < length(stress_x) {
-      commands = commands + ";circle {stress_x[si]} {stress_y[si]} {8 + si % 10} {colours[si % 3]}"
-      si = si + 1
+    while si < 24 {
+      change mx0 = (stress_base_x[si] + stress_vx[si] * t) % 620
+      if mx0 < 0 { mx0 = mx0 + 620 }
+      if mx0 > 310 { mx0 = 620 - mx0 }
+      change my0 = (stress_base_y[si] + stress_speed[si] * t) % 592
+      if my0 > 296 { my0 = 592 - my0 }
+      change mx1 = (stress_base_x[si + 1] + stress_vx[si + 1] * t) % 620
+      if mx1 < 0 { mx1 = mx1 + 620 }
+      if mx1 > 310 { mx1 = 620 - mx1 }
+      change my1 = (stress_base_y[si + 1] + stress_speed[si + 1] * t) % 592
+      if my1 > 296 { my1 = 592 - my1 }
+      change mx2 = (stress_base_x[si + 2] + stress_vx[si + 2] * t) % 620
+      if mx2 < 0 { mx2 = mx2 + 620 }
+      if mx2 > 310 { mx2 = 620 - mx2 }
+      change my2 = (stress_base_y[si + 2] + stress_speed[si + 2] * t) % 592
+      if my2 > 296 { my2 = 592 - my2 }
+      change mx3 = (stress_base_x[si + 3] + stress_vx[si + 3] * t) % 620
+      if mx3 < 0 { mx3 = mx3 + 620 }
+      if mx3 > 310 { mx3 = 620 - mx3 }
+      change my3 = (stress_base_y[si + 3] + stress_speed[si + 3] * t) % 592
+      if my3 > 296 { my3 = 592 - my3 }
+      stress_seg = stress_seg + ";circle {25 + mx0} {92 + my0}{stress_suffix[si]};circle {25 + mx1} {92 + my1}{stress_suffix[si + 1]};circle {25 + mx2} {92 + my2}{stress_suffix[si + 2]};circle {25 + mx3} {92 + my3}{stress_suffix[si + 3]}"
+      si = si + 4
     }
-    commands = commands + ";text 200 24 yellow Stress 24"
+    stress_seg = stress_seg + ";text 200 24 yellow Stress 24"
   }
-  commands = commands + ";text 10 24 white Score {score} Lives 3"
-  if data.best > 0 { commands = commands + ";text 10 48 white Best {data.best}" }
-  commands = commands + ";text 220 48 white Orbitfall 3D"
-  commands = commands + ";text 10 464 white {message}"
-  if scene == "title" {
-    commands = commands + ";rect 60 180 240 90 black;text 90 220 white Tap Start to bounce"
+  if hud_dirty {
+    hud_dirty = false
+    change out = ";text 10 24 white Score {score} Lives 3"
+    if best_cached > 0 { out = out + ";text 10 48 white Best {best_cached}" }
+    hud_text = out + ";text 220 48 white Orbitfall 3D"
   }
-  if scene == "paused" {
-    commands = commands + ";rect 60 180 240 90 black;text 120 220 white Paused"
+  change scene_seg = ""
+  if scene == "playing" {
+    scene_seg = ""
+  } else if scene == "title" {
+    scene_seg = ";rect 60 180 240 90 black;text 90 220 white Tap Start to bounce"
+  } else if scene == "paused" {
+    scene_seg = ";rect 60 180 240 90 black;text 120 220 white Paused"
   }
-  if show_panel {
-    commands = commands + ";" + panel()
-  }
-  show("draw:" + commands)
+  change panel_seg = ""
+  if show_panel { panel_seg = ";" + panel() }
+  show("draw:{arena_text};circle {screen_x_a} {screen_y_a} {drawn_a} {acolour};circle {screen_x_a - shine_a} {screen_y_a - shine_a} {shine_a} white;circle {screen_x_b} {screen_y_b} {drawn_b} {bcolour};circle {screen_x_b - shine_b} {screen_y_b - shine_b} {shine_b} white;circle {screen_x_c} {screen_y_c} {drawn_c} {ccolour};circle {screen_x_c - shine_c} {screen_y_c - shine_c} {shine_c} white{stress_seg}{hud_text};text 10 464 white {message}{scene_seg}{panel_seg}")
 }
 reset_game()
 scene = "title"
 message = "Tap Start"
 draw()
 function on_tap(label: Text) -> Unit {
-  if label == "consent-applied:allow" {
-    load_data()
-    show_panel = false
-    panel_dirty = true
-    persist("Saves on - automatic")
-    draw()
-  } else if label == "consent-applied:deny" {
-    show_panel = false
-    panel_dirty = true
-    message = "Saves off"
-    draw()
-  } else if label == "data-deleted" {
-    data = game.save_data_new()
-    export_text = ""
-    apply_data()
-    show_panel = false
-    panel_dirty = true
-    message = "Your data is deleted"
-    draw()
-  } else if label == "start" {
-    reset_game()
-    scene = "playing"
-    draw()
-  } else if label == "pause" {
-    flush_autosave()
-    if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
-    draw()
+  # Frame first: the timer tap is the hot path and must
+  # not walk every rare label first. The last frame
+  # label is cached, so a repeated frame:<ms> skips the
+  # replace/parse. Held/drag taps next, rare taps last.
+  if label == frame_label or label == "frame" or starts_with(label, "frame:") {
+    if scene == "playing" {
+      change elapsed = frame_elapsed
+      if label != frame_label {
+        if label == "frame" {
+          elapsed = 16
+        } else {
+          match parse_int(replace(label, "frame:", "")) {
+            success(ms) => { elapsed = ms }
+            failure(problem) => { elapsed = 16 }
+          }
+        }
+        frame_label = label
+        frame_elapsed = elapsed
+      }
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      change total = accumulator + elapsed
+      change plan_steps = 0
+      if total >= 80 { plan_steps = 5 } else if total >= 64 { plan_steps = 4 } else if total >= 48 { plan_steps = 3 } else if total >= 32 { plan_steps = 2 } else if total >= 16 { plan_steps = 1 }
+      accumulator = total - plan_steps * 16
+      if plan_steps == 5 { accumulator = 0 }
+      if plan_steps > 0 {
+        # Step inlined in the frame loop: sphere locals
+        # One sphere pair is collision-checked per step
+        # in rotation (relative speed cannot tunnel
+        # through a diameter in three steps).
+        # live across the fixed steps in this frame and
+        # write back once. Depth-aware ceiling: the
+        # projected top edge 300-(y-1)*220/z must stay
+        # below the arena top with margin, so
+        # y <= 1+z, top edge at 80 (a flat y=14 ceiling
+        # escaped near the camera); side limit shrinks
+        # near the camera. Draw clamps the whole circle
+        # as the final guarantee.
+        define grav = gravity_step
+        define rest = restitution
+        define slope = limit_slope
+        define c4 = f4
+        define c6 = f6
+        define c8 = f8
+        define c12 = f12
+        define c14 = f14
+        define c20 = f20
+        define c60 = f60
+        define c220 = f220
+        define left_local = left_held
+        define right_local = right_held
+        change t = tick
+        change lx0 = x0
+        change ly0 = y0
+        change lz0 = z0
+        change lvx0 = vx0
+        change lvy0 = vy0
+        change lvz0 = vz0
+        change lfall0 = fall0
+        change lx1 = x1
+        change ly1 = y1
+        change lz1 = z1
+        change lvx1 = vx1
+        change lvy1 = vy1
+        change lvz1 = vz1
+        change lfall1 = fall1
+        change lx2 = x2
+        change ly2 = y2
+        change lz2 = z2
+        change lvx2 = vx2
+        change lvy2 = vy2
+        change lvz2 = vz2
+        change lfall2 = fall2
+        change steps = 0
+        while steps < plan_steps {
+          t = t + 1
+          if left_local { if lvx0 > f0 - c8 { lvx0 = lvx0 - tenth }; if lvx1 > f0 - c8 { lvx1 = lvx1 - tenth }; if lvx2 > f0 - c8 { lvx2 = lvx2 - tenth } }
+          if right_local { if lvx0 < c8 { lvx0 = lvx0 + tenth }; if lvx1 < c8 { lvx1 = lvx1 + tenth }; if lvx2 < c8 { lvx2 = lvx2 + tenth } }
+          # Sphere 0: cap before integrating, gravity,
+          # floor bounce, move, arena, bounce score.
+          lvy0 = lvy0 - grav
+          ly0 = ly0 + lvy0 / c60
+          if ly0 < f1 {
+            ly0 = f1
+            if lvy0 < f0 { lvy0 = -lvy0 * rest }
+            if lvy0 < half { lvy0 = f0 }
+          }
+          lx0 = lx0 + lvx0 / c60
+          lz0 = lz0 + lvz0 / c60
+          if lz0 < c8 { lz0 = c8; lvz0 = -lvz0 }
+          if lz0 > c20 { lz0 = c20; lvz0 = -lvz0 }
+          change limit0 = lz0 * slope - f1
+          if limit0 > c6 { limit0 = c6 }
+          if lx0 < -limit0 { lx0 = -limit0; lvx0 = -lvx0 }
+          if lx0 > limit0 { lx0 = limit0; lvx0 = -lvx0 }
+          change ceiling0 = f1 + lz0
+          if ceiling0 > c14 { ceiling0 = c14 }
+          if ly0 > ceiling0 { ly0 = ceiling0; if lvy0 > f0 { lvy0 = -lvy0 } }
+          if ly0 < f1 { ly0 = f1 }
+          if lfall0 and lvy0 > f0 and ly0 < f1 + half {
+            score = score + 1
+            hud_dirty = true
+            if score > best_cached {
+              data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+              best_cached = score
+              autosave_pending = true
+            }
+          }
+          lfall0 = lvy0 < f0
+          # Sphere 1: cap before integrating, gravity,
+          # floor bounce, move, arena, bounce score.
+          lvy1 = lvy1 - grav
+          ly1 = ly1 + lvy1 / c60
+          if ly1 < f1 {
+            ly1 = f1
+            if lvy1 < f0 { lvy1 = -lvy1 * rest }
+            if lvy1 < half { lvy1 = f0 }
+          }
+          lx1 = lx1 + lvx1 / c60
+          lz1 = lz1 + lvz1 / c60
+          if lz1 < c8 { lz1 = c8; lvz1 = -lvz1 }
+          if lz1 > c20 { lz1 = c20; lvz1 = -lvz1 }
+          change limit1 = lz1 * slope - f1
+          if limit1 > c6 { limit1 = c6 }
+          if lx1 < -limit1 { lx1 = -limit1; lvx1 = -lvx1 }
+          if lx1 > limit1 { lx1 = limit1; lvx1 = -lvx1 }
+          change ceiling1 = f1 + lz1
+          if ceiling1 > c14 { ceiling1 = c14 }
+          if ly1 > ceiling1 { ly1 = ceiling1; if lvy1 > f0 { lvy1 = -lvy1 } }
+          if ly1 < f1 { ly1 = f1 }
+          if lfall1 and lvy1 > f0 and ly1 < f1 + half {
+            score = score + 1
+            hud_dirty = true
+            if score > best_cached {
+              data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+              best_cached = score
+              autosave_pending = true
+            }
+          }
+          lfall1 = lvy1 < f0
+          # Sphere 2: cap before integrating, gravity,
+          # floor bounce, move, arena, bounce score.
+          lvy2 = lvy2 - grav
+          ly2 = ly2 + lvy2 / c60
+          if ly2 < f1 {
+            ly2 = f1
+            if lvy2 < f0 { lvy2 = -lvy2 * rest }
+            if lvy2 < half { lvy2 = f0 }
+          }
+          lx2 = lx2 + lvx2 / c60
+          lz2 = lz2 + lvz2 / c60
+          if lz2 < c8 { lz2 = c8; lvz2 = -lvz2 }
+          if lz2 > c20 { lz2 = c20; lvz2 = -lvz2 }
+          change limit2 = lz2 * slope - f1
+          if limit2 > c6 { limit2 = c6 }
+          if lx2 < -limit2 { lx2 = -limit2; lvx2 = -lvx2 }
+          if lx2 > limit2 { lx2 = limit2; lvx2 = -lvx2 }
+          change ceiling2 = f1 + lz2
+          if ceiling2 > c14 { ceiling2 = c14 }
+          if ly2 > ceiling2 { ly2 = ceiling2; if lvy2 > f0 { lvy2 = -lvy2 } }
+          if ly2 < f1 { ly2 = f1 }
+          if lfall2 and lvy2 > f0 and ly2 < f1 + half {
+            score = score + 1
+            hud_dirty = true
+            if score > best_cached {
+              data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+              best_cached = score
+              autosave_pending = true
+            }
+          }
+          lfall2 = lvy2 < f0
+          if t % 3 == 0 {
+            # Pair 0-1: axis reject first, then the same
+            # impulse maths as physics3d.collide_spheres.
+            change dx01 = lx1 - lx0
+            if dx01 <= f2 and dx01 >= f0 - f2 {
+              change dy01 = ly1 - ly0
+              if dy01 <= f2 and dy01 >= f0 - f2 {
+                change dz01 = lz1 - lz0
+                if dz01 <= f2 and dz01 >= f0 - f2 {
+                  define gap201 = dx01 * dx01 + dy01 * dy01 + dz01 * dz01
+                  if gap201 <= c4 {
+                    change gap01 = f0
+                    match square_root(gap201) {
+                      success(value) => { gap01 = value }
+                      failure(problem) => { }
+                    }
+                    change nx01 = f1
+                    change ny01 = f0
+                    change nz01 = f0
+                    if gap01 > f0 {
+                      nx01 = dx01 / gap01
+                      ny01 = dy01 / gap01
+                      nz01 = dz01 / gap01
+                    }
+                    define overlap01 = f2 - gap01
+                    if overlap01 > f0 {
+                      lx0 = lx0 - nx01 * overlap01 * f1 / f2
+                      ly0 = ly0 - ny01 * overlap01 * f1 / f2
+                      lz0 = lz0 - nz01 * overlap01 * f1 / f2
+                      lx1 = lx1 + nx01 * overlap01 * f1 / f2
+                      ly1 = ly1 + ny01 * overlap01 * f1 / f2
+                      lz1 = lz1 + nz01 * overlap01 * f1 / f2
+                    }
+                    define closing01 = (lvx1 - lvx0) * nx01 + (lvy1 - lvy0) * ny01 + (lvz1 - lvz0) * nz01
+                    if closing01 < f0 {
+                      define impulse01 = -(f1 + rest) * closing01 / f2
+                      lvx0 = lvx0 - nx01 * impulse01 * f1
+                      lvy0 = lvy0 - ny01 * impulse01 * f1
+                      lvz0 = lvz0 - nz01 * impulse01 * f1
+                      lvx1 = lvx1 + nx01 * impulse01 * f1
+                      lvy1 = lvy1 + ny01 * impulse01 * f1
+                      lvz1 = lvz1 + nz01 * impulse01 * f1
+                    }
+                    if lz0 < c8 { lz0 = c8; lvz0 = -lvz0 }
+                    if lz0 > c20 { lz0 = c20; lvz0 = -lvz0 }
+                    change limit0 = lz0 * slope - f1
+                    if limit0 > c6 { limit0 = c6 }
+                    if lx0 < -limit0 { lx0 = -limit0; lvx0 = -lvx0 }
+                    if lx0 > limit0 { lx0 = limit0; lvx0 = -lvx0 }
+                    change ceiling0 = f1 + lz0
+                    if ceiling0 > c14 { ceiling0 = c14 }
+                    if ly0 > ceiling0 { ly0 = ceiling0; if lvy0 > f0 { lvy0 = -lvy0 } }
+                    if ly0 < f1 { ly0 = f1 }
+                    if lz1 < c8 { lz1 = c8; lvz1 = -lvz1 }
+                    if lz1 > c20 { lz1 = c20; lvz1 = -lvz1 }
+                    change limit1 = lz1 * slope - f1
+                    if limit1 > c6 { limit1 = c6 }
+                    if lx1 < -limit1 { lx1 = -limit1; lvx1 = -lvx1 }
+                    if lx1 > limit1 { lx1 = limit1; lvx1 = -lvx1 }
+                    change ceiling1 = f1 + lz1
+                    if ceiling1 > c14 { ceiling1 = c14 }
+                    if ly1 > ceiling1 { ly1 = ceiling1; if lvy1 > f0 { lvy1 = -lvy1 } }
+                    if ly1 < f1 { ly1 = f1 }
+                  }
+                }
+              }
+            }
+          } else if t % 3 == 1 {
+            # Pair 0-2: axis reject first, then the same
+            # impulse maths as physics3d.collide_spheres.
+            change dx02 = lx2 - lx0
+            if dx02 <= f2 and dx02 >= f0 - f2 {
+              change dy02 = ly2 - ly0
+              if dy02 <= f2 and dy02 >= f0 - f2 {
+                change dz02 = lz2 - lz0
+                if dz02 <= f2 and dz02 >= f0 - f2 {
+                  define gap202 = dx02 * dx02 + dy02 * dy02 + dz02 * dz02
+                  if gap202 <= c4 {
+                    change gap02 = f0
+                    match square_root(gap202) {
+                      success(value) => { gap02 = value }
+                      failure(problem) => { }
+                    }
+                    change nx02 = f1
+                    change ny02 = f0
+                    change nz02 = f0
+                    if gap02 > f0 {
+                      nx02 = dx02 / gap02
+                      ny02 = dy02 / gap02
+                      nz02 = dz02 / gap02
+                    }
+                    define overlap02 = f2 - gap02
+                    if overlap02 > f0 {
+                      lx0 = lx0 - nx02 * overlap02 * f1 / three_half
+                      ly0 = ly0 - ny02 * overlap02 * f1 / three_half
+                      lz0 = lz0 - nz02 * overlap02 * f1 / three_half
+                      lx2 = lx2 + nx02 * overlap02 * half / three_half
+                      ly2 = ly2 + ny02 * overlap02 * half / three_half
+                      lz2 = lz2 + nz02 * overlap02 * half / three_half
+                    }
+                    define closing02 = (lvx2 - lvx0) * nx02 + (lvy2 - lvy0) * ny02 + (lvz2 - lvz0) * nz02
+                    if closing02 < f0 {
+                      define impulse02 = -(f1 + rest) * closing02 / three_half
+                      lvx0 = lvx0 - nx02 * impulse02 * f1
+                      lvy0 = lvy0 - ny02 * impulse02 * f1
+                      lvz0 = lvz0 - nz02 * impulse02 * f1
+                      lvx2 = lvx2 + nx02 * impulse02 * half
+                      lvy2 = lvy2 + ny02 * impulse02 * half
+                      lvz2 = lvz2 + nz02 * impulse02 * half
+                    }
+                    if lz0 < c8 { lz0 = c8; lvz0 = -lvz0 }
+                    if lz0 > c20 { lz0 = c20; lvz0 = -lvz0 }
+                    change limit0 = lz0 * slope - f1
+                    if limit0 > c6 { limit0 = c6 }
+                    if lx0 < -limit0 { lx0 = -limit0; lvx0 = -lvx0 }
+                    if lx0 > limit0 { lx0 = limit0; lvx0 = -lvx0 }
+                    change ceiling0 = f1 + lz0
+                    if ceiling0 > c14 { ceiling0 = c14 }
+                    if ly0 > ceiling0 { ly0 = ceiling0; if lvy0 > f0 { lvy0 = -lvy0 } }
+                    if ly0 < f1 { ly0 = f1 }
+                    if lz2 < c8 { lz2 = c8; lvz2 = -lvz2 }
+                    if lz2 > c20 { lz2 = c20; lvz2 = -lvz2 }
+                    change limit2 = lz2 * slope - f1
+                    if limit2 > c6 { limit2 = c6 }
+                    if lx2 < -limit2 { lx2 = -limit2; lvx2 = -lvx2 }
+                    if lx2 > limit2 { lx2 = limit2; lvx2 = -lvx2 }
+                    change ceiling2 = f1 + lz2
+                    if ceiling2 > c14 { ceiling2 = c14 }
+                    if ly2 > ceiling2 { ly2 = ceiling2; if lvy2 > f0 { lvy2 = -lvy2 } }
+                    if ly2 < f1 { ly2 = f1 }
+                  }
+                }
+              }
+            }
+          } else {
+            # Pair 1-2: axis reject first, then the same
+            # impulse maths as physics3d.collide_spheres.
+            change dx12 = lx2 - lx1
+            if dx12 <= f2 and dx12 >= f0 - f2 {
+              change dy12 = ly2 - ly1
+              if dy12 <= f2 and dy12 >= f0 - f2 {
+                change dz12 = lz2 - lz1
+                if dz12 <= f2 and dz12 >= f0 - f2 {
+                  define gap212 = dx12 * dx12 + dy12 * dy12 + dz12 * dz12
+                  if gap212 <= c4 {
+                    change gap12 = f0
+                    match square_root(gap212) {
+                      success(value) => { gap12 = value }
+                      failure(problem) => { }
+                    }
+                    change nx12 = f1
+                    change ny12 = f0
+                    change nz12 = f0
+                    if gap12 > f0 {
+                      nx12 = dx12 / gap12
+                      ny12 = dy12 / gap12
+                      nz12 = dz12 / gap12
+                    }
+                    define overlap12 = f2 - gap12
+                    if overlap12 > f0 {
+                      lx1 = lx1 - nx12 * overlap12 * f1 / three_half
+                      ly1 = ly1 - ny12 * overlap12 * f1 / three_half
+                      lz1 = lz1 - nz12 * overlap12 * f1 / three_half
+                      lx2 = lx2 + nx12 * overlap12 * half / three_half
+                      ly2 = ly2 + ny12 * overlap12 * half / three_half
+                      lz2 = lz2 + nz12 * overlap12 * half / three_half
+                    }
+                    define closing12 = (lvx2 - lvx1) * nx12 + (lvy2 - lvy1) * ny12 + (lvz2 - lvz1) * nz12
+                    if closing12 < f0 {
+                      define impulse12 = -(f1 + rest) * closing12 / three_half
+                      lvx1 = lvx1 - nx12 * impulse12 * f1
+                      lvy1 = lvy1 - ny12 * impulse12 * f1
+                      lvz1 = lvz1 - nz12 * impulse12 * f1
+                      lvx2 = lvx2 + nx12 * impulse12 * half
+                      lvy2 = lvy2 + ny12 * impulse12 * half
+                      lvz2 = lvz2 + nz12 * impulse12 * half
+                    }
+                    if lz1 < c8 { lz1 = c8; lvz1 = -lvz1 }
+                    if lz1 > c20 { lz1 = c20; lvz1 = -lvz1 }
+                    change limit1 = lz1 * slope - f1
+                    if limit1 > c6 { limit1 = c6 }
+                    if lx1 < -limit1 { lx1 = -limit1; lvx1 = -lvx1 }
+                    if lx1 > limit1 { lx1 = limit1; lvx1 = -lvx1 }
+                    change ceiling1 = f1 + lz1
+                    if ceiling1 > c14 { ceiling1 = c14 }
+                    if ly1 > ceiling1 { ly1 = ceiling1; if lvy1 > f0 { lvy1 = -lvy1 } }
+                    if ly1 < f1 { ly1 = f1 }
+                    if lz2 < c8 { lz2 = c8; lvz2 = -lvz2 }
+                    if lz2 > c20 { lz2 = c20; lvz2 = -lvz2 }
+                    change limit2 = lz2 * slope - f1
+                    if limit2 > c6 { limit2 = c6 }
+                    if lx2 < -limit2 { lx2 = -limit2; lvx2 = -lvx2 }
+                    if lx2 > limit2 { lx2 = limit2; lvx2 = -lvx2 }
+                    change ceiling2 = f1 + lz2
+                    if ceiling2 > c14 { ceiling2 = c14 }
+                    if ly2 > ceiling2 { ly2 = ceiling2; if lvy2 > f0 { lvy2 = -lvy2 } }
+                    if ly2 < f1 { ly2 = f1 }
+                  }
+                }
+              }
+            }
+          }
+          if t % 240 == 0 { flush_autosave() }
+          steps = steps + 1
+        }
+        tick = t
+        x0 = lx0
+        y0 = ly0
+        z0 = lz0
+        vx0 = lvx0
+        vy0 = lvy0
+        vz0 = lvz0
+        fall0 = lfall0
+        x1 = lx1
+        y1 = ly1
+        z1 = lz1
+        vx1 = lvx1
+        vy1 = lvy1
+        vz1 = lvz1
+        fall1 = lfall1
+        x2 = lx2
+        y2 = ly2
+        z2 = lz2
+        vx2 = lvx2
+        vy2 = lvy2
+        vz2 = lvz2
+        fall2 = lfall2
+      }
+      draw()
+    }
   } else if label == "down:left" {
     left_held = true
   } else if label == "up:left" {
@@ -376,7 +759,7 @@ function on_tap(label: Text) -> Unit {
     right_held = false
   } else if label == "down:jump" {
     if scene == "playing" {
-      nudge(Float64(0), Float64(4))
+      nudge(f0, f4)
       message = "Launched"
       draw()
     }
@@ -384,34 +767,21 @@ function on_tap(label: Text) -> Unit {
     if scene == "playing" {
       match parse_int(replace(label, "drag:", "")) {
         success(x) => {
-          if x < 180 { nudge(Float64(0) - Float64(1) / Float64(2), Float64(0)) }
-          if x > 180 { nudge(Float64(1) / Float64(2), Float64(0)) }
+          if x < 180 { nudge(f0 - half, f0) }
+          if x > 180 { nudge(half, f0) }
           draw()
         }
         failure(problem) => { }
       }
     }
-  } else if label == "frame" or starts_with(label, "frame:") {
-    if scene == "playing" {
-      change elapsed = 16
-      if starts_with(label, "frame:") {
-        match parse_int(replace(label, "frame:", "")) {
-          success(ms) => { elapsed = ms }
-          failure(problem) => { }
-        }
-      }
-      if elapsed < 0 { elapsed = 0 }
-      if elapsed > 100 { elapsed = 100 }
-      accumulator = accumulator + elapsed
-      change steps = 0
-      while accumulator >= 16 and steps < 5 {
-        step()
-        accumulator = accumulator - 16
-        steps = steps + 1
-      }
-      if steps == 5 { accumulator = 0 }
-      draw()
-    }
+  } else if label == "start" {
+    reset_game()
+    scene = "playing"
+    draw()
+  } else if label == "pause" {
+    flush_autosave()
+    if scene == "playing" { scene = "paused" } else if scene == "paused" { scene = "playing" }
+    draw()
   } else if label == "stress" {
     toggle_stress()
     draw()
@@ -453,6 +823,25 @@ function on_tap(label: Text) -> Unit {
       }
       failure(problem) => { message = problem }
     }
+    draw()
+  } else if label == "consent-applied:allow" {
+    load_data()
+    show_panel = false
+    panel_dirty = true
+    persist("Saves on - automatic")
+    draw()
+  } else if label == "consent-applied:deny" {
+    show_panel = false
+    panel_dirty = true
+    message = "Saves off"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = false
+    panel_dirty = true
+    message = "Your data is deleted"
     draw()
   }
 }
