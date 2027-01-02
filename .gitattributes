@@ -1,2 +1,3 @@
 *.snapshot text eol=lf
 *.tc text eol=lf
+tools/spine/*.part text eol=lf
