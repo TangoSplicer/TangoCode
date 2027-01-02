@@ -7245,7 +7245,7 @@ show(physics3d.draw_ground(Float64(0)))
                 "bytecode.tc",
                 &[
                     "0: load_local 0\n1: load_local 1\n2: mul\n3: push_const 0 (int 5)\n4: add\n5: halt",
-                    "bytecode checks: 37 of 37 checks passed",
+                    "bytecode checks: 98 of 98 checks passed",
                     "true",
                 ],
             ),
