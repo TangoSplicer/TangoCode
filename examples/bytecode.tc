@@ -1,6 +1,7 @@
-# Bytecode words: compile an expression, run it on the
-# measured stack machine, and hand-assemble jumps and a
-# call. Run: tango run examples/bytecode.tc
+# Bytecode words: compile expressions and whole blocks
+# to measured bytecode, run them on the stack machine,
+# and hand-assemble jumps and a call.
+# Run: tango run examples/bytecode.tc
 use stdlib bytecode
 use stdlib testing
 
@@ -52,26 +53,35 @@ match bytecode.compile_expression("7 + 7 + 7") {
     suite = testing.expect_true(suite, "dedupe compiles", false)
   }
 }
-suite = testing.expect_text(suite, "precedence",
-  outcome_text(bytecode.evaluate("2 + 3 * 4", [], [], 100)), "14")
-suite = testing.expect_text(suite, "brackets",
-  outcome_text(bytecode.evaluate("(2 + 3) * 4", [], [], 100)), "20")
-suite = testing.expect_text(suite, "compare and not",
-  outcome_text(bytecode.evaluate("score >= 10 and not banned",
-    ["score", "banned"], [bytecode.int_value(12), bytecode.bool_value(false)], 100)), "true")
-# Short-circuit jumps: the dividing side never runs.
-suite = testing.expect_text(suite, "and short-circuits",
-  outcome_text(bytecode.evaluate("false and 1 / 0 == 0", [], [], 100)), "false")
-suite = testing.expect_text(suite, "or short-circuits",
-  outcome_text(bytecode.evaluate("true or 1 / 0 == 0", [], [], 100)), "true")
-suite = testing.expect_text(suite, "text joins",
-  outcome_text(bytecode.evaluate("\"em\" + \"ber\"", [], [], 100)), "ember")
-suite = testing.expect_text(suite, "text equal",
-  outcome_text(bytecode.evaluate("\"fall\" == \"fall\"", [], [], 100)), "true")
-suite = testing.expect_text(suite, "division truncates toward zero",
-  outcome_text(bytecode.evaluate("-7 / 2", [], [], 100)), "-3")
-suite = testing.expect_text(suite, "remainder keeps sign",
-  outcome_text(bytecode.evaluate("-7 % 3", [], [], 100)), "-1")
+
+# Inputs by name, including a list and a captured input.
+suite = testing.expect_text(suite, "evaluate list input",
+  outcome_text(bytecode.evaluate("length(xs) + xs[0]", ["xs"],
+    [bytecode.list_value([bytecode.int_value(10), bytecode.int_value(20)])], 1000)), "12")
+suite = testing.expect_text(suite, "evaluate captured input",
+  outcome_text(bytecode.evaluate(
+    "map([1], function(x: Int) -> Int {{ x + bonus }})", ["bonus"],
+    [bytecode.int_value(41)], 1000)), "[42]")
+suite = testing.expect_text(suite, "missing input fails plainly",
+  outcome_text(bytecode.evaluate("price + 1", [], [], 100)),
+  "no value was given for price")
+
+# Value constructors read back as the language shows them.
+suite = testing.expect_text(suite, "list constructor text",
+  bytecode.value_text(bytecode.list_value(
+    [bytecode.int_value(1), bytecode.text_value("a")])), "[1, a]")
+suite = testing.expect_text(suite, "record constructor text",
+  bytecode.value_text(bytecode.record_value("Person",
+    ["name", "age"],
+    [bytecode.text_value("Jen"), bytecode.int_value(35)])),
+  "Person {{ name: Jen, age: 35 }}")
+suite = testing.expect_text(suite, "map constructor text",
+  bytecode.value_text(bytecode.map_value(
+    [bytecode.text_value("a")], [bytecode.int_value(1)])),
+  "{{ a: 1 }}")
+suite = testing.expect_text(suite, "success constructor text",
+  bytecode.value_text(bytecode.success_value(bytecode.int_value(5))),
+  "success(5)")
 
 # Hand-assembled call: double 21 in a subroutine.
 match bytecode.assemble([
@@ -89,6 +99,22 @@ match bytecode.assemble([
   }
   failure(problem) => {
     suite = testing.expect_true(suite, "call assembles", false)
+  }
+}
+
+# Hand-assembled Decimal constants.
+match bytecode.assemble([
+    bytecode.push_decimal(1.5),
+    bytecode.push_decimal(2.25),
+    bytecode.instruction("add"),
+    bytecode.instruction("halt")
+  ], []) {
+  success(program) => {
+    suite = testing.expect_text(suite, "hand decimal adds",
+      outcome_text(bytecode.run(program, [], 100)), "3.75")
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "hand decimal assembles", false)
   }
 }
 
@@ -124,27 +150,33 @@ match bytecode.assemble([
   }
 }
 
-# Failures are sentences, never crashes or hangs.
-suite = testing.expect_text(suite, "divide by zero fails plainly",
-  outcome_text(bytecode.evaluate("1 / 0", [], [], 100)), "cannot divide by zero")
-suite = testing.expect_text(suite, "missing local fails plainly",
-  outcome_text(bytecode.evaluate("price + 1", [], [], 100)), "no value was given for price")
-suite = testing.expect_text(suite, "overflow fails plainly",
-  outcome_text(bytecode.evaluate("2147483647 * 2", [], [], 100)),
-  "that whole number result is outside -2147483648 to 2147483647")
-suite = testing.expect_text(suite, "trailing words fail plainly",
-  outcome_text(bytecode.evaluate("1 2", [], [], 100)),
-  "the expression has extra words after the value")
-match bytecode.assemble([bytecode.instruction_arg("jump", 0)], []) {
-  success(program) => {
-    suite = testing.expect_text(suite, "step limit stops a loop",
-      outcome_text(bytecode.run(program, [], 10)),
-      "the program ran past its step limit of 10")
+# Measured blocks: exact steps, stack depth, size.
+match bytecode.run_block("change total = 0; change i = 1; while i <= 5 {{ total = total + i; i = i + 1 }}; total", 10000) {
+  success(outcome) => {
+    suite = testing.expect_int(suite, "while block steps", outcome.steps, 81)
+    suite = testing.expect_int(suite, "while block deepest", outcome.deepest, 2)
+    suite = testing.expect_int(suite, "while block instructions", outcome.instructions, 20)
   }
   failure(problem) => {
-    suite = testing.expect_true(suite, "loop assembles for limit", false)
+    suite = testing.expect_true(suite, "while block runs", false)
   }
 }
+match bytecode.run_block("function fact(n: Int) -> Int {{ if n <= 1 {{ return 1 }}; n * fact(n - 1) }}; fact(5)", 10000) {
+  success(outcome) => {
+    suite = testing.expect_int(suite, "fact steps", outcome.steps, 75)
+    suite = testing.expect_int(suite, "fact deepest", outcome.deepest, 7)
+    suite = testing.expect_int(suite, "fact instructions", outcome.instructions, 26)
+  }
+  failure(problem) => {
+    suite = testing.expect_true(suite, "fact runs", false)
+  }
+}
+
+# Failures are sentences, never crashes or hangs.
+suite = testing.expect_text(suite, "step limit stops a loop",
+  outcome_text(bytecode.run_block(
+    "change i = 0; while true {{ i = i + 1 }}; i", 50)),
+  "the program ran past its step limit of 50")
 match bytecode.assemble([bytecode.instruction("fly")], []) {
   success(program) => {
     suite = testing.expect_true(suite, "unknown instruction refused", false)
@@ -154,31 +186,92 @@ match bytecode.assemble([bytecode.instruction("fly")], []) {
   }
 }
 
-# Blocks (1.17.0): statements compile to the same VM.
-suite = testing.expect_text(suite, "block while sums",
-  outcome_text(bytecode.run_block("change total = 0; change i = 1; while i <= 5 {{ total = total + i; i = i + 1 }}; total", 1000)), "15")
-suite = testing.expect_text(suite, "block if else",
-  outcome_text(bytecode.run_block("define score = 7; if score > 5 {{ score = score + 10 }} else {{ score = 0 }}; score", 1000)), "17")
-suite = testing.expect_text(suite, "block if false",
-  outcome_text(bytecode.run_block("change score = 3; if score > 5 {{ score = 99 }}; score", 1000)), "3")
-suite = testing.expect_text(suite, "block nested while",
-  outcome_text(bytecode.run_block("change total = 0; change i = 0; while i < 3 {{ change j = 0; while j < 3 {{ total = total + 1; j = j + 1 }}; i = i + 1 }}; total", 10000)), "9")
-suite = testing.expect_text(suite, "block text local",
-  outcome_text(bytecode.run_block("define word = \"tan\"; word = word + \"go\"; word", 1000)), "tango")
-suite = testing.expect_text(suite, "block plain expression",
-  outcome_text(bytecode.run_block("2 + 3 * 4", 1000)), "14")
-suite = testing.expect_text(suite, "block unset local fails",
-  outcome_text(bytecode.run_block("change total = missing + 1; total", 1000)), "local 0 has not been set")
-suite = testing.expect_text(suite, "block needs final value",
-  outcome_text(bytecode.run_block("change total = 1;", 1000)), "a block ends with a value, like total on its own line")
-suite = testing.expect_text(suite, "block unclosed fails",
-  outcome_text(bytecode.run_block("change total = 0; while total < 3 {{ total = total + 1; total", 1000)), "a block opened with {{ is never closed")
-suite = testing.expect_text(suite, "block condition must be bool",
-  outcome_text(bytecode.run_block("change total = 0; if total {{ total = 1 }}; total", 1000)), "require_bool needs a true/false value")
-suite = testing.expect_text(suite, "block step limit",
-  outcome_text(bytecode.run_block("change i = 0; while true {{ i = i + 1 }}; i", 50)), "the program ran past its step limit of 50")
-suite = testing.expect_text(suite, "block assignment creates local",
-  outcome_text(bytecode.run_block("total = 40 + 2; total", 1000)), "42")
+# The language in a table: each row is a block of
+# TangoCode and the exact value or failure sentence
+# the bytecode machine gives for it. Rows cover
+# numbers, text, collections, records, loops,
+# functions, closures, Result, Option, match, try,
+# built-in words, scope rules and plain failures for
+# the parts not covered yet.
+define rows: List<List<Text>> = [
+  ["arith", "2 + 3 * 4", "14"],
+  ["div decimal", "7 / 2", "3.5"],
+  ["rem sign", "-7 % 3", "-1"],
+  ["decimal exact", "0.1 + 0.2", "0.3"],
+  ["decimal exp", "1.5e3 + 1", "1501"],
+  ["int big", "9223372036854775807 - 1", "9223372036854775806"],
+  ["int overflow", "9223372036854775807 + 1", "that whole number result is outside -9223372036854775808 to 9223372036854775807"],
+  ["mixed compare", "1 == 1.0", "true"],
+  ["not precedence", "not 1 < 2", "false"],
+  ["text compare", "\"b\" > \"a\"", "true"],
+  ["float arith", "Float64(1) / Float64(4)", "0.25"],
+  ["float mix fails", "Float64(1) + 1", "add needs two numbers"],
+  ["list literal", "[1, 2, 3]", "[1, 2, 3]"],
+  ["list index", "define xs = [10, 20]; xs[1]", "20"],
+  ["list index fail", "define xs = [10]; xs[5]", "index 5 is outside this list of 1 item(s)"],
+  ["list assign", "change xs = [1, 2]; xs[0] = 9; xs", "[9, 2]"],
+  ["map literal", "{{\"a\": 1, \"b\": 2}}", "{{ a: 1, b: 2 }}"],
+  ["map dup key", "{{\"a\": 1, \"a\": 2}}", "{{ a: 2 }}"],
+  ["map lookup", "define ages = {{\"Jen\": 35}}; match ages[\"Jen\"] {{ success(age) => age failure(problem) => 0 }}", "35"],
+  ["map missing", "define ages = {{\"Jen\": 35}}; match ages[\"Nobody\"] {{ success(age) => \"found\" failure(problem) => problem }}", "no entry for Nobody in this map"],
+  ["record", "record Person {{ name: Text, age: Int }}; define p = Person {{ name: \"Jen\", age: 35 }}; p.name", "Jen"],
+  ["record field assign", "record P {{ x: Int }}; change p = P {{ x: 1 }}; p.x = 2; p", "P {{ x: 2 }}"],
+  ["record match", "record Person {{ name: Text, age: Int }}; define p = Person {{ name: \"Jen\", age: 35 }}; match p {{ Person {{ name: n, age: a }} => n }}", "Jen"],
+  ["for each", "change total = 0; for each n in [1, 2, 3, 4] {{ total = total + n }}; total", "10"],
+  ["break continue", "change total = 0; for each n in [1, 2, 3, 4] {{ if n == 3 {{ continue }}; if n == 4 {{ break }}; total = total + n }}; total", "3"],
+  ["while", "change i = 0; change total = 0; while i < 5 {{ i = i + 1; total = total + i }}; total", "15"],
+  ["if else value", "change score = 7; if score > 5 {{ score + 10 }} else {{ 0 }}", "17"],
+  ["function", "function double(x: Int) -> Int {{ x * 2 }}; double(21)", "42"],
+  ["recursion", "function fact(n: Int) -> Int {{ if n <= 1 {{ return 1 }}; n * fact(n - 1) }}; fact(5)", "120"],
+  ["forward call", "define answer = show_it(); function show_it() -> Int {{ 42 }}; answer", "42"],
+  ["mutual", "function is_even(n: Int) -> Bool {{ if n == 0 {{ return true }}; is_odd(n - 1) }}; function is_odd(n: Int) -> Bool {{ if n == 0 {{ return false }}; is_even(n - 1) }}; is_even(10)", "true"],
+  ["closure capture", "change factor = 10; define scale = function(x: Int) -> Int {{ x * factor }}; factor = 100; scale(3)", "300"],
+  ["closure writes back", "change count = 0; define bump = function(x: Int) -> Int {{ count = count + x; count }}; define first = bump(5); count", "5"],
+  ["closure factory", "function counter(base: Int) -> Function<(Int) -> Int> {{ function(x: Int) -> Int {{ x + base }} }}; define add5 = counter(5); define add9 = counter(9); add5(1) + add9(1)", "16"],
+  ["loop closures", "change fns: List<Function<(Int) -> Int>> = []; for each n in [10, 20, 30] {{ fns = append(fns, function(x: Int) -> Int {{ x + n }}) }}; define f0 = fns[0]; define f2 = fns[2]; f0(0) + f2(0)", "40"],
+  ["result match", "function divide(a: Int, b: Int) -> Result<Decimal, Text> {{ if b == 0 {{ return failure(\"no\") }}; success(a / b) }}; match divide(7, 2) {{ success(v) => v failure(p) => 0 }}", "3.5"],
+  ["try", "function divide(a: Int, b: Int) -> Result<Decimal, Text> {{ if b == 0 {{ return failure(\"no\") }}; success(a / b) }}; function use_it() -> Result<Decimal, Text> {{ define v = try divide(7, 2); success(v + 1) }}; match use_it() {{ success(v) => v failure(p) => 0 }}", "4.5"],
+  ["try failure", "function divide(a: Int, b: Int) -> Result<Decimal, Text> {{ if b == 0 {{ return failure(\"no\") }}; success(a / b) }}; function use_it() -> Result<Decimal, Text> {{ define v = try divide(1, 0); success(v + 1) }}; match use_it() {{ success(v) => \"ok\" failure(p) => p }}", "no"],
+  ["option", "define o: Option<Int> = some(5); match o {{ some(v) => v none => 0 }}", "5"],
+  ["option none", "define o: Option<Int> = none; match o {{ some(v) => v none => 0 }}", "0"],
+  ["match wildcard", "define r: Result<Int, Text> = failure(\"bad\"); match r {{ success(v) => v _ => 0 - 1 }}", "-1"],
+  ["match missing case", "define r: Result<Int, Text> = success(5); match r {{ success(v) => v }}", "match needs every case, or _ for the rest"],
+  ["interpolation", "define name = \"Jen\"; define score = 14; \"Hello {{name}}, score {{score + 1}}\"", "Hello Jen, score 15"],
+  ["builtins list", "length(append([1, 2], 3))", "3"],
+  ["sort", "sort([3, 1, 2])", "[1, 2, 3]"],
+  ["map builtin", "map([1, 2, 3], function(x: Int) -> Int {{ x * 10 }})", "[10, 20, 30]"],
+  ["filter builtin", "filter([1, 2, 3, 4], function(x: Int) -> Bool {{ x > 2 }})", "[3, 4]"],
+  ["text builtins", "upper(trim(\" tango \"))", "TANGO"],
+  ["split join", "join(split(\"a,b,c\", \",\"), \"-\")", "a-b-c"],
+  ["parse int", "match parse_int(\"42\") {{ success(n) => n + 1 failure(p) => 0 }}", "43"],
+  ["first empty", "match first([]) {{ success(v) => v failure(p) => p }}", "this list is empty"],
+  ["maybe last", "match maybe_last([1, 2]) {{ some(v) => v none => 0 }}", "2"],
+  ["keys has put", "define m = put({{\"a\": 1}}, \"b\", 2); has(m, \"b\")", "true"],
+  ["contains", "contains([1, 2, 3], 2) and contains(\"tango\", \"ang\")", "true"],
+  ["shadow block", "define x = 1; change seen = 0; if true {{ define x = 2; seen = x }}; seen + x", "3"],
+  ["scope leak fails", "if true {{ define y = 2 }}; y", "I don't know y yet; define it before using it"],
+  ["define immutable", "define x = 1; x = 2; x", "x cannot change; make a change copy if it needs to change"],
+  ["unknown name", "missing + 1", "I don't know missing yet; define it before using it"],
+  ["modules fail", "use stdlib maths; 1", "modules (use) are not in the bytecode subset yet"],
+  ["show fails", "show(1); 1", "show is not in the bytecode subset yet"],
+  ["angle fails", "degrees(30)", "Angle words are not in the bytecode subset yet"],
+  ["comments", "# a note\nchange x = 1 // another\nx + 1", "2"],
+  ["newline statements", "change a = 5\nchange b = a\n- 2\nb", "5"],
+  ["equality deep", "[1, [2, 3]] == [1, [2, 3]]", "true"],
+  ["map equality order", "{{\"a\": 1, \"b\": 2}} == {{\"b\": 2, \"a\": 1}}", "true"],
+  ["function equality fails", "define f = function(x: Int) -> Int {{ x }}; f == f", "functions cannot be compared with =="],
+  ["chained compare", "1 < 2 == true", "comparisons cannot be chained; join them with and"],
+  ["drop result fails", "define r: Result<Int, Text> = success(5); r; 1", "a Result or Option cannot be dropped; match it first"],
+  ["nested function def fails", "function outer() -> Int {{ function inner(x: Int) -> Int {{ x }}; inner(1) }}; outer()", "functions go at the top level; use a closure value here"],
+  ["arity fails", "function add(a: Int, b: Int) -> Int {{ a + b }}; add(1)", "this function takes 2 value(s), not 1"],
+  ["call non function", "define x = 5; x(1)", "only a function can be called"],
+  ["deep recursion cap", "function loop(n: Int) -> Int {{ loop(n + 1) }}; loop(0)", "calls nest at most 256 deep"]
+]
+
+for each row in rows {
+  suite = testing.expect_text(suite, row[0],
+    outcome_text(bytecode.run_block(row[1], 100000)), row[2])
+}
 
 show(testing.report(suite))
 show(testing.all_passed(suite))
