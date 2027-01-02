@@ -14,6 +14,15 @@ use stdlib game
 # profile name, export/import code (delete-my-data is a
 # shell button). Slot 1 in emberfall's own save folder;
 # denied consent is a failure value, never fatal.
+# FPS pass (Jason: Emberfall laggy): gems are scalar
+# flags, sparks are four burst slots drawn from age
+# (same sparks, no particle list rebuild per step),
+# stress sparks are a triangle-wave function of tick
+# (same 60 sparks + 12 goblins, no per-step list
+# writes), background/HUD are inline cached segments
+# in one interpolated draw line, step works in locals,
+# tap dispatch checks frame first, and a frame tap
+# outside play does not redraw an identical canvas.
 change hero_x = 40
 change hero_y = 364
 change hero_vy = 0
@@ -34,20 +43,39 @@ change drag_dir = 0
 change goblin_x = 820
 change goblin_vx = 2
 change hurt_cooldown = 0
-change gem_active: List<Bool> = [true, true, true, true, true, true]
+change gem0 = true
+change gem1 = true
+change gem2 = true
+change gem3 = true
+change gem4 = true
+change gem5 = true
 # Gem places are inline constants in step/draw (1.12.0):
 # (292,340) (560,286) (700,356) (980,316) (1220,246)
 # (1400,356), each 16x16.
-change particles: List<game.Particle> = []
+# Burst slots: a burst is origin + tick + count +
+# colour; each spark's place follows from its age
+# (x + vx*age, y + vy*age + age*(age-1)/2 from the
+# fall table), exactly where the stepped sparks were.
+change burst_x: List<Int> = [0, 0, 0, 0]
+change burst_y: List<Int> = [0, 0, 0, 0]
+change burst_tick: List<Int> = [0, 0, 0, 0]
+change burst_count: List<Int> = [0, 0, 0, 0]
+change burst_colour: List<Text> = ["white", "white", "white", "white"]
+change burst_next = 0
+define fall_table: List<Int> = [0, 0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66, 78, 91, 105, 120, 136, 153, 171, 190, 210, 231, 253, 276, 300, 325, 351, 378, 406]
 change checkpoint = false
 change lift_x = 600
 # Cached draw segments (1.11.0).
 change bg_text = ""
 change bg_camera = 0 - 1
 change hud_text = ""
-change hud_score = 0 - 1
-change hud_lives = 0 - 1
-change hud_best = 0 - 1
+change hud_dirty = true
+change best_cached = 0
+change burst_until = 0
+change hero_seg = ""
+change hero_seg_x = 0 - 999
+change hero_seg_y = 0 - 999
+change hero_seg_leg = 0 - 1
 change message = ""
 # Save-store layers.
 change data = game.save_data_new()
@@ -59,16 +87,19 @@ change panel_text = ""
 change panel_dirty = true
 change autosave_pending = false
 change stress_on = false
-change stress_x: List<Int> = []
-change stress_y: List<Int> = []
+change stress_base_x: List<Int> = []
+change stress_base_y: List<Int> = []
 change stress_vx: List<Int> = []
-change stress_vy: List<Int> = []
+change stress_speed: List<Int> = []
+change frame_label = "frame:16"
+change frame_elapsed = 16
 
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
   sound_on = data.sound != 0
   panel_dirty = true
-  hud_best = 0 - 1
+  best_cached = data.best
+  hud_dirty = true
 }
 function load_data() -> Unit {
   match game.load_save_data(1) {
@@ -109,20 +140,20 @@ function fold_score() -> Unit {
   change best = data.best
   if score > best { best = score }
   data = game.SaveData { best: best, sound: data.sound, name_code: data.name_code, top: game.top_scores(data.top, score) }
+  best_cached = best
+  hud_dirty = true
 }
 load_data()
-# Inline burst (1.12.0 speed pass): same sparks as
-# game.burst + game.particles_add, appended straight to
-# the held list with no intermediate list or calls on
-# the gem/hurt/win frame. Skipped when the list is
-# already full of sparks, so it cannot grow unbounded.
-function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
-  if length(particles) > 56 { return }
-  change i = 0
-  while i < count {
-    particles = append(particles, game.Particle { x: x, y: y, vx: (i * 37) % 11 - 5, vy: (i * 53) % 9 - 7, life: 14 + (i * 7) % 16, colour: colour })
-    i = i + 1
-  }
+function add_burst(x: Int, y: Int, count: Int, colour: Text, at_tick: Int) -> Unit {
+  define slot = burst_next
+  burst_next = burst_next + 1
+  if burst_next >= 4 { burst_next = 0 }
+  burst_x[slot] = x
+  burst_y[slot] = y
+  burst_tick[slot] = at_tick
+  if at_tick + 30 > burst_until { burst_until = at_tick + 30 }
+  burst_count[slot] = count
+  burst_colour[slot] = colour
 }
 function reset_game() -> Unit {
   show_panel = false
@@ -142,247 +173,31 @@ function reset_game() -> Unit {
   goblin_x = 820
   goblin_vx = 2
   hurt_cooldown = 0
-  gem_active = [true, true, true, true, true, true]
-  particles = []
+  gem0 = true; gem1 = true; gem2 = true
+  gem3 = true; gem4 = true; gem5 = true
+  burst_next = 0
+  burst_count = [0, 0, 0, 0]
+  burst_until = 0
+  hud_dirty = true
   checkpoint = false
   lift_x = 600
   message = ""
 }
-function step() -> Unit {
-  tick = tick + 1
-  if length(particles) > 0 { particles = game.particles_step(particles, 1) }
-  define previous_x = hero_x
-  change move = drag_dir
-  if left_held { move = move - 1 }
-  if right_held { move = move + 1 }
-  if move < 0 - 1 { move = 0 - 1 }
-  if move > 1 { move = 1 }
-  if move < 0 { facing = 0 - 1 }
-  if move > 0 { facing = 1 }
-  # Moving platform (x 600..680 at y 300, ping-pong 1px/
-  # tick): riding carries the hero. Phase arithmetic
-  # inline — same numbers as game.platform_at(lift, tick).
-  # lift_x is cached for draw (1.12.0).
-  change lift_phase = tick % 160
-  if lift_phase > 80 { lift_phase = 160 - lift_phase }
-  lift_x = 600 + lift_phase
-  change lift_phase_before = (tick - 1) % 160
-  if lift_phase_before > 80 { lift_phase_before = 160 - lift_phase_before }
-  if grounded and hero_x > 560 and hero_x < 840 and hero_y + 36 >= 299 and hero_y + 36 <= 301 and hero_x + 24 > 600 + lift_phase_before and hero_x < 720 + lift_phase_before {
-    hero_x = hero_x + lift_phase - lift_phase_before
-  }
-  hero_x = hero_x + move * 4
-  if hero_x < 0 { hero_x = 0 }
-  if hero_x > 1540 { hero_x = 1540 }
-  # Buffered jump (1.6.2): a quick Jump tap can press and
-  # release between frames while another finger holds
-  # Right; the press latches for 12 steps.
-  if jump_buffer > 0 and grounded {
-    hero_vy = 0 - 13
-    grounded = false
-    jump_buffer = 0
-    pending_sound = "jump"
-  } else if jump_buffer > 0 {
-    jump_buffer = jump_buffer - 1
-  }
-  define previous_feet = hero_y + 36
-  hero_vy = hero_vy + 1
-  if hero_vy > 12 { hero_vy = 12 }
-  hero_y = hero_y + hero_vy
-  grounded = false
-  if hero_vy >= 0 {
-    # Static platforms (360,330,120) (900,330,140)
-    # (1180,290,140): one-way landing, inline.
-    if previous_feet <= 330 and hero_y + 36 >= 330 and hero_x + 24 > 360 and hero_x < 480 {
-      hero_y = 294
-      hero_vy = 0
-      grounded = true
-    } else if previous_feet <= 330 and hero_y + 36 >= 330 and hero_x + 24 > 900 and hero_x < 1040 {
-      hero_y = 294
-      hero_vy = 0
-      grounded = true
-    } else if previous_feet <= 290 and hero_y + 36 >= 290 and hero_x + 24 > 1180 and hero_x < 1320 {
-      hero_y = 254
-      hero_vy = 0
-      grounded = true
-    }
-  }
-  # Slope hill x 180..420, top 400 up to 376 and back:
-  # snap onto the surface, only while over the hill.
-  if hero_vy >= 0 and hero_x + 12 >= 180 and hero_x + 12 <= 420 {
-    change hill_top = 400
-    if hero_x + 12 <= 300 {
-      define scaled = (0 - 24) * (hero_x + 12 - 180)
-      hill_top = 400 + Int((scaled - scaled % 120) / 120)
-    } else {
-      define scaled = 24 * (hero_x + 12 - 300)
-      hill_top = 376 + Int((scaled - scaled % 120) / 120)
-    }
-    if hero_y + 36 >= hill_top and hero_y + 36 <= hill_top + 16 {
-      hero_y = hill_top - 36
-      hero_vy = 0
-      grounded = true
-    }
-  }
-  # Moving platform landing, only near the lift.
-  if hero_vy >= 0 and not grounded and hero_x > 560 and hero_x < 840 {
-    if previous_feet <= 300 and hero_y + 36 >= 300 and hero_x + 24 > lift_x and hero_x < lift_x + 120 {
-      hero_y = 264
-      hero_vy = 0
-      grounded = true
-    }
-  }
-  if hero_y >= 364 {
-    hero_y = 364
-    hero_vy = 0
-    grounded = true
-  }
-  # Checkpoint trigger at x 500, one-shot, only near it.
-  if not checkpoint and hero_x > 440 and hero_x < 580 {
-    if previous_x + 24 <= 500 and hero_x + 24 > 500 {
-      checkpoint = true
-      pending_sound = "coin"
-      add_burst(hero_x + 12, hero_y, 12, "green")
-    }
-  }
-  goblin_x = goblin_x + goblin_vx
-  if goblin_x > 940 and goblin_vx > 0 { goblin_vx = 0 - goblin_vx }
-  if goblin_x < 780 and goblin_vx < 0 { goblin_vx = 0 - goblin_vx }
-  if hurt_cooldown > 0 { hurt_cooldown = hurt_cooldown - 1 }
-  # Gems unrolled (1.12.0): fixed places, so the loop
-  # and its list indexing every step were pure cost.
-  if gem_active[0] and hero_x + 24 > 292 and hero_x < 308 and hero_y + 36 > 340 and hero_y < 356 {
-    gem_active[0] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if gem_active[1] and hero_x + 24 > 560 and hero_x < 576 and hero_y + 36 > 286 and hero_y < 302 {
-    gem_active[1] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if gem_active[2] and hero_x + 24 > 700 and hero_x < 716 and hero_y + 36 > 356 and hero_y < 372 {
-    gem_active[2] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if gem_active[3] and hero_x + 24 > 980 and hero_x < 996 and hero_y + 36 > 316 and hero_y < 332 {
-    gem_active[3] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if gem_active[4] and hero_x + 24 > 1220 and hero_x < 1236 and hero_y + 36 > 246 and hero_y < 262 {
-    gem_active[4] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if gem_active[5] and hero_x + 24 > 1400 and hero_x < 1416 and hero_y + 36 > 356 and hero_y < 372 {
-    gem_active[5] = false; score = score + 10; pending_sound = "coin"; add_burst(hero_x + 12, hero_y + 12, 10, "yellow")
-  }
-  if hurt_cooldown == 0 and hero_x + 24 > goblin_x and hero_x < goblin_x + 28 and hero_y + 36 > 368 and hero_y < 400 {
-    lives = lives - 1
-    hurt_cooldown = 90
-    hero_vy = 0 - 8
-    grounded = false
-    pending_sound = "hurt"
-    add_burst(hero_x + 12, hero_y + 12, 12, "red")
-    if lives <= 0 {
-      scene = "over"
-      pending_sound = "lose"
-      fold_score()
-      persist("Game over - score saved")
-      show_panel = true
-    }
-  }
-  if hero_x >= 1480 and scene == "playing" {
-    scene = "won"
-    pending_sound = "win"
-    add_burst(hero_x + 12, hero_y, 24, "yellow")
-    fold_score()
-    persist("Banner reached - score saved")
-    show_panel = true
-  }
-  if score > data.best {
-    data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
-    autosave_pending = true
-  }
-  step_stress()
-  if tick % 240 == 0 { flush_autosave() }
-  camera = hero_x + 12 - 180
-  if camera < 0 { camera = 0 }
-  if camera > 1240 { camera = 1240 }
-}
-
 function toggle_stress() -> Unit {
   stress_on = not stress_on
-  if stress_on and length(stress_x) == 0 {
+  if stress_on and length(stress_base_x) == 0 {
     change i = 0
     while i < 60 {
-      stress_x = append(stress_x, (i * 47) % 340 + 10)
-      stress_y = append(stress_y, 80 + (i * 31) % 300)
+      # Bases are offsets into the bounce ranges
+      # x 8..352, y 70..392.
+      stress_base_x = append(stress_base_x, (i * 47) % 340 + 10 - 8)
+      stress_base_y = append(stress_base_y, 80 + (i * 31) % 300 - 70)
       stress_vx = append(stress_vx, (i % 5) - 2)
-      stress_vy = append(stress_vy, (i % 7) - 3)
+      stress_speed = append(stress_speed, 2 + i % 5)
       i = i + 1
     }
   }
   if stress_on { message = "Stress on: 60 sparks, 12 goblins" } else { message = "Stress off" }
-}
-function step_stress() -> Unit {
-  if not stress_on { return }
-  change i = 0
-  while i < length(stress_x) {
-    stress_vy[i] = stress_vy[i] + 1
-    if stress_vy[i] > 8 { stress_vy[i] = 8 }
-    stress_x[i] = stress_x[i] + stress_vx[i]
-    stress_y[i] = stress_y[i] + stress_vy[i]
-    if stress_x[i] < 8 { stress_x[i] = 8; stress_vx[i] = -stress_vx[i] }
-    if stress_x[i] > 352 { stress_x[i] = 352; stress_vx[i] = -stress_vx[i] }
-    if stress_y[i] > 392 { stress_y[i] = 392; stress_vy[i] = Int((0 - stress_vy[i] * 3 - (0 - stress_vy[i] * 3) % 4) / 4) }
-    if stress_y[i] < 70 { stress_y[i] = 70; stress_vy[i] = -stress_vy[i] }
-    i = i + 1
-  }
-}
-function background() -> Text {
-  if bg_camera != camera {
-    bg_camera = camera
-    define parallax = Int((camera - camera % 3) / 3) % 180
-    change out = "clear purple;circle 316 58 24 yellow;circle {70 - parallax} 410 95 green;circle {250 - parallax} 410 95 green"
-    # First tree that can be in view, then at most two:
-    # trees stand every 260px from x 120.
-    change tree_x = 120
-    if camera > 170 {
-      define skipped = Int((camera - 170 - (camera - 170) % 260) / 260)
-      tree_x = 120 + skipped * 260
-    }
-    while tree_x - camera < 380 {
-      define sx = tree_x - camera
-      if sx > 0 - 50 {
-        out = out + ";rect {sx + 16} 360 10 42 orange;circle {sx + 21} 348 30 green"
-      }
-      tree_x = tree_x + 260
-    }
-    # Ground: one gray band (the 80px tiles were all the
-    # same colour, so the seams never showed).
-    out = out + ";rect 0 400 360 80 gray"
-    if camera < 420 {
-      out = out + ";rect {180 - camera} 400 60 12 gray;rect {240 - camera} 388 60 12 gray;rect {300 - camera} 376 60 12 gray;rect {360 - camera} 388 60 12 gray;rect {420 - camera} 400 60 12 gray"
-    }
-    if 480 > camera and 360 < camera + 360 {
-      out = out + ";rect {360 - camera} 330 120 12 orange"
-    }
-    if 1040 > camera and 900 < camera + 360 {
-      out = out + ";rect {900 - camera} 330 140 12 orange"
-    }
-    if 1320 > camera and 1180 < camera + 360 {
-      out = out + ";rect {1180 - camera} 290 140 12 orange"
-    }
-    if 1500 - camera > 0 - 60 and 1500 - camera < 380 {
-      out = out + ";rect {1500 - camera} 300 6 100 gray;rect {1506 - camera} 304 48 28 red"
-    }
-    bg_text = out
-  }
-  bg_text
-}
-function hud() -> Text {
-  if hud_score != score or hud_lives != lives or hud_best != data.best {
-    hud_score = score
-    hud_lives = lives
-    hud_best = data.best
-    change out = "text 10 25 white Score {score} Lives {lives}"
-    if data.best > 0 { out = out + ";text 10 48 white Best {data.best}" }
-    hud_text = out
-  }
-  hud_text
 }
 function panel() -> Text {
   if panel_dirty {
@@ -406,114 +221,457 @@ function panel() -> Text {
   panel_text
 }
 function draw() -> Unit {
-  change commands = background()
-  if lift_x + 120 > camera and lift_x < camera + 360 {
-    commands = commands + ";rect {lift_x - camera} 300 120 12 orange"
+  define cam = camera
+  define t = tick
+  # Background segment, rebuilt only when the camera
+  # moves, as one interpolated string.
+  if bg_camera != cam {
+    bg_camera = cam
+    define parallax = Int((cam - cam % 3) / 3) % 180
+    # First tree that can be in view, then at most two:
+    # trees stand every 260px from x 120.
+    change tree_x = 120
+    while tree_x + 260 <= cam - 50 { tree_x = tree_x + 260 }
+    define tree_sx = tree_x - cam
+    change tree_seg = ""
+    if tree_sx > 0 - 50 and tree_sx < 380 {
+      tree_seg = ";rect {tree_sx + 16} 360 10 42 orange;circle {tree_sx + 21} 348 30 green"
+    }
+    if tree_sx + 260 > 0 - 50 and tree_sx + 260 < 380 {
+      tree_seg = tree_seg + ";rect {tree_sx + 276} 360 10 42 orange;circle {tree_sx + 281} 348 30 green"
+    }
+    change hill_seg = ""
+    if cam < 420 {
+      hill_seg = ";rect {180 - cam} 400 60 12 gray;rect {240 - cam} 388 60 12 gray;rect {300 - cam} 376 60 12 gray;rect {360 - cam} 388 60 12 gray;rect {420 - cam} 400 60 12 gray"
+    }
+    change platform_seg = ""
+    if 480 > cam and 360 < cam + 360 {
+      platform_seg = ";rect {360 - cam} 330 120 12 orange"
+    }
+    if 1040 > cam and 900 < cam + 360 {
+      platform_seg = platform_seg + ";rect {900 - cam} 330 140 12 orange"
+    }
+    if 1320 > cam and 1180 < cam + 360 {
+      platform_seg = platform_seg + ";rect {1180 - cam} 290 140 12 orange"
+    }
+    change banner_seg = ""
+    if 1500 - cam > 0 - 60 and 1500 - cam < 380 {
+      banner_seg = ";rect {1500 - cam} 300 6 100 gray;rect {1506 - cam} 304 48 28 red"
+    }
+    # Ground: one gray band (the 80px tiles were all the
+    # same colour, so the seams never showed).
+    bg_text = "clear purple;circle 316 58 24 yellow;circle {70 - parallax} 410 95 green;circle {250 - parallax} 410 95 green{tree_seg};rect 0 400 360 80 gray{hill_seg}{platform_seg}{banner_seg}"
+  }
+  change lift_seg = ""
+  if lift_x + 120 > cam and lift_x < cam + 360 {
+    lift_seg = ";rect {lift_x - cam} 300 120 12 orange"
   }
   # Animation phases as tick ranges (1.12.0): the same
   # on/off pattern as floor(tick / n) % 2, no division.
   change shine = "blue"
-  if tick % 20 >= 10 { shine = "yellow" }
-  if gem_active[0] and 308 > camera and 292 < camera + 360 { commands = commands + ";circle {300 - camera} 348 8 {shine}" }
-  if gem_active[1] and 576 > camera and 560 < camera + 360 { commands = commands + ";circle {568 - camera} 294 8 {shine}" }
-  if gem_active[2] and 716 > camera and 700 < camera + 360 { commands = commands + ";circle {708 - camera} 364 8 {shine}" }
-  if gem_active[3] and 996 > camera and 980 < camera + 360 { commands = commands + ";circle {988 - camera} 324 8 {shine}" }
-  if gem_active[4] and 1236 > camera and 1220 < camera + 360 { commands = commands + ";circle {1228 - camera} 254 8 {shine}" }
-  if gem_active[5] and 1416 > camera and 1400 < camera + 360 { commands = commands + ";circle {1408 - camera} 364 8 {shine}" }
-  # Goblin sprite inline (black outline + eyes, 1.6.2),
-  # knight sprite inline; legs move while running. One
-  # interpolated string for both (1.12.0), same bytes.
-  define goblin_sx = goblin_x - camera
-  change goblin_leg = 0
-  if tick % 16 >= 8 { goblin_leg = 4 }
-  define hero_sx = hero_x - camera
-  change leg = 0
-  if grounded and (left_held or right_held or drag_dir != 0) and tick % 12 >= 6 { leg = 5 }
-  commands = commands + ";circle {goblin_sx + 14} 377 10 black;circle {goblin_sx + 14} 377 9 green;rect {goblin_sx + 9} 375 3 3 black;rect {goblin_sx + 16} 375 3 3 black;rect {goblin_sx + 5} 384 18 12 red;rect {goblin_sx + 4 + goblin_leg} 396 20 8 black;rect {hero_sx + 5} {hero_y + 12} 14 16 blue;circle {hero_sx + 12} {hero_y + 8} 8 gray;rect {hero_sx + 3 + leg} {hero_y + 28} {18 - leg} 8 black;rect {hero_sx + 19} {hero_y + 14} 12 3 white"
-  if length(particles) > 0 {
-    # Inline particle draw (1.11.0): same circles as
-    # game.particles_draw, no per-spark function calls.
-    change spark_i = 0
-    while spark_i < length(particles) {
-      define spark = particles[spark_i]
-      if spark.life > 0 {
-        change radius = 1
-        if spark.life >= 24 { radius = 5 } else if spark.life >= 16 { radius = 4 } else if spark.life >= 10 { radius = 3 } else if spark.life >= 5 { radius = 2 }
-        commands = commands + ";circle {spark.x - camera} {spark.y} {radius} {spark.colour}"
-      }
-      spark_i = spark_i + 1
-    }
+  if t % 20 >= 10 { shine = "yellow" }
+  change gem_seg = ""
+  # Only the gems in the camera zone can be in view.
+  if cam < 200 {
+    if gem0 { gem_seg = ";circle {300 - cam} 348 8 {shine}" }
+  } else if cam < 340 {
+    if gem0 and 308 > cam { gem_seg = gem_seg + ";circle {300 - cam} 348 8 {shine}" }
+    if gem1 { gem_seg = gem_seg + ";circle {568 - cam} 294 8 {shine}" }
+  } else if cam < 620 {
+    if gem1 and 576 > cam { gem_seg = gem_seg + ";circle {568 - cam} 294 8 {shine}" }
+    if gem2 and 700 < cam + 360 { gem_seg = gem_seg + ";circle {708 - cam} 364 8 {shine}" }
+  } else if cam < 860 {
+    if gem2 and 716 > cam { gem_seg = gem_seg + ";circle {708 - cam} 364 8 {shine}" }
+    if gem3 and 980 < cam + 360 { gem_seg = gem_seg + ";circle {988 - cam} 324 8 {shine}" }
+  } else if cam < 1040 {
+    if gem3 and 996 > cam { gem_seg = gem_seg + ";circle {988 - cam} 324 8 {shine}" }
+    if gem4 and 1220 < cam + 360 { gem_seg = gem_seg + ";circle {1228 - cam} 254 8 {shine}" }
+  } else {
+    if gem4 and 1236 > cam { gem_seg = gem_seg + ";circle {1228 - cam} 254 8 {shine}" }
+    if gem5 and 1400 < cam + 360 { gem_seg = gem_seg + ";circle {1408 - cam} 364 8 {shine}" }
   }
+  # Goblin sprite inline (black outline + eyes, 1.6.2),
+  # knight sprite inline; legs move while running.
+  define goblin_sx = goblin_x - cam
+  change goblin_leg = 0
+  if t % 16 >= 8 { goblin_leg = 4 }
+  define hero_sx = hero_x - cam
+  define hy = hero_y
+  change leg = 0
+  if grounded and (left_held or right_held or drag_dir != 0) and t % 12 >= 6 { leg = 5 }
+  define goblin_seg = ";circle {goblin_sx + 14} 377 10 black;circle {goblin_sx + 14} 377 9 green;rect {goblin_sx + 9} 375 3 3 black;rect {goblin_sx + 16} 375 3 3 black;rect {goblin_sx + 5} 384 18 12 red;rect {goblin_sx + 4 + goblin_leg} 396 20 8 black"
+  # Hero segment cached: while the camera follows on
+  # flat ground hero_sx/hy/leg repeat for many frames.
+  if hero_seg_x != hero_sx or hero_seg_y != hy or hero_seg_leg != leg {
+    hero_seg_x = hero_sx
+    hero_seg_y = hy
+    hero_seg_leg = leg
+    hero_seg = ";rect {hero_sx + 5} {hy + 12} 14 16 blue;circle {hero_sx + 12} {hy + 8} 8 gray;rect {hero_sx + 3 + leg} {hy + 28} {18 - leg} 8 black;rect {hero_sx + 19} {hy + 14} 12 3 white"
+  }
+  change burst_seg = ""
+  change slot = 0
+  while slot < 4 and t < burst_until {
+    define age = t - burst_tick[slot]
+    if burst_count[slot] > 0 and age >= 0 and age < 30 {
+      define origin_x = burst_x[slot] - cam
+      define origin_y = burst_y[slot]
+      define colour = burst_colour[slot]
+      define fall = fall_table[age]
+      change i = 0
+      while i < burst_count[slot] {
+        define life = 14 + (i * 7) % 16 - age
+        if life > 0 {
+          change radius = 1
+          if life >= 24 { radius = 5 } else if life >= 16 { radius = 4 } else if life >= 10 { radius = 3 } else if life >= 5 { radius = 2 }
+          burst_seg = burst_seg + ";circle {origin_x + ((i * 37) % 11 - 5) * age} {origin_y + ((i * 53) % 9 - 7) * age + fall} {radius} {colour}"
+        }
+        i = i + 1
+      }
+    }
+    slot = slot + 1
+  }
+  change stress_seg = ""
   if stress_on {
     change si = 0
-    while si < length(stress_x) {
-      commands = commands + ";circle {stress_x[si]} {stress_y[si]} 4 yellow"
-      si = si + 1
+    while si < 60 {
+      change mx0 = (stress_base_x[si] + stress_vx[si] * t) % 688
+      if mx0 < 0 { mx0 = mx0 + 688 }
+      if mx0 > 344 { mx0 = 688 - mx0 }
+      change my0 = (stress_base_y[si] + stress_speed[si] * t) % 644
+      if my0 > 322 { my0 = 644 - my0 }
+      change mx1 = (stress_base_x[si + 1] + stress_vx[si + 1] * t) % 688
+      if mx1 < 0 { mx1 = mx1 + 688 }
+      if mx1 > 344 { mx1 = 688 - mx1 }
+      change my1 = (stress_base_y[si + 1] + stress_speed[si + 1] * t) % 644
+      if my1 > 322 { my1 = 644 - my1 }
+      change mx2 = (stress_base_x[si + 2] + stress_vx[si + 2] * t) % 688
+      if mx2 < 0 { mx2 = mx2 + 688 }
+      if mx2 > 344 { mx2 = 688 - mx2 }
+      change my2 = (stress_base_y[si + 2] + stress_speed[si + 2] * t) % 644
+      if my2 > 322 { my2 = 644 - my2 }
+      change mx3 = (stress_base_x[si + 3] + stress_vx[si + 3] * t) % 688
+      if mx3 < 0 { mx3 = mx3 + 688 }
+      if mx3 > 344 { mx3 = 688 - mx3 }
+      change my3 = (stress_base_y[si + 3] + stress_speed[si + 3] * t) % 644
+      if my3 > 322 { my3 = 644 - my3 }
+      stress_seg = stress_seg + ";circle {8 + mx0} {70 + my0} 4 yellow;circle {8 + mx1} {70 + my1} 4 yellow;circle {8 + mx2} {70 + my2} 4 yellow;circle {8 + mx3} {70 + my3} 4 yellow"
+      si = si + 4
     }
     change gi = 0
     while gi < 12 {
-      define gx = (gi * 83 + tick * 2) % 340
-      commands = commands + ";circle {gx + 10} 377 9 green;rect {gx + 2} 384 16 12 red"
+      define gx = (gi * 83 + t * 2) % 340
+      stress_seg = stress_seg + ";circle {gx + 10} 377 9 green;rect {gx + 2} 384 16 12 red"
       gi = gi + 1
     }
-    commands = commands + ";text 200 24 yellow Stress 72"
+    stress_seg = stress_seg + ";text 200 24 yellow Stress 72"
   }
-  commands = commands + ";" + hud()
-  if scene == "won" {
-    commands = commands + ";text 105 220 white Banner Reached"
+  if hud_dirty {
+    hud_dirty = false
+    change out = "text 10 25 white Score {score} Lives {lives}"
+    if best_cached > 0 { out = out + ";text 10 48 white Best {best_cached}" }
+    hud_text = out
+  }
+  change scene_seg = ""
+  if scene == "playing" {
+    scene_seg = ""
+  } else if scene == "won" {
+    scene_seg = ";text 105 220 white Banner Reached"
   } else if scene == "over" {
-    commands = commands + ";text 120 220 white Game Over"
+    scene_seg = ";text 120 220 white Game Over"
   } else if scene == "paused" {
-    commands = commands + ";text 140 220 white Paused"
+    scene_seg = ";text 140 220 white Paused"
   } else if scene != "playing" {
-    commands = commands + ";text 105 220 white Tap Start"
+    scene_seg = ";text 105 220 white Tap Start"
   }
-  if checkpoint {
-    commands = commands + ";text 10 71 white Checkpoint"
-  }
-  if message != "" {
-    commands = commands + ";text 10 470 white {message}"
-  }
-  if show_panel {
-    commands = commands + ";" + panel()
-  }
+  change checkpoint_seg = ""
+  if checkpoint { checkpoint_seg = ";text 10 71 white Checkpoint" }
+  change message_seg = ""
+  if message != "" { message_seg = ";text 10 470 white {message}" }
+  change panel_seg = ""
+  if show_panel { panel_seg = ";" + panel() }
+  change sound_seg = ""
   if pending_sound != "" {
     # Inline tones (1.12.0): the exact game.sound_effect
     # strings, no call on the gem/hurt/win frame.
     if sound_on {
-      if pending_sound == "coin" { commands = commands + ";beep 880;beep 1320" }
-      else if pending_sound == "jump" { commands = commands + ";beep 520;beep 780" }
-      else if pending_sound == "hurt" { commands = commands + ";beep 220;beep 165" }
-      else if pending_sound == "win" { commands = commands + ";beep 660;beep 880;beep 990;beep 1320" }
-      else if pending_sound == "lose" { commands = commands + ";beep 392;beep 330;beep 262" }
+      if pending_sound == "coin" { sound_seg = ";beep 880;beep 1320" }
+      else if pending_sound == "jump" { sound_seg = ";beep 520;beep 780" }
+      else if pending_sound == "hurt" { sound_seg = ";beep 220;beep 165" }
+      else if pending_sound == "win" { sound_seg = ";beep 660;beep 880;beep 990;beep 1320" }
+      else if pending_sound == "lose" { sound_seg = ";beep 392;beep 330;beep 262" }
     }
     pending_sound = ""
   }
-  show("draw:" + commands)
+  show("draw:{bg_text}{lift_seg}{gem_seg}{goblin_seg}{hero_seg}{burst_seg}{stress_seg};{hud_text}{scene_seg}{checkpoint_seg}{message_seg}{panel_seg}{sound_seg}")
 }
 function on_tap(label: Text) -> Unit {
-  if label == "consent-applied:allow" {
-    load_data()
-    show_panel = false
-    panel_dirty = true
-    # Automatic background save (1.16.0, Jason): consent
-    # once, then best/scores/settings save themselves;
-    # no panel covers the game and no manual save tap.
-    persist("Saves on - automatic")
-    draw()
-  } else if label == "consent-applied:deny" {
-    show_panel = false
-    panel_dirty = true
-    message = "Saves off"
-    draw()
-  } else if label == "data-deleted" {
-    data = game.save_data_new()
-    export_text = ""
-    apply_data()
-    show_panel = false
-    panel_dirty = true
-    message = "Your data is deleted"
-    draw()
+  # Frame first: the timer tap is the hot path and must
+  # not walk every rare label first. The last frame
+  # label is cached, so a repeated frame:<ms> skips the
+  # replace/parse. Held/drag taps next, rare taps last.
+  if label == frame_label or label == "frame" or starts_with(label, "frame:") {
+    if scene == "playing" {
+      change elapsed = frame_elapsed
+      if label != frame_label {
+        if label == "frame" {
+          elapsed = 16
+        } else {
+          match parse_int(replace(label, "frame:", "")) {
+            success(ms) => { elapsed = ms }
+            failure(problem) => { elapsed = 16 }
+          }
+        }
+        frame_label = label
+        frame_elapsed = elapsed
+      }
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      change total = accumulator + elapsed
+      change plan_steps = 0
+      if total >= 80 { plan_steps = 5 } else if total >= 64 { plan_steps = 4 } else if total >= 48 { plan_steps = 3 } else if total >= 32 { plan_steps = 2 } else if total >= 16 { plan_steps = 1 }
+      accumulator = total - plan_steps * 16
+      if accumulator >= 16 { accumulator = 0 }
+      if plan_steps > 0 {
+        # Step inlined in the frame loop: state locals
+        # live across the fixed steps in this frame and
+        # write back once, instead of a function call
+        # plus global copy/write-back per step. Global
+        # reads/writes walk the name buckets every time,
+        # locals are found at the top of the environment.
+        change t = tick
+        change face = facing
+        change jb = jump_buffer
+        change chk = checkpoint
+        change gob = goblin_x
+        change gob_v = goblin_vx
+        change hurt = hurt_cooldown
+        change sc = score
+        change lv = lives
+        change scene_local = scene
+        change sound_local = pending_sound
+        change lift = lift_x
+        change gr = grounded
+        change hvy = hero_vy
+        change hy = hero_y
+        change hx = hero_x
+        change steps = 0
+        while steps < plan_steps {
+          t = t + 1
+          define previous_x = hx
+          change move = drag_dir
+          if left_held { move = move - 1 }
+          if right_held { move = move + 1 }
+          if move < 0 - 1 { move = 0 - 1 }
+          if move > 1 { move = 1 }
+          if move < 0 { face = 0 - 1 }
+          if move > 0 { face = 1 }
+          # Moving platform (x 600..680 at y 300, ping-pong 1px/
+          # tick): riding carries the hero. Phase arithmetic
+          # inline — same numbers as game.platform_at(lift, tick).
+          # lift is cached for draw (1.12.0).
+          define phase_at = t % 160
+          change lift_phase = phase_at
+          if lift_phase > 80 { lift_phase = 160 - lift_phase }
+          lift = 600 + lift_phase
+          change lift_phase_before = lift_phase - 1
+          if phase_at == 0 { lift_phase_before = 1 } else if phase_at > 80 { lift_phase_before = lift_phase + 1 }
+          if gr and hx > 560 and hx < 840 and hy + 36 >= 299 and hy + 36 <= 301 and hx + 24 > 600 + lift_phase_before and hx < 720 + lift_phase_before {
+            hx = hx + lift_phase - lift_phase_before
+          }
+          hx = hx + move * 4
+          if hx < 0 { hx = 0 }
+          if hx > 1540 { hx = 1540 }
+          # Buffered jump (1.6.2): a quick Jump tap can press and
+          # release between frames while another finger holds
+          # Right; the press latches for 12 steps.
+          if jb > 0 and gr {
+            hvy = 0 - 13
+            gr = false
+            jb = 0
+            sound_local = "jump"
+          } else if jb > 0 {
+            jb = jb - 1
+          }
+          define previous_feet = hy + 36
+          hvy = hvy + 1
+          if hvy > 12 { hvy = 12 }
+          hy = hy + hvy
+          gr = false
+          if hvy >= 0 {
+            # Static platforms (360,330,120) (900,330,140)
+            # (1180,290,140): one-way landing, inline. Only the
+            # platform in the hero's zone can be landed on.
+            if hx < 560 {
+              if previous_feet <= 330 and hy + 36 >= 330 and hx + 24 > 360 and hx < 480 {
+                hy = 294
+                hvy = 0
+                gr = true
+              }
+            } else if hx < 1100 {
+              if previous_feet <= 330 and hy + 36 >= 330 and hx + 24 > 900 and hx < 1040 {
+                hy = 294
+                hvy = 0
+                gr = true
+              }
+            } else if previous_feet <= 290 and hy + 36 >= 290 and hx + 24 > 1180 and hx < 1320 {
+              hy = 254
+              hvy = 0
+              gr = true
+            }
+          }
+          # Slope hill x 180..420, top 400 up to 376 and back:
+          # snap onto the surface, only while over the hill.
+          if hvy >= 0 and hx + 12 >= 180 and hx + 12 <= 420 {
+            change hill_top = 400
+            if hx + 12 <= 300 {
+              define scaled = (0 - 24) * (hx + 12 - 180)
+              hill_top = 400 + Int((scaled - scaled % 120) / 120)
+            } else {
+              define scaled = 24 * (hx + 12 - 300)
+              hill_top = 376 + Int((scaled - scaled % 120) / 120)
+            }
+            if hy + 36 >= hill_top and hy + 36 <= hill_top + 16 {
+              hy = hill_top - 36
+              hvy = 0
+              gr = true
+            }
+          }
+          # Moving platform landing, only near the lift.
+          if hvy >= 0 and not gr and hx > 560 and hx < 840 {
+            if previous_feet <= 300 and hy + 36 >= 300 and hx + 24 > lift and hx < lift + 120 {
+              hy = 264
+              hvy = 0
+              gr = true
+            }
+          }
+          if hy >= 364 {
+            hy = 364
+            hvy = 0
+            gr = true
+          }
+          # Checkpoint trigger at x 500, one-shot, only near it.
+          if not chk and hx > 440 and hx < 580 {
+            if previous_x + 24 <= 500 and hx + 24 > 500 {
+              chk = true
+              sound_local = "coin"
+              add_burst(hx + 12, hy, 12, "green", t)
+            }
+          }
+          gob = gob + gob_v
+          if gob > 940 and gob_v > 0 { gob_v = 0 - gob_v }
+          if gob < 780 and gob_v < 0 { gob_v = 0 - gob_v }
+          if hurt > 0 { hurt = hurt - 1 }
+          # Gems unrolled (1.12.0): fixed places, scalar
+          # flags, only the gem in the hero's zone checked.
+          if hx < 320 {
+            if gem0 and hx + 24 > 292 and hx < 308 and hy + 36 > 340 and hy < 356 {
+              gem0 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          } else if hx < 580 {
+            if gem1 and hx + 24 > 560 and hx < 576 and hy + 36 > 286 and hy < 302 {
+              gem1 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          } else if hx < 720 {
+            if gem2 and hx + 24 > 700 and hx < 716 and hy + 36 > 356 and hy < 372 {
+              gem2 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          } else if hx < 1000 {
+            if gem3 and hx + 24 > 980 and hx < 996 and hy + 36 > 316 and hy < 332 {
+              gem3 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          } else if hx < 1240 {
+            if gem4 and hx + 24 > 1220 and hx < 1236 and hy + 36 > 246 and hy < 262 {
+              gem4 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          } else {
+            if gem5 and hx + 24 > 1400 and hx < 1416 and hy + 36 > 356 and hy < 372 {
+              gem5 = false; sc = sc + 10; hud_dirty = true; sound_local = "coin"; add_burst(hx + 12, hy + 12, 10, "yellow", t)
+            }
+          }
+          if hurt == 0 and hx > 740 and hx < 970 and hx + 24 > gob and hx < gob + 28 and hy + 36 > 368 and hy < 400 {
+            lv = lv - 1
+            hud_dirty = true
+            hurt = 90
+            hvy = 0 - 8
+            gr = false
+            sound_local = "hurt"
+            add_burst(hx + 12, hy + 12, 12, "red", t)
+            if lv <= 0 {
+              scene_local = "over"
+              sound_local = "lose"
+              score = sc; lives = lv; scene = scene_local; pending_sound = sound_local
+              fold_score()
+              persist("Game over - score saved")
+              show_panel = true
+            }
+          }
+          if hx >= 1480 and scene_local == "playing" {
+            scene_local = "won"
+            sound_local = "win"
+            add_burst(hx + 12, hy, 24, "yellow", t)
+            score = sc; lives = lv; scene = scene_local; pending_sound = sound_local
+            fold_score()
+            persist("Banner reached - score saved")
+            show_panel = true
+          }
+          if sc > best_cached {
+            data = game.SaveData { best: sc, sound: data.sound, name_code: data.name_code, top: data.top }
+            best_cached = sc
+            hud_dirty = true
+            autosave_pending = true
+          }
+          if t % 240 == 0 { score = sc; flush_autosave() }
+          steps = steps + 1
+          if scene_local != "playing" { accumulator = 0; steps = plan_steps }
+        }
+        tick = t
+        hero_x = hx
+        hero_y = hy
+        hero_vy = hvy
+        facing = face
+        grounded = gr
+        jump_buffer = jb
+        lift_x = lift
+        checkpoint = chk
+        goblin_x = gob
+        goblin_vx = gob_v
+        hurt_cooldown = hurt
+        score = sc
+        lives = lv
+        scene = scene_local
+        pending_sound = sound_local
+        change cam = hx + 12 - 180
+        if cam < 0 { cam = 0 }
+        if cam > 1240 { cam = 1240 }
+        camera = cam
+      }
+      draw()
+    }
+    # Outside play a frame changes nothing: the canvas
+    # already shows this exact draw, so do not rebuild
+    # it every timer tick (title/paused/game over).
+  } else if label == "down:left" or label == "left" {
+    left_held = true
+  } else if label == "up:left" {
+    left_held = false
+  } else if label == "down:right" or label == "right" {
+    right_held = true
+  } else if label == "up:right" {
+    right_held = false
+  } else if label == "down:jump" or label == "jump" {
+    jump_held = true
+    jump_buffer = 12
+  } else if label == "up:jump" {
+    jump_held = false
+  } else if starts_with(label, "drag:") {
+    match parse_int(replace(label, "drag:", "")) {
+      success(x) => {
+        if x < 150 { drag_dir = 0 - 1 } else if x > 210 { drag_dir = 1 } else { drag_dir = 0 }
+      }
+      failure(problem) => { }
+    }
+  } else if label == "up:drag" {
+    drag_dir = 0
   } else if label == "start" {
     if scene == "over" or scene == "won" or scene == "title" { reset_game() }
     scene = "playing"
@@ -568,53 +726,27 @@ function on_tap(label: Text) -> Unit {
       failure(problem) => { message = problem }
     }
     draw()
-  } else if label == "down:left" or label == "left" {
-    left_held = true
-  } else if label == "up:left" {
-    left_held = false
-  } else if label == "down:right" or label == "right" {
-    right_held = true
-  } else if label == "up:right" {
-    right_held = false
-  } else if label == "down:jump" or label == "jump" {
-    jump_held = true
-    jump_buffer = 12
-  } else if label == "up:jump" {
-    jump_held = false
-  } else if starts_with(label, "drag:") {
-    match parse_int(replace(label, "drag:", "")) {
-      success(x) => {
-        if x < 150 { drag_dir = 0 - 1 } else if x > 210 { drag_dir = 1 } else { drag_dir = 0 }
-      }
-      failure(problem) => { }
-    }
-  } else if label == "up:drag" {
-    drag_dir = 0
-  } else if label == "frame" or starts_with(label, "frame:") {
-    change elapsed = 16
-    if starts_with(label, "frame:") {
-      match parse_int(replace(label, "frame:", "")) {
-        success(ms) => { elapsed = ms }
-        failure(problem) => { elapsed = 16 }
-      }
-    }
-    if scene == "playing" {
-      # Inline game.steps_for (1.12.0): same plan, no
-      # record built on every frame.
-      if elapsed < 0 { elapsed = 0 }
-      if elapsed > 100 { elapsed = 100 }
-      change total = accumulator + elapsed
-      change plan_steps = Int((total - total % 16) / 16)
-      if plan_steps > 5 { plan_steps = 5 }
-      accumulator = total - plan_steps * 16
-      if accumulator >= 16 { accumulator = 0 }
-      change steps = 0
-      while steps < plan_steps {
-        step()
-        steps = steps + 1
-        if scene != "playing" { accumulator = 0; steps = plan_steps }
-      }
-    }
+  } else if label == "consent-applied:allow" {
+    load_data()
+    show_panel = false
+    panel_dirty = true
+    # Automatic background save (1.16.0, Jason): consent
+    # once, then best/scores/settings save themselves;
+    # no panel covers the game and no manual save tap.
+    persist("Saves on - automatic")
+    draw()
+  } else if label == "consent-applied:deny" {
+    show_panel = false
+    panel_dirty = true
+    message = "Saves off"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = false
+    panel_dirty = true
+    message = "Your data is deleted"
     draw()
   } else {
     draw()
