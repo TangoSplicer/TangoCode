@@ -2601,18 +2601,18 @@ mod tests {
                 assert!((0..=360).contains(&cx), "frame {frame} cx {cx}: {script}");
                 assert!((0..=480).contains(&cy), "frame {frame} cy {cy}: {script}");
                 let radius: i64 = nums.next().unwrap_or("0").parse().unwrap_or(999);
-                // Jason 1 Jan: balls went through the top
+                // Jason 1-2 Jan: screenshot yellow sphere half above top;
                 // line; whole circle inside arena border.
                 assert!(
-                    cy - radius >= 70,
+                    cy - radius >= 74,
                     "frame {frame} top {}: {script}",
                     cy - radius
                 );
                 assert!(
-                    cx - radius >= 4 && cx + radius <= 356,
+                    cx - radius >= 8 && cx + radius <= 352,
                     "frame {frame} side {cx}+/-{radius}"
                 );
-                assert!(cy + radius <= 410, "frame {frame} bottom {}", cy + radius);
+                assert!(cy + radius <= 406, "frame {frame} bottom {}", cy + radius);
             }
         }
         assert!(
