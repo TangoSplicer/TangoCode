@@ -12,6 +12,15 @@ use stdlib game
 # rebuilt when they change, never per frame. Best/top/
 # sound/name save in slot 1 in wordfall's own save folder;
 # denied consent is a failure value, never fatal.
+# FPS pass (Jason: movement/drop slight FPS drop):
+# catch sparks are two burst slots drawn from age
+# (same sparks, no 64-slot particle scan or list
+# writes on any step or frame), stress letters are a
+# function of tick (same 48 letters), the letter fall
+# uses a remainder instead of Decimal division, the
+# word/HUD segments are cached, tap dispatch checks
+# frame first, and a frame tap outside play does not
+# redraw an identical canvas.
 change scene = "title"
 change score = 0
 change lives = 3
@@ -27,24 +36,29 @@ change spawn_count = 0
 change letter = "C"
 change letter_x = 160
 change letter_y = 64
-change letter_y_sub = 6400
+change letter_rem = 0
 change letter_vy_sub = 60
 change message = "Catch the next letter"
 change pending_sound = ""
-# Flat particle ring (1.17.0 catch-FPS fix, Jason):
-# fixed 64 slots written in place, no record rebuild
-# or list append on the catch frame or any step.
-change part_x: List<Int> = []
-change part_y: List<Int> = []
-change part_vx: List<Int> = []
-change part_vy: List<Int> = []
-change part_life: List<Int> = []
-change part_colour: List<Text> = []
-change part_next = 0
+# Burst slots: a burst is origin + tick + count +
+# colour; each spark's place follows from its age
+# (x + vx*age, y + vy*age + age*(age-1)/2 from the
+# fall table), exactly where the stepped sparks were.
+change burst_x: List<Int> = [0, 0]
+change burst_y: List<Int> = [0, 0]
+change burst_tick: List<Int> = [0, 0]
+change burst_count: List<Int> = [0, 0]
+change burst_colour: List<Text> = ["white", "white"]
+change burst_next = 0
+define fall_table: List<Int> = [0, 0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66, 78, 91, 105, 120, 136, 153, 171, 190, 210, 231, 253, 276, 300, 325, 351, 378, 406]
 change stress_on = false
 change stress_x: List<Int> = []
-change stress_y: List<Int> = []
+change stress_base_y: List<Int> = []
 change stress_vy: List<Int> = []
+change stress_letter: List<Text> = []
+change top_text = ""
+change frame_label = "frame:16"
+change frame_elapsed = 16
 define words: List<Text> = ["CAT", "GEM", "KNIGHT", "BANNER", "EMBER", "QUEST"]
 define decoys: List<Text> = ["X", "Z", "Q", "J", "V", "Y"]
 # Cached word state (1.11.0 speed pass).
@@ -55,9 +69,9 @@ change spelled_text = "_"
 change speed_cached = 0
 change fall_cap_cached = 140
 change hud_text = ""
-change hud_score = 0 - 1
-change hud_lives = 0 - 1
-change hud_best = 0 - 1
+change hud_dirty = true
+change best_cached = 0
+change burst_until = 0
 change letters_for = 0 - 1
 # Save-store layers.
 change data = game.save_data_new()
@@ -77,14 +91,15 @@ function refresh_word() -> Unit {
     letters_for = word_index % 6
     word_letters = split(word_text, "")
   }
-  if letter_index < length(word_letters) {
+  define letter_total = length(word_letters)
+  if letter_index < letter_total {
     needed_text = word_letters[letter_index]
   } else {
     needed_text = "?"
   }
   change out = ""
   change i = 0
-  while i < letter_index and i < length(word_letters) {
+  while i < letter_index and i < letter_total {
     out = out + word_letters[i]
     i = i + 1
   }
@@ -92,12 +107,14 @@ function refresh_word() -> Unit {
   speed_cached = word_index
   if speed_cached > 5 { speed_cached = 5 }
   fall_cap_cached = 140 + speed_cached * 25
+  top_text = "text 10 92 white Word {word_text};text 10 118 yellow Spelled {spelled_text};text 170 92 white Next {needed_text} Speed {speed_cached + 1}"
 }
 function apply_data() -> Unit {
   player_name = game.save_data_name(data)
   sound_on = data.sound != 0
   panel_dirty = true
-  hud_best = 0 - 1
+  best_cached = data.best
+  hud_dirty = true
 }
 function load_data() -> Unit {
   match game.load_save_data(1) {
@@ -135,50 +152,20 @@ function fold_score() -> Unit {
   change best = data.best
   if score > best { best = score }
   data = game.SaveData { best: best, sound: data.sound, name_code: data.name_code, top: game.top_scores(data.top, score) }
+  best_cached = best
+  hud_dirty = true
 }
 load_data()
 refresh_word()
-# Inline burst (1.12.0 speed pass): same sparks as
-# game.burst + game.particles_add, appended straight to
-# the held list with no intermediate list or calls on
-# the catch frame. Skipped when the list is already
-# full of sparks, so it can never grow without bound.
-function init_particles() -> Unit {
-  if length(part_x) > 0 { return }
-  change i = 0
-  while i < 64 {
-    part_x = append(part_x, 0); part_y = append(part_y, 0)
-    part_vx = append(part_vx, 0); part_vy = append(part_vy, 0)
-    part_life = append(part_life, 0); part_colour = append(part_colour, "white")
-    i = i + 1
-  }
-}
-init_particles()
 function add_burst(x: Int, y: Int, count: Int, colour: Text) -> Unit {
-  change i = 0
-  while i < count {
-    define slot = part_next
-    part_next = part_next + 1
-    if part_next >= 64 { part_next = 0 }
-    part_x[slot] = x; part_y[slot] = y
-    part_vx[slot] = (i * 37) % 11 - 5
-    part_vy[slot] = (i * 53) % 9 - 7
-    part_life[slot] = 14 + (i * 7) % 16
-    part_colour[slot] = colour
-    i = i + 1
-  }
-}
-function step_particles() -> Unit {
-  change i = 0
-  while i < 64 {
-    if part_life[i] > 0 {
-      part_life[i] = part_life[i] - 1
-      part_x[i] = part_x[i] + part_vx[i]
-      part_y[i] = part_y[i] + part_vy[i]
-      part_vy[i] = part_vy[i] + 1
-    }
-    i = i + 1
-  }
+  define slot = burst_next
+  burst_next = 1 - burst_next
+  burst_x[slot] = x
+  burst_y[slot] = y
+  burst_tick[slot] = tick
+  if tick + 30 > burst_until { burst_until = tick + 30 }
+  burst_count[slot] = count
+  burst_colour[slot] = colour
 }
 function toggle_stress() -> Unit {
   stress_on = not stress_on
@@ -186,21 +173,13 @@ function toggle_stress() -> Unit {
     change i = 0
     while i < 48 {
       stress_x = append(stress_x, 16 + (i * 61) % 320)
-      stress_y = append(stress_y, 80 + (i * 43) % 320)
+      stress_base_y = append(stress_base_y, 80 + (i * 43) % 320 - 76)
       stress_vy = append(stress_vy, 1 + i % 4)
+      stress_letter = append(stress_letter, decoys[i % 6])
       i = i + 1
     }
   }
   if stress_on { message = "Stress on: 48 extra letters" } else { message = "Stress off" }
-}
-function step_stress() -> Unit {
-  if not stress_on { return }
-  change i = 0
-  while i < length(stress_x) {
-    stress_y[i] = stress_y[i] + stress_vy[i]
-    if stress_y[i] > 420 { stress_y[i] = 76 }
-    i = i + 1
-  }
 }
 function spawn_letter() -> Unit {
   spawn_count = spawn_count + 1
@@ -214,7 +193,7 @@ function spawn_letter() -> Unit {
   }
   letter_x = 30 + (spawn_count * 67) % 290
   letter_y = 64
-  letter_y_sub = 6400
+  letter_rem = 0
   # Sub-pixel fall (1.10.2): 0.60px/step rising gently;
   # cap grows per word done, HUD Speed 1-6.
   letter_vy_sub = 60 + speed_cached * 10
@@ -230,15 +209,17 @@ function reset_game() -> Unit {
   word_index = 0
   letter_index = 0
   spawn_count = 0
-  part_next = 0
-  change clear_i = 0
-  while clear_i < 64 { part_life[clear_i] = 0; clear_i = clear_i + 1 }
+  burst_next = 0
+  burst_count = [0, 0]
+  burst_until = 0
+  hud_dirty = true
   message = "Catch the next letter"
   refresh_word()
   spawn_letter()
 }
 function lose_life(why: Text) -> Unit {
   lives = lives - 1
+  hud_dirty = true
   message = why
   pending_sound = "hurt"
   add_burst(basket_x + 30, 420, 6, "red")
@@ -258,6 +239,7 @@ function lose_life(why: Text) -> Unit {
 function catch_letter() -> Unit {
   if letter == needed_text {
     score = score + 10
+    hud_dirty = true
     letter_index = letter_index + 1
     pending_sound = "coin"
     add_burst(basket_x + 30, 410, 8, "yellow")
@@ -273,8 +255,10 @@ function catch_letter() -> Unit {
       # in the saved data moves mid-run, and consent
       # changes restart the session, so a skipped write
       # here can never lose a best the file has not got.
-      if score > data.best {
+      if score > best_cached {
         data = game.SaveData { best: score, sound: data.sound, name_code: data.name_code, top: data.top }
+        best_cached = score
+        hud_dirty = true
         autosave_pending = true
       }
     } else {
@@ -285,56 +269,6 @@ function catch_letter() -> Unit {
   } else {
     lose_life("Wrong letter {letter}")
   }
-}
-function step() -> Unit {
-  tick = tick + 1
-  step_particles()
-  step_stress()
-  change move = 0
-  if left_held { move = move - 1 }
-  if right_held { move = move + 1 }
-  basket_x = basket_x + move * 6
-  if drag_x >= 0 { basket_x = drag_x - 30 }
-  if basket_x < 0 { basket_x = 0 }
-  if basket_x > 300 { basket_x = 300 }
-  letter_vy_sub = letter_vy_sub + 2
-  if letter_vy_sub > fall_cap_cached { letter_vy_sub = fall_cap_cached }
-  letter_y_sub = letter_y_sub + letter_vy_sub
-  letter_y = Int((letter_y_sub - letter_y_sub % 100) / 100)
-  if letter_y >= 408 {
-    if letter_x + 14 > basket_x and letter_x < basket_x + 60 {
-      catch_letter()
-    } else if letter == needed_text {
-      lose_life("Missed {letter}")
-    } else {
-      message = "Decoy dodged"
-      score = score + 2
-      spawn_letter()
-    }
-  }
-}
-function hud() -> Text {
-  if hud_score != score or hud_lives != lives or hud_best != data.best {
-    hud_score = score
-    hud_lives = lives
-    hud_best = data.best
-    change out = "text 10 25 white Score {score} Lives {lives}"
-    if data.best > 0 { out = out + ";text 10 48 white Best {data.best}" }
-    # Whole pixels only: lives * 100 / 3 is Decimal
-    # (66.66...), which made the whole draw line invalid
-    # after the first miss and froze the canvas (1.11.0).
-    change filled = lives * 33
-    if filled < 0 { filled = 0 }
-    if filled > 100 { filled = 100 }
-    out = out + ";rect 10 58 100 8 gray"
-    if filled > 0 {
-      change colour = "green"
-      if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
-      out = out + ";rect 10 58 {filled} 8 {colour}"
-    }
-    hud_text = out
-  }
-  hud_text
 }
 function panel() -> Text {
   if panel_dirty {
@@ -360,78 +294,198 @@ function panel() -> Text {
 define menu_text = "rect 60 150 240 122 black;text 72 174 white Wordfall;text 72 202 yellow > Start;text 72 228 gray   Catch letters;text 72 254 gray   Spell words"
 define dialog_text = "rect 20 300 320 108 black;text 32 324 yellow Elder;text 32 350 white Move the basket. Catch only;text 32 372 white the next letter.;text 32 396 yellow > Go"
 function draw() -> Unit {
-  # One interpolated string per segment (1.12.0): the
-  # draw line is byte-identical, built with far fewer
-  # concatenations on every frame.
-  define hud_now = hud()
-  change commands = "clear blue;circle 316 52 22 yellow;{hud_now};text 10 92 white Word {word_text};text 10 118 yellow Spelled {spelled_text};text 170 92 white Next {needed_text} Speed {speed_cached + 1}"
+  # Cached HUD + word segments, burst/stress segments
+  # from tick, one interpolated draw line. Command
+  # order is the same as before.
+  if hud_dirty {
+    hud_dirty = false
+    change out = "text 10 25 white Score {score} Lives {lives}"
+    if best_cached > 0 { out = out + ";text 10 48 white Best {best_cached}" }
+    # Whole pixels only: lives * 100 / 3 is Decimal
+    # (66.66...), which made the whole draw line invalid
+    # after the first miss and froze the canvas (1.11.0).
+    change filled = lives * 33
+    if filled < 0 { filled = 0 }
+    if filled > 100 { filled = 100 }
+    out = out + ";rect 10 58 100 8 gray"
+    if filled > 0 {
+      change colour = "green"
+      if filled <= 25 { colour = "red" } else if filled <= 50 { colour = "orange" }
+      out = out + ";rect 10 58 {filled} 8 {colour}"
+    }
+    hud_text = out
+  }
+  change main_seg = ""
   if scene == "title" {
-    commands = commands + ";{menu_text};{dialog_text};text 10 470 white {message}"
+    main_seg = ";{menu_text};{dialog_text};text 10 470 white {message}"
   } else {
-    commands = commands + ";rect {letter_x} {letter_y} 28 28 orange;text {letter_x + 8} {letter_y + 20} black {letter};rect {basket_x} 428 60 12 gray;rect {basket_x + 6} 416 8 14 gray;rect {basket_x + 46} 416 8 14 gray;rect 0 444 360 36 green;text 10 470 white {message}"
+    change scene_seg = ""
     if scene == "paused" {
-      commands = commands + ";text 140 240 white Paused"
+      scene_seg = ";text 140 240 white Paused"
     } else if scene == "over" {
-      commands = commands + ";text 105 240 white Game Over"
-      commands = commands + ";text 90 268 white Tap Start again"
+      scene_seg = ";text 105 240 white Game Over;text 90 268 white Tap Start again"
     }
+    main_seg = ";rect {letter_x} {letter_y} 28 28 orange;text {letter_x + 8} {letter_y + 20} black {letter};rect {basket_x} 428 60 12 gray;rect {basket_x + 6} 416 8 14 gray;rect {basket_x + 46} 416 8 14 gray;rect 0 444 360 36 green;text 10 470 white {message}{scene_seg}"
   }
-  if show_panel {
-    commands = commands + ";" + panel()
-  }
-  change spark_i = 0
-  while spark_i < 64 {
-    if part_life[spark_i] > 0 {
-      change radius = 1
-      if part_life[spark_i] >= 24 { radius = 5 } else if part_life[spark_i] >= 16 { radius = 4 } else if part_life[spark_i] >= 10 { radius = 3 } else if part_life[spark_i] >= 5 { radius = 2 }
-      commands = commands + ";circle {part_x[spark_i]} {part_y[spark_i]} {radius} {part_colour[spark_i]}"
+  change panel_seg = ""
+  if show_panel { panel_seg = ";" + panel() }
+  change burst_seg = ""
+  change slot = 0
+  while slot < 2 and tick < burst_until {
+    define age = tick - burst_tick[slot]
+    if burst_count[slot] > 0 and age >= 0 and age < 30 {
+      define origin_x = burst_x[slot]
+      define origin_y = burst_y[slot]
+      define colour = burst_colour[slot]
+      define fall = fall_table[age]
+      change i = 0
+      while i < burst_count[slot] {
+        define life = 14 + (i * 7) % 16 - age
+        if life > 0 {
+          change radius = 1
+          if life >= 24 { radius = 5 } else if life >= 16 { radius = 4 } else if life >= 10 { radius = 3 } else if life >= 5 { radius = 2 }
+          burst_seg = burst_seg + ";circle {origin_x + ((i * 37) % 11 - 5) * age} {origin_y + ((i * 53) % 9 - 7) * age + fall} {radius} {colour}"
+        }
+        i = i + 1
+      }
     }
-    spark_i = spark_i + 1
+    slot = slot + 1
   }
+  change stress_seg = ""
   if stress_on {
+    define t = tick
     change si = 0
-    while si < length(stress_x) {
-      commands = commands + ";rect {stress_x[si]} {stress_y[si]} 20 20 orange;text {stress_x[si] + 5} {stress_y[si] + 15} black {decoys[si % 6]}"
-      si = si + 1
+    while si < 48 {
+      define sy0 = 76 + (stress_base_y[si] + stress_vy[si] * t) % 345
+      define sy1 = 76 + (stress_base_y[si + 1] + stress_vy[si + 1] * t) % 345
+      define sy2 = 76 + (stress_base_y[si + 2] + stress_vy[si + 2] * t) % 345
+      define sy3 = 76 + (stress_base_y[si + 3] + stress_vy[si + 3] * t) % 345
+      stress_seg = stress_seg + ";rect {stress_x[si]} {sy0} 20 20 orange;text {stress_x[si] + 5} {sy0 + 15} black {stress_letter[si]};rect {stress_x[si + 1]} {sy1} 20 20 orange;text {stress_x[si + 1] + 5} {sy1 + 15} black {stress_letter[si + 1]};rect {stress_x[si + 2]} {sy2} 20 20 orange;text {stress_x[si + 2] + 5} {sy2 + 15} black {stress_letter[si + 2]};rect {stress_x[si + 3]} {sy3} 20 20 orange;text {stress_x[si + 3] + 5} {sy3 + 15} black {stress_letter[si + 3]}"
+      si = si + 4
     }
-    commands = commands + ";text 240 24 yellow Stress 48"
+    stress_seg = stress_seg + ";text 240 24 yellow Stress 48"
   }
+  change sound_seg = ""
   if pending_sound != "" {
     # Inline tones (1.12.0): the exact game.sound_effect
     # strings, no call on the catch/win frame.
     if sound_on {
-      if pending_sound == "coin" { commands = commands + ";beep 880;beep 1320" }
-      else if pending_sound == "win" { commands = commands + ";beep 660;beep 880;beep 990;beep 1320" }
-      else if pending_sound == "hurt" { commands = commands + ";beep 220;beep 165" }
-      else if pending_sound == "lose" { commands = commands + ";beep 392;beep 330;beep 262" }
+      if pending_sound == "coin" { sound_seg = ";beep 880;beep 1320" }
+      else if pending_sound == "win" { sound_seg = ";beep 660;beep 880;beep 990;beep 1320" }
+      else if pending_sound == "hurt" { sound_seg = ";beep 220;beep 165" }
+      else if pending_sound == "lose" { sound_seg = ";beep 392;beep 330;beep 262" }
     }
     pending_sound = ""
   }
-  show("draw:" + commands)
+  show("draw:clear blue;circle 316 52 22 yellow;{hud_text};{top_text}{main_seg}{panel_seg}{burst_seg}{stress_seg}{sound_seg}")
 }
 function on_tap(label: Text) -> Unit {
-  if label == "consent-applied:allow" {
-    load_data()
-    show_panel = false
-    panel_dirty = true
-    # Automatic background save (1.16.0, Jason): consent
-    # once, then best/scores/settings save themselves;
-    # no panel covers the game and no manual save tap.
-    persist("Saves on - automatic")
+  # Frame first: the timer tap is the hot path and must
+  # not walk every rare label first. The last frame
+  # label is cached, so a repeated frame:<ms> skips the
+  # replace/parse. Held/drag taps next, rare taps last.
+  if label == frame_label or label == "frame" or starts_with(label, "frame:") {
+    if scene == "playing" {
+      change elapsed = frame_elapsed
+      if label != frame_label {
+        if label == "frame" {
+          elapsed = 16
+        } else {
+          match parse_int(replace(label, "frame:", "")) {
+            success(ms) => { elapsed = ms }
+            failure(problem) => { elapsed = 16 }
+          }
+        }
+        frame_label = label
+        frame_elapsed = elapsed
+      }
+      if elapsed < 0 { elapsed = 0 }
+      if elapsed > 100 { elapsed = 100 }
+      change total = accumulator + elapsed
+      change plan_steps = 0
+      if total >= 80 { plan_steps = 5 } else if total >= 64 { plan_steps = 4 } else if total >= 48 { plan_steps = 3 } else if total >= 32 { plan_steps = 2 } else if total >= 16 { plan_steps = 1 }
+      accumulator = total - plan_steps * 16
+      if accumulator >= 16 { accumulator = 0 }
+      if plan_steps > 0 {
+        # Step inlined in the frame loop: basket/letter
+        # locals live across the fixed steps in this
+        # frame and write back once.
+        change bx = basket_x
+        change vy_sub = letter_vy_sub
+        change rem = letter_rem
+        change ly = letter_y
+        change steps = 0
+        while steps < plan_steps {
+          tick = tick + 1
+          if left_held { bx = bx - 6 }
+          if right_held { bx = bx + 6 }
+          if drag_x >= 0 { bx = drag_x - 30 }
+          if bx < 0 { bx = 0 }
+          if bx > 300 { bx = 300 }
+          vy_sub = vy_sub + 2
+          if vy_sub > fall_cap_cached { vy_sub = fall_cap_cached }
+          # Sub-pixel fall by remainder: letter_y is the whole
+          # pixels, letter_rem the hundredths carried over.
+          rem = rem + vy_sub
+          while rem >= 100 {
+            rem = rem - 100
+            ly = ly + 1
+          }
+          if ly >= 408 {
+            # Catch/miss helpers read globals; sync, then
+            # reload the letter locals they respawned.
+            basket_x = bx
+            letter_y = ly
+            letter_rem = rem
+            letter_vy_sub = vy_sub
+            if letter_x + 14 > bx and letter_x < bx + 60 {
+              catch_letter()
+            } else if letter == needed_text {
+              lose_life("Missed {letter}")
+            } else {
+              message = "Decoy dodged"
+              score = score + 2
+              hud_dirty = true
+              spawn_letter()
+            }
+            ly = letter_y
+            rem = letter_rem
+            vy_sub = letter_vy_sub
+          }
+          steps = steps + 1
+          if scene != "playing" { accumulator = 0; steps = plan_steps }
+        }
+        basket_x = bx
+        letter_y = ly
+        letter_rem = rem
+        letter_vy_sub = vy_sub
+      }
+      if tick % 240 == 0 { flush_autosave() }
+      draw()
+    }
+    # Outside play a frame changes nothing: the canvas
+    # already shows this exact draw, so do not rebuild
+    # it every timer tick (title/paused/game over).
+  } else if label == "down:left" or label == "left" {
+    left_held = true
+  } else if label == "up:left" {
+    left_held = false
+  } else if label == "down:right" or label == "right" {
+    right_held = true
+  } else if label == "up:right" {
+    right_held = false
+  } else if label == "down:jump" or label == "jump" {
+    if letter_x + 14 < basket_x + 30 { basket_x = basket_x - 24 } else { basket_x = basket_x + 24 }
+    if basket_x < 0 { basket_x = 0 }
+    if basket_x > 300 { basket_x = 300 }
     draw()
-  } else if label == "consent-applied:deny" {
-    show_panel = false
-    panel_dirty = true
-    message = "Saves off"
-    draw()
-  } else if label == "data-deleted" {
-    data = game.save_data_new()
-    export_text = ""
-    apply_data()
-    show_panel = false
-    panel_dirty = true
-    message = "Your data is deleted"
-    draw()
+  } else if starts_with(label, "drag:") {
+    match parse_int(replace(label, "drag:", "")) {
+      success(x) => { drag_x = x }
+      failure(problem) => { }
+    }
+  } else if label == "up:drag" {
+    drag_x = 0 - 1
   } else if label == "start" {
     if scene == "over" or scene == "title" { reset_game() }
     scene = "playing"
@@ -482,52 +536,27 @@ function on_tap(label: Text) -> Unit {
       failure(problem) => { message = problem }
     }
     draw()
-  } else if label == "down:left" or label == "left" {
-    left_held = true
-  } else if label == "up:left" {
-    left_held = false
-  } else if label == "down:right" or label == "right" {
-    right_held = true
-  } else if label == "up:right" {
-    right_held = false
-  } else if label == "down:jump" or label == "jump" {
-    if letter_x + 14 < basket_x + 30 { basket_x = basket_x - 24 } else { basket_x = basket_x + 24 }
-    if basket_x < 0 { basket_x = 0 }
-    if basket_x > 300 { basket_x = 300 }
+  } else if label == "consent-applied:allow" {
+    load_data()
+    show_panel = false
+    panel_dirty = true
+    # Automatic background save (1.16.0, Jason): consent
+    # once, then best/scores/settings save themselves;
+    # no panel covers the game and no manual save tap.
+    persist("Saves on - automatic")
     draw()
-  } else if starts_with(label, "drag:") {
-    match parse_int(replace(label, "drag:", "")) {
-      success(x) => { drag_x = x }
-      failure(problem) => { }
-    }
-  } else if label == "up:drag" {
-    drag_x = 0 - 1
-  } else if label == "frame" or starts_with(label, "frame:") {
-    change elapsed = 16
-    if starts_with(label, "frame:") {
-      match parse_int(replace(label, "frame:", "")) {
-        success(ms) => { elapsed = ms }
-        failure(problem) => { elapsed = 16 }
-      }
-    }
-    if scene == "playing" {
-      # Inline game.steps_for (1.12.0): same plan, no
-      # record built on every frame.
-      if elapsed < 0 { elapsed = 0 }
-      if elapsed > 100 { elapsed = 100 }
-      change total = accumulator + elapsed
-      change plan_steps = Int((total - total % 16) / 16)
-      if plan_steps > 5 { plan_steps = 5 }
-      accumulator = total - plan_steps * 16
-      if accumulator >= 16 { accumulator = 0 }
-      change steps = 0
-      while steps < plan_steps {
-        step()
-        steps = steps + 1
-        if scene != "playing" { accumulator = 0; steps = plan_steps }
-      }
-      if tick % 240 == 0 { flush_autosave() }
-    }
+  } else if label == "consent-applied:deny" {
+    show_panel = false
+    panel_dirty = true
+    message = "Saves off"
+    draw()
+  } else if label == "data-deleted" {
+    data = game.save_data_new()
+    export_text = ""
+    apply_data()
+    show_panel = false
+    panel_dirty = true
+    message = "Your data is deleted"
     draw()
   } else {
     draw()
