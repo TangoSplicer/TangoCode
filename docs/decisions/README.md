@@ -49,3 +49,4 @@ Index generated from filenames; each ADR is the record.
 - [0045 automatic saves fps phase6-9 foundations](0045-automatic-saves-fps-phase6-9-foundations.md) (1.16.0, local)
 - [0046 stress top boundary bytecode blocks](0046-stress-top-boundary-bytecode-blocks.md) (1.17.0, local)
 - [0047 single source spine dedupe](0047-single-source-spine-dedupe.md) (1.18.0, local)
+- [0048 orbitfall whole circle fps bytecode fuller](0048-orbitfall-whole-circle-fps-bytecode-fuller.md) (1.19.0, local)
