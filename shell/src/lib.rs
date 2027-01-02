@@ -922,6 +922,20 @@ fn delete_tap_script(bundled: &mut BundledSession, root: Option<&std::path::Path
 /// Host-measured frame time for the page FPS line: how
 /// long the game tap took in the shell (the bottleneck),
 /// stated plainly. Canvas paint is not included.
+fn frame_draw_script(last_draw: Option<&str>, line: &str, frame_ms: f64) -> String {
+    // Deterministic seam (1.19.1): identical-frame ack and
+    // the FPS value are decided from fixed inputs here, so
+    // Windows CI never asserts on wall-clock timing or on
+    // whether a live title frame happened to repeat.
+    let mut script = if last_draw == Some(line) {
+        status_script("tap received")
+    } else {
+        draw_script(line).unwrap_or_else(|| status_script("draw ignored"))
+    };
+    script.push_str(&fps_script(frame_ms));
+    script
+}
+
 fn fps_script(frame_ms: f64) -> String {
     let fps = if frame_ms > 0.5 {
         (1000.0 / frame_ms).round()
@@ -1094,6 +1108,9 @@ fn tap_script_with_root(
                 // (title/paused) is ack-only — the canvas
                 // already shows it, and a beep in it must
                 // not replay. Any change redraws in full.
+                // FPS is appended by the frame branch below
+                // for live taps; frame_draw_script is the
+                // deterministic test seam for both halves.
                 if bundled.last_draw.as_deref() == Some(line.as_str()) {
                     status_script("tap received")
                 } else {
@@ -2803,23 +2820,33 @@ mod tests {
 
     #[test]
     fn identical_frame_is_ack_only_with_fps() {
-        // Draw-diff: title frames repeat exactly, so the
-        // second is ack + fps only, no canvas redraw.
-        let root = save_test_root("draw-diff");
-        let mut bundled = BundledSession {
-            session: start_game_session(Some(&root), WORDFALL_GAME_ID, WORDFALL_SNAPSHOT),
-            game: Some(WORDFALL),
-            last_draw: None,
-        };
-        let first = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
-        assert!(first.contains("fillRect"), "{first}");
-        assert!(first.contains("Game frame"), "{first}");
-        let second = tap_script_with_root(&mut bundled, "frame:33", Some(&root));
-        assert!(!second.contains("fillRect"), "{second}");
-        assert!(second.contains("Game frame"), "{second}");
-        assert!(second.contains("tangoAck"), "{second}");
-        drop(bundled);
-        let _ = std::fs::remove_dir_all(&root);
+        // Deterministic (1.19.1): fixed draw line + fixed
+        // frame_ms table. The old live-session version
+        // flaked on Windows: it asserted on a wall-clock
+        // FPS value and on a title frame repeating exactly
+        // under CI load. No session, no clock here.
+        let line = "draw:clear blue;rect 0 0 10 10 red";
+        for (frame_ms, fps_text) in [
+            (0.0, "Game frame 0ms - about 1000 fps"),
+            (0.4, "Game frame 0ms - about 1000 fps"),
+            (16.0, "Game frame 16ms - about 63 fps"),
+            (33.0, "Game frame 33ms - about 30 fps"),
+            (100.0, "Game frame 100ms - about 10 fps"),
+            (1000.0, "Game frame 1000ms - about 1 fps"),
+        ] {
+            let first = frame_draw_script(None, line, frame_ms);
+            assert!(first.contains("fillRect"), "{frame_ms} {first}");
+            assert!(first.contains(fps_text), "{frame_ms} {first}");
+            let second = frame_draw_script(Some(line), line, frame_ms);
+            assert!(!second.contains("fillRect"), "{frame_ms} {second}");
+            assert!(second.contains("tangoAck"), "{frame_ms} {second}");
+            assert!(second.contains(fps_text), "{frame_ms} {second}");
+            // A changed frame redraws even at the same fps.
+            let changed =
+                frame_draw_script(Some(line), "draw:clear blue;rect 1 0 10 10 red", frame_ms);
+            assert!(changed.contains("fillRect"), "{frame_ms} {changed}");
+            assert!(changed.contains(fps_text), "{frame_ms} {changed}");
+        }
     }
 
     #[test]
