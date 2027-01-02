@@ -1,45 +1,68 @@
-# Bytecode words (Phase 6 foundation): a small measured
-# compiler and stack machine written in TangoCode itself.
-# It compiles one expression, or a block of statements
-# (define/change/assign, if/else, while, final value;
-# 1.17.0 Phase 6), whole numbers, true/false, text,
-# named locals, arithmetic, comparisons, and/or/not
-# with short-circuit jumps, brackets, to instructions,
-# and runs hand-assembled instructions with locals, jumps
-# and calls. It is a measured subset, not the whole
-# language: no floats, lists, records or functions yet,
-# and whole numbers stay within -2147483648..2147483647
-# so every arithmetic result can be checked before it
-# could overflow. Anything outside is a failure sentence.
+# Bytecode words: a measured compiler and stack machine
+# written in TangoCode itself, covering most of the
+# language a beginner writes in one block of source.
 #
 #   use stdlib bytecode
-#   define program = try bytecode.compile_expression("price * count + 5")
-#   show(program.names)
-#   define outcome = try bytecode.run(program,
-#     [bytecode.int_value(12), bytecode.int_value(3)], 1000)
+#   define outcome = try bytecode.run_block(
+#     "change total = 0; for each n in [1, 2, 3] {{ total = total + n }}; total", 10000)
 #   show(bytecode.value_text(outcome.value))
 #   show(outcome.steps)
 #
-# Dedupe note: identical constants are stored once in the
-# program's constant list, however often the source uses
-# them (push_const names the shared slot). Instructions
-# are not deduped: a jump addresses an instruction by its
-# position, so removing a repeated instruction would move
-# every target after it. Measuring is built in, not
-# bolted on: run reports the exact steps taken and the
-# deepest the stack grew, and refuses to run past the
-# step limit you state, so a looping program is a plain
-# failure rather than a hang.
+# Covered: whole numbers (the full Int range), Decimal
+# and Float64, true/false, text with interpolation,
+# lists, maps, records, Result, Option, match, try,
+# define/change/assign (including list positions and
+# record fields), if/else, while, for each, break,
+# continue, named functions at the top level (forward
+# references and mutual recursion included), closures
+# capturing variables by reference like the language,
+# comments, type annotations (read and skipped, not
+# checked), and the common built-in words: length,
+# append, contains, keys, has, put, first, last,
+# maybe_first, maybe_last, reverse, remove, sort,
+# replace, split, join, trim, upper, lower,
+# starts_with, ends_with, parse_int, parse_decimal,
+# text, Int, Decimal, Float64, absolute, round, floor,
+# percent, power, square_root, map and filter.
+# Division gives Decimal like the language (7 / 2 is
+# 3.5); % is whole numbers only.
 #
-# Caps: 2000 source characters, 4096 instructions, 1024
-# constants, 256 locals, 1024 stack values, 256 nested
-# calls, nesting 64 deep in the compiler, text constants
-# 500 characters, joined text 10000, step limit 1..1000000.
+# Not covered, each a plain failure sentence naming it,
+# never a crash or a silent wrong answer: modules
+# (use), show/ask and files, Angle/Duration and their
+# words, tasks and when events, and type checking (a
+# program the checker would refuse may run here or fail
+# at run time with a sentence; a program the checker
+# accepts gives the same answer here, within the caps).
+# Block-local names go out of scope at the closing
+# brace, define names cannot change, and unknown names
+# in a block are a compile failure, like the language.
+#
+# Measuring is built in: run reports exact steps (one
+# per instruction, plus work units for built-ins,
+# building collections and deep equality), the deepest
+# the stack grew, and refuses past the step limit you
+# state. Identical constants are stored once.
+#
+# Caps: 4000 source characters for an expression, 16000
+# for a block, 8192 instructions, 2048 constants, 256
+# slots per frame, 256 named functions, 1024 stack
+# values, 256 nested calls, compiler nesting 64, text
+# constants 500 characters, joined text 10000, lists and
+# maps 10000 entries, values nested 32 deep and 10000
+# parts, captured variables 10000, step limit
+# 1..1000000, decimal literals 28 significant digits
+# with exponent -100..100.
 public record Value {
   kind: Text
   number: Int
   flag: Bool
   text: Text
+  amount: Decimal
+  ratio: Float64
+  items: List<Value>
+  keys: List<Value>
+  extra: Int
 }
 public record Instr {
   op: Text
@@ -50,6 +73,7 @@ public record Program {
   code: List<Instr>
   constants: List<Value>
   names: List<Text>
+  functions: List<Text>
 }
 public record Outcome {
   value: Value
@@ -57,33 +81,314 @@ public record Outcome {
   deepest: Int
   instructions: Int
 }
+function value_of(kind: Text, number: Int, flag: Bool, text: Text, amount: Decimal, ratio: Float64, items: List<Value>, keys: List<Value>, extra: Int) -> Value {
+  Value {
+    kind: kind, number: number, flag: flag, text: text,
+    amount: amount, ratio: ratio, items: items, keys: keys,
+    extra: extra
+  }
+}
+function blank_value(kind: Text) -> Value {
+  value_of(kind, 0, false, "", 0, Float64(0), [], [], 0)
+}
 public function int_value(number: Int) -> Value {
-  Value { kind: "int", number: number, flag: false, text: "" }
+  value_of("int", number, false, "", 0, Float64(0), [], [], 0)
+}
+public function decimal_value(amount: Decimal) -> Value {
+  value_of("decimal", 0, false, "", amount, Float64(0), [], [], 0)
+}
+public function float_value(ratio: Float64) -> Value {
+  value_of("float", 0, false, "", 0, ratio, [], [], 0)
 }
 public function bool_value(flag: Bool) -> Value {
-  Value { kind: "bool", number: 0, flag: flag, text: "" }
+  value_of("bool", 0, flag, "", 0, Float64(0), [], [], 0)
 }
 public function text_value(text: Text) -> Value {
-  Value { kind: "text", number: 0, flag: false, text: text }
+  value_of("text", 0, false, text, 0, Float64(0), [], [], 0)
+}
+public function list_value(items: List<Value>) -> Value {
+  value_of("list", 0, false, "", 0, Float64(0), items, [], 0)
+}
+public function map_value(keys: List<Value>, items: List<Value>) -> Value {
+  value_of("map", 0, false, "", 0, Float64(0), items, keys, 0)
+}
+public function record_value(name: Text, fields: List<Text>, items: List<Value>) -> Value {
+  change keys: List<Value> = []
+  for each field in fields { keys = append(keys, text_value(field)) }
+  value_of("record", 0, false, name, 0, Float64(0), items, keys, 0)
+}
+public function success_value(item: Value) -> Value {
+  value_of("success", 0, false, "", 0, Float64(0), [item], [], 0)
+}
+public function failure_value(item: Value) -> Value {
+  value_of("failure", 0, false, "", 0, Float64(0), [item], [], 0)
+}
+public function some_value(item: Value) -> Value {
+  value_of("some", 0, false, "", 0, Float64(0), [item], [], 0)
+}
+public function option_none_value() -> Value {
+  blank_value("none_option")
+}
+public function unit_value() -> Value {
+  blank_value("unit")
 }
 public function none_value() -> Value {
-  Value { kind: "none", number: 0, flag: false, text: "" }
+  blank_value("none")
 }
+function item_at(value: Value, index: Int) -> Value {
+  define item: Value = value.items[index]
+  item
+}
+function key_at(value: Value, index: Int) -> Value {
+  define item: Value = value.keys[index]
+  item
+}
+# The value as the language shows it: [1, 2],
+# { a: 1 }, Person { name: Jen }. Result and Option
+# cannot be shown in the language; here they read
+# success(5), some(5), none, so a test can name them.
 public function value_text(value: Value) -> Text {
+  value_text_at(value, 0)
+}
+function value_text_at(value: Value, depth: Int) -> Text {
+  if depth > 32 { return "..." }
   if value.kind == "int" { return "{value.number}" }
+  if value.kind == "decimal" { return text(value.amount) }
+  if value.kind == "float" { return text(value.ratio) }
   if value.kind == "bool" { return "{value.flag}" }
   if value.kind == "text" { return value.text }
-  "none"
+  if value.kind == "list" {
+    change out = "["
+    change index = 0
+    while index < length(value.items) {
+      if index > 0 { out = out + ", " }
+      if length(out) > 2000 { return out + "...]" }
+      out = out + value_text_at(item_at(value, index), depth + 1)
+      index = index + 1
+    }
+    return out + "]"
+  }
+  if value.kind == "map" or value.kind == "record" {
+    change out = "{{ "
+    if value.kind == "record" { out = "{value.text} {{ " }
+    if length(value.items) == 0 {
+      if value.kind == "record" { return "{value.text} {{ }}" }
+      return "{{ }}"
+    }
+    change index = 0
+    while index < length(value.items) and index < length(value.keys) {
+      if index > 0 { out = out + ", " }
+      if length(out) > 2000 { return out + "... }}" }
+      out = out + value_text_at(key_at(value, index), depth + 1) +
+        ": " + value_text_at(item_at(value, index), depth + 1)
+      index = index + 1
+    }
+    return out + " }}"
+  }
+  if value.kind == "success" or value.kind == "failure" or
+      value.kind == "some" {
+    if length(value.items) == 1 {
+      return "{value.kind}({value_text_at(item_at(value, 0), depth + 1)})"
+    }
+    return value.kind
+  }
+  if value.kind == "none_option" { return "none" }
+  if value.kind == "function" { return "function" }
+  value.kind
 }
-function in_range(number: Int) -> Bool {
-  number >= 0 - 2147483648 and number <= 2147483647
+function plain_name(name: Text) -> Bool {
+  if name == "" or length(name) > 40 { return false }
+  change first = true
+  for each letter in split(name, "") {
+    if first {
+      if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", letter) {
+        return false
+      }
+      first = false
+    } else if not contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", letter) {
+      return false
+    }
+  }
+  true
+}
+function record_name(name: Text) -> Bool {
+  if not plain_name(name) { return false }
+  contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", split(name, "")[0])
+}
+# Deep equality with a work budget: 1 equal, 0 not
+# equal, -1 budget spent, -2 a function was compared
+# (the language refuses that too). Maps and records
+# compare by contents, whatever the writing order.
+function equal_at(a: Value, b: Value, budget: Int) -> Int {
+  if budget <= 0 { return 0 - 1 }
+  if a.kind == "function" or b.kind == "function" { return 0 - 2 }
+  if a.kind != b.kind { return 0 }
+  if a.kind == "int" {
+    if a.number == b.number { return 1 }
+    return 0
+  }
+  if a.kind == "decimal" {
+    if a.amount == b.amount { return 1 }
+    return 0
+  }
+  if a.kind == "float" {
+    if a.ratio == b.ratio { return 1 }
+    return 0
+  }
+  if a.kind == "bool" {
+    if a.flag == b.flag { return 1 }
+    return 0
+  }
+  if a.kind == "text" {
+    if a.text == b.text { return 1 }
+    return 0
+  }
+  if a.kind == "list" or a.kind == "success" or
+      a.kind == "failure" or a.kind == "some" {
+    if length(a.items) != length(b.items) { return 0 }
+    change left = budget - 1
+    change index = 0
+    while index < length(a.items) {
+      define verdict = equal_at(item_at(a, index), item_at(b, index), left)
+      if verdict != 1 { return verdict }
+      left = left - 1
+      index = index + 1
+    }
+    return 1
+  }
+  if a.kind == "map" or a.kind == "record" {
+    if a.kind == "record" and a.text != b.text { return 0 }
+    if length(a.items) != length(b.items) { return 0 }
+    if length(a.keys) != length(b.keys) { return 0 }
+    change left = budget - 1
+    change index = 0
+    while index < length(a.keys) {
+      change found = 0 - 1
+      change at = 0
+      while at < length(b.keys) {
+        define key_verdict = equal_at(key_at(a, index), key_at(b, at), left)
+        if key_verdict < 0 { return key_verdict }
+        if key_verdict == 1 { found = at }
+        left = left - 1
+        at = at + 1
+      }
+      if found < 0 { return 0 }
+      define verdict = equal_at(item_at(a, index), item_at(b, found), left)
+      if verdict != 1 { return verdict }
+      left = left - 1
+      index = index + 1
+    }
+    return 1
+  }
+  1
 }
 function same_value(a: Value, b: Value) -> Bool {
-  a.kind == b.kind and a.number == b.number and
-    a.flag == b.flag and a.text == b.text
+  if a.kind != b.kind { return false }
+  if a.kind == "int" { return a.number == b.number }
+  if a.kind == "decimal" { return a.amount == b.amount }
+  if a.kind == "float" { return a.ratio == b.ratio }
+  if a.kind == "bool" { return a.flag == b.flag }
+  if a.kind == "text" { return a.text == b.text }
+  equal_at(a, b, 10000) == 1
 }
-# Hand assembly: one instruction at a time, then assemble
-# validates everything and dedupes the constants.
+function count_nodes(value: Value, budget: Int) -> Int {
+  if budget <= 1 { return 1 }
+  change total = 1
+  for each item in value.items {
+    total = total + count_nodes(item, budget - total)
+    if total >= budget { return budget }
+  }
+  for each item in value.keys {
+    total = total + count_nodes(item, budget - total)
+    if total >= budget { return budget }
+  }
+  total
+}
+# Check a value whoever built it: returns the budget
+# left, -1 for too deep or too many parts, -2 for a
+# shape that is not a value of the language.
+function validate_value(value: Value, depth: Int, budget: Int, internal: Bool) -> Int {
+  if budget <= 0 or depth > 32 { return 0 - 1 }
+  change left = budget - 1
+  if value.kind == "int" or value.kind == "decimal" or
+      value.kind == "bool" or value.kind == "none_option" or
+      value.kind == "unit" {
+    return left
+  }
+  if value.kind == "float" {
+    if value.ratio - value.ratio != Float64(0) { return 0 - 2 }
+    return left
+  }
+  if value.kind == "text" {
+    if length(value.text) > 10000 { return 0 - 1 }
+    return left
+  }
+  if value.kind == "none" {
+    if internal { return left }
+    return 0 - 2
+  }
+  if value.kind == "cell" or value.kind == "global_ref" or
+        value.kind == "top_ref" {
+    if internal and value.number >= 0 { return left }
+    return 0 - 2
+  }
+  if value.kind == "list" {
+    if length(value.items) > 10000 { return 0 - 1 }
+    for each item in value.items {
+      left = validate_value(item, depth + 1, left, false)
+      if left < 0 { return left }
+    }
+    return left
+  }
+  if value.kind == "map" or value.kind == "record" {
+    if length(value.items) != length(value.keys) { return 0 - 2 }
+    if length(value.items) > 10000 { return 0 - 1 }
+    if value.kind == "record" and not record_name(value.text) {
+      return 0 - 2
+    }
+    change index = 0
+    while index < length(value.keys) {
+      define key = key_at(value, index)
+      if value.kind == "record" {
+        if key.kind != "text" or not plain_name(key.text) { return 0 - 2 }
+      } else if key.kind != "text" and key.kind != "int" {
+        return 0 - 2
+      }
+      left = validate_value(item_at(value, index), depth + 1, left, false)
+      if left < 0 { return left }
+      index = index + 1
+    }
+    return left
+  }
+  if value.kind == "success" or value.kind == "failure" or
+      value.kind == "some" {
+    if length(value.items) != 1 { return 0 - 2 }
+    return validate_value(item_at(value, 0), depth + 1, left, false)
+  }
+  if value.kind == "function" {
+    if value.number < 0 or value.extra < 0 or value.extra > 32 {
+      return 0 - 2
+    }
+    if length(value.items) > 256 { return 0 - 1 }
+    if length(value.keys) != length(value.items) { return 0 - 2 }
+    change dest_at = 0
+    while dest_at < length(value.keys) {
+      define dest = key_at(value, dest_at)
+      if dest.kind != "int" or dest.number < 0 or dest.number > 255 {
+        return 0 - 2
+      }
+      dest_at = dest_at + 1
+    }
+    for each item in value.items {
+      left = validate_value(item, depth + 1, left, true)
+      if left < 0 { return left }
+    }
+    return left
+  }
+  0 - 2
+}
+# Hand assembly: one instruction at a time, then
+# assemble validates everything and dedupes constants.
 public function instruction(op: Text) -> Instr {
   Instr { op: op, arg: 0, text: "" }
 }
@@ -96,6 +401,9 @@ public function instruction_text(op: Text, text: Text) -> Instr {
 public function push_int(number: Int) -> Instr {
   Instr { op: "push_int", arg: number, text: "" }
 }
+public function push_decimal(amount: Decimal) -> Instr {
+  Instr { op: "push_decimal", arg: 0, text: text(amount) }
+}
 public function push_bool(flag: Bool) -> Instr {
   change arg = 0
   if flag { arg = 1 }
@@ -104,74 +412,172 @@ public function push_bool(flag: Bool) -> Instr {
 public function push_text(text: Text) -> Instr {
   Instr { op: "push_text", arg: 0, text: text }
 }
-function known_op(op: Text) -> Bool {
-  op == "push_const" or op == "push_int" or op == "push_bool" or
-    op == "push_text" or op == "add" or op == "sub" or op == "mul" or
-    op == "div" or op == "rem" or op == "neg" or op == "equal" or
-    op == "not_equal" or op == "less" or op == "less_equal" or
-    op == "greater" or op == "greater_equal" or op == "and" or
-    op == "or" or op == "not" or op == "require_bool" or
-    op == "jump" or op == "jump_if_false" or op == "jump_if_true" or
-    op == "load_local" or op == "store_local" or op == "call" or
-    op == "return" or op == "halt" or op == "pop" or op == "dup" or
-    op == "swap"
+function builtin_arity(name: Text) -> Int {
+  if contains(" length keys first last maybe_first maybe_last reverse sort trim upper lower parse_int parse_decimal text Int Decimal Float64 absolute round floor percent square_root ", " {name} ") {
+    return 1
+  }
+  if contains(" append contains has remove split join starts_with ends_with power ", " {name} ") {
+    return 2
+  }
+  if name == "put" or name == "replace" { return 3 }
+  0 - 1
 }
-function plain_name(name: Text) -> Bool {
-  if name == "" or length(name) > 40 { return false }
-  change first = true
-  for each letter in split(name, "") {
-    if first {
-      if not contains("abcdefghijklmnopqrstuvwxyz_", letter) { return false }
-      first = false
-    } else if not contains("abcdefghijklmnopqrstuvwxyz0123456789_", letter) {
-      return false
+function known_op(op: Text) -> Bool {
+  contains(" push_const push_int push_decimal push_bool push_text add sub mul div rem neg equal not_equal less less_equal greater greater_equal and or not require_bool require_list jump jump_if_false jump_if_true load_local store_local bind_local call return call_value return_value make_function load_global store_global build_list build_map build_record index field set_index set_field wrap unwrap is_kind builtin to_text pop_value fail halt pop dup swap ", " {op} ")
+}
+# make_function text reads "arity;dest=source,..."
+# where source is a slot number, or gN for the named
+# function N, resolved when the call happens so mutual
+# recursion works. dest is the slot in the new frame.
+function make_text_ok(text: Text, functions: Int) -> Bool {
+  define halves = split(text, ";")
+  if length(halves) != 2 { return false }
+  define arity = match parse_int(halves[0]) {
+    success(value) => value
+    failure(problem) => 0 - 1
+  }
+  if arity < 0 or arity > 32 { return false }
+  if halves[1] == "" { return true }
+  define parts = split(halves[1], ",")
+  if length(parts) > 256 { return false }
+  for each part in parts {
+    define pair = split(part, "=")
+    if length(pair) != 2 { return false }
+    define dest = match parse_int(pair[0]) {
+      success(value) => value
+      failure(problem) => 0 - 1
+    }
+    if dest < 0 or dest > 255 { return false }
+    if starts_with(pair[1], "g") {
+      define which = match parse_int(replace(pair[1], "g", "")) {
+        success(value) => value
+        failure(problem) => 0 - 1
+      }
+      if which < 0 or which >= functions { return false }
+    } else if starts_with(pair[1], "t") {
+      define which = match parse_int(replace(pair[1], "t", "")) {
+        success(value) => value
+        failure(problem) => 0 - 1
+      }
+      if which < 0 or which > 255 { return false }
+    } else {
+      define source = match parse_int(pair[1]) {
+        success(value) => value
+        failure(problem) => 0 - 1
+      }
+      if source < 0 or source > 255 { return false }
     }
   }
   true
 }
-# Check a finished program, whoever built it: the record
-# fields are public, so run trusts nothing it has not
-# checked here first.
+# Check a finished program, whoever built it: the
+# record fields are public, so run trusts nothing it
+# has not checked here first.
 public function validate_program(program: Program) -> Result<Program, Text> {
-  if length(program.code) == 0 { return failure("a program needs at least one instruction") }
-  if length(program.code) > 4096 { return failure("a program holds at most 4096 instructions") }
-  if length(program.constants) > 1024 { return failure("a program holds at most 1024 constants") }
-  if length(program.names) > 256 { return failure("a program holds at most 256 locals") }
-  for each name in program.names {
-    if not plain_name(name) { return failure("a local name is plain lowercase: {name}") }
+  if length(program.code) == 0 {
+    return failure("a program needs at least one instruction")
   }
-  change seen_names: List<Text> = []
+  if length(program.code) > 8192 {
+    return failure("a program holds at most 8192 instructions")
+  }
+  if length(program.constants) > 2048 {
+    return failure("a program holds at most 2048 constants")
+  }
+  if length(program.names) > 256 {
+    return failure("a program holds at most 256 locals")
+  }
+  if length(program.functions) > 256 {
+    return failure("a program holds at most 256 named functions")
+  }
   for each name in program.names {
-    if contains(seen_names, name) { return failure("two locals share the name {name}") }
-    seen_names = append(seen_names, name)
+    if name != "" and not plain_name(name) {
+      return failure("a local name is plain letters: {name}")
+    }
+  }
+  for each name in program.functions {
+    if not plain_name(name) {
+      return failure("a function name is plain letters: {name}")
+    }
   }
   for each constant in program.constants {
-    if constant.kind == "int" and not in_range(constant.number) {
-      return failure("a whole number constant is from -2147483648 to 2147483647")
-    }
     if constant.kind == "text" and length(constant.text) > 500 {
       return failure("a text constant is at most 500 characters")
     }
-    if constant.kind != "int" and constant.kind != "bool" and constant.kind != "text" {
-      return failure("a constant is a whole number, true/false or text")
+    define verdict = validate_value(constant, 0, 10000, false)
+    if verdict == 0 - 1 {
+      return failure("a constant is nested at most 32 deep with at most 10000 parts")
+    }
+    if verdict < 0 {
+      return failure("a constant is a value of the language, not {constant.kind}")
+    }
+    if constant.kind == "function" and
+        constant.number >= length(program.code) {
+      return failure("a function constant points inside the program")
     }
   }
   for each step in program.code {
-    if not known_op(step.op) { return failure("unknown instruction: {step.op}") }
-    if step.op == "push_int" or step.op == "push_bool" or step.op == "push_text" {
-      return failure("push_int, push_bool and push_text go through assemble first")
+    if not known_op(step.op) {
+      return failure("unknown instruction: {step.op}")
     }
-    if step.op == "push_const" and (step.arg < 0 or step.arg >= length(program.constants)) {
+    if contains(" add sub mul div rem neg equal not_equal less less_equal greater greater_equal and or not require_bool require_list index set_index unwrap pop pop_value dup swap return return_value halt to_text ", " {step.op} ") {
+      # No argument to check.
+    } else if step.op == "push_int" or step.op == "push_decimal" or
+        step.op == "push_bool" or step.op == "push_text" {
+      return failure("push_int, push_decimal, push_bool and push_text go through assemble first")
+    }
+    if step.op == "push_const" and
+        (step.arg < 0 or step.arg >= length(program.constants)) {
       return failure("push_const names a constant that is not there")
     }
     if (step.op == "jump" or step.op == "jump_if_false" or
-        step.op == "jump_if_true" or step.op == "call") and
+        step.op == "jump_if_true" or step.op == "call" or
+        step.op == "make_function") and
         (step.arg < 0 or step.arg >= length(program.code)) {
       return failure("a jump or call lands on an instruction in the program")
     }
-    if (step.op == "load_local" or step.op == "store_local") and
+    if step.op == "make_function" and
+        not make_text_ok(step.text, length(program.functions)) {
+      return failure("make_function text reads arity;dest=source,...")
+    }
+    if (step.op == "load_local" or step.op == "store_local" or
+        step.op == "bind_local") and
         (step.arg < 0 or step.arg > 255) {
       return failure("a local slot is from 0 to 255")
+    }
+    if (step.op == "load_global" or step.op == "store_global") and
+        (step.arg < 0 or step.arg >= length(program.functions)) {
+      return failure("a named function slot is in the program functions list")
+    }
+    if (step.op == "build_list" or step.op == "build_map" or
+        step.op == "build_record") and
+        (step.arg < 0 or step.arg > 1024) {
+      return failure("building a collection takes at most 1024 parts at once")
+    }
+    if step.op == "build_record" and not record_name(step.text) {
+      return failure("a record name starts with a capital letter")
+    }
+    if step.op == "call_value" and (step.arg < 0 or step.arg > 32) {
+      return failure("a call passes at most 32 values")
+    }
+    if step.op == "builtin" and builtin_arity(step.text) != step.arg {
+      return failure("unknown built-in word: {step.text}")
+    }
+    if (step.op == "field" or step.op == "set_field") and
+        not plain_name(step.text) {
+      return failure("a field name is plain letters")
+    }
+    if step.op == "wrap" and step.text != "success" and
+        step.text != "failure" and step.text != "some" {
+      return failure("wrap makes success, failure or some")
+    }
+    if step.op == "is_kind" and step.text != "success" and
+        step.text != "failure" and step.text != "some" and
+        step.text != "none_option" and
+        not starts_with(step.text, "record:") {
+      return failure("is_kind tests success, failure, some, none or a record")
+    }
+    if step.op == "fail" and length(step.text) > 500 {
+      return failure("a failure sentence is at most 500 characters")
     }
   }
   success(program)
@@ -179,32 +585,45 @@ public function validate_program(program: Program) -> Result<Program, Text> {
 function constant_slot(constants: List<Value>, value: Value) -> Int {
   change index = 0
   while index < length(constants) {
-    if same_value(constants[index], value) { return index }
+    define constant: Value = constants[index]
+    if same_value(constant, value) { return index }
     index = index + 1
   }
   0 - 1
 }
-# Assemble hand-written instructions: push_int, push_bool
-# and push_text become push_const into the deduped
-# constant list; every other instruction is kept as-is.
-# names names the local slots in order (may be empty).
+# Assemble hand-written instructions: push_int,
+# push_decimal, push_bool and push_text become
+# push_const into the deduped constant list.
 public function assemble(code: List<Instr>, names: List<Text>) -> Result<Program, Text> {
-  if length(code) == 0 { return failure("a program needs at least one instruction") }
-  if length(code) > 4096 { return failure("a program holds at most 4096 instructions") }
+  assemble_program(code, names, [])
+}
+public function assemble_program(code: List<Instr>, names: List<Text>, functions: List<Text>) -> Result<Program, Text> {
+  if length(code) == 0 {
+    return failure("a program needs at least one instruction")
+  }
+  if length(code) > 8192 {
+    return failure("a program holds at most 8192 instructions")
+  }
   change constants: List<Value> = []
   change built: List<Instr> = []
   for each step in code {
-    if not known_op(step.op) { return failure("unknown instruction: {step.op}") }
+    if not known_op(step.op) {
+      return failure("unknown instruction: {step.op}")
+    }
     if step.op == "push_const" {
-      return failure("push_const is made by assemble; use push_int, push_bool or push_text")
+      return failure("push_const is made by assemble; use push_int, push_decimal, push_bool or push_text")
     }
     change value = none_value()
     change is_push = true
     if step.op == "push_int" {
-      if not in_range(step.arg) {
-        return failure("a whole number constant is from -2147483648 to 2147483647")
-      }
       value = int_value(step.arg)
+    } else if step.op == "push_decimal" {
+      match parse_decimal(step.text) {
+        success(amount) => { value = decimal_value(amount) }
+        failure(problem) => {
+          return failure("push_decimal needs a decimal number")
+        }
+      }
     } else if step.op == "push_bool" {
       if step.arg != 0 and step.arg != 1 {
         return failure("push_bool takes 0 for false or 1 for true")
@@ -221,8 +640,8 @@ public function assemble(code: List<Instr>, names: List<Text>) -> Result<Program
     if is_push {
       change slot = constant_slot(constants, value)
       if slot < 0 {
-        if length(constants) >= 1024 {
-          return failure("a program holds at most 1024 constants")
+        if length(constants) >= 2048 {
+          return failure("a program holds at most 2048 constants")
         }
         constants = append(constants, value)
         slot = length(constants) - 1
@@ -232,7 +651,10 @@ public function assemble(code: List<Instr>, names: List<Text>) -> Result<Program
       built = append(built, step)
     }
   }
-  validate_program(Program { code: built, constants: constants, names: names })
+  validate_program(Program {
+    code: built, constants: constants, names: names,
+    functions: functions
+  })
 }
 # One line per instruction, for reading a compiled
 # program back. Constants are shown beside push_const.
@@ -244,14 +666,18 @@ public function disassemble(program: Program) -> Text {
     change line = "{index}: {step.op}"
     if step.op == "push_const" {
       if step.arg >= 0 and step.arg < length(program.constants) {
-        define constant = program.constants[step.arg]
+        define constant: Value = program.constants[step.arg]
         line = line + " {step.arg} ({constant.kind} {value_text(constant)})"
       } else {
         line = line + " {step.arg} (missing constant)"
       }
+    } else if step.text != "" {
+      line = line + " {step.arg} {step.text}"
     } else if step.op == "jump" or step.op == "jump_if_false" or
         step.op == "jump_if_true" or step.op == "call" or
-        step.op == "load_local" or step.op == "store_local" {
+        step.op == "load_local" or step.op == "store_local" or
+        step.op == "bind_local" or step.op == "build_list" or
+        step.op == "build_map" or step.op == "call_value" {
       line = line + " {step.arg}"
     }
     if out != "" { out = out + "\n" }
@@ -260,11 +686,18 @@ public function disassemble(program: Program) -> Text {
   }
   out
 }
+# ---- The stack machine ----
+public record Frame {
+  return_pc: Int
+  slots: List<Value>
+  stack_depth: Int
+}
 function drop_last(values: List<Value>) -> List<Value> {
   change out: List<Value> = []
   change index = 0
-  while index < length(values) - 1 {
-    out = append(out, values[index])
+  while index + 1 < length(values) {
+    define item: Value = values[index]
+    out = append(out, item)
     index = index + 1
   }
   out
@@ -272,38 +705,708 @@ function drop_last(values: List<Value>) -> List<Value> {
 function drop_last_int(values: List<Int>) -> List<Int> {
   change out: List<Int> = []
   change index = 0
-  while index < length(values) - 1 {
+  while index + 1 < length(values) {
     out = append(out, values[index])
     index = index + 1
   }
   out
 }
+function slice_from(values: List<Value>, first: Int) -> List<Value> {
+  change out: List<Value> = []
+  change index = first
+  while index < length(values) {
+    define item: Value = values[index]
+    out = append(out, item)
+    index = index + 1
+  }
+  out
+}
+function is_number(value: Value) -> Bool {
+  value.kind == "int" or value.kind == "decimal"
+}
+function as_decimal(value: Value) -> Decimal {
+  if value.kind == "int" { return Decimal(value.number) }
+  value.amount
+}
+function int_checked(amount: Decimal) -> Result<Value, Text> {
+  if amount > Decimal(9223372036854775807) or
+      amount < Decimal(0 - 9223372036854775807 - 1) {
+    return failure("that whole number result is outside -9223372036854775808 to 9223372036854775807")
+  }
+  success(int_value(Int(amount)))
+}
+# Float64 overflow is a diagnostic in the language, so
+# the machine checks the size first and fails plainly
+# instead. The check is a touch careful near the very
+# top of Float64: a result within a whisker of the
+# largest Float64 may be refused, never wrapped.
+function float_size(value: Float64) -> Float64 {
+  change size = value
+  if size < Float64(0) { size = -size }
+  match log10(size) {
+    success(answer) => answer
+    failure(problem) => Float64(0)
+  }
+}
+function float_overflows(op: Text, a: Float64, b: Float64) -> Bool {
+  if a == Float64(0) or b == Float64(0) { return false }
+  if op == "mul" {
+    return float_size(a) + float_size(b) > Float64(308)
+  }
+  if op == "div" {
+    return float_size(a) - float_size(b) > Float64(308)
+  }
+  change big = a
+  change small = b
+  if float_size(b) > float_size(a) {
+    big = b
+    small = a
+  }
+  float_size(big) > Float64(308) and
+    float_size(small) > float_size(big) - Float64(1)
+}
+function binary_op(op: Text, left: Value, right: Value) -> Result<Value, Text> {
+  if op == "equal" or op == "not_equal" {
+    change verdict = 0
+    if is_number(left) and is_number(right) {
+      if as_decimal(left) == as_decimal(right) { verdict = 1 }
+    } else {
+      verdict = equal_at(left, right, 10000)
+    }
+    if verdict == 0 - 1 {
+      return failure("those values are too deeply nested to compare")
+    }
+    if verdict == 0 - 2 {
+      return failure("functions cannot be compared with ==")
+    }
+    change same = verdict == 1
+    if op == "not_equal" { same = not same }
+    return success(bool_value(same))
+  }
+  if op == "and" or op == "or" {
+    if left.kind != "bool" or right.kind != "bool" {
+      return failure("{op} needs two true/false values")
+    }
+    if op == "and" { return success(bool_value(left.flag and right.flag)) }
+    return success(bool_value(left.flag or right.flag))
+  }
+  if op == "add" and left.kind == "text" and right.kind == "text" {
+    if length(left.text) + length(right.text) > 10000 {
+      return failure("joined text is at most 10000 characters")
+    }
+    return success(text_value(left.text + right.text))
+  }
+  if left.kind == "float" and right.kind == "float" {
+    if op == "rem" {
+      return failure("% needs two whole numbers")
+    }
+    if op == "div" and right.ratio == Float64(0) {
+      return failure("cannot divide by zero")
+    }
+    if float_overflows(op, left.ratio, right.ratio) {
+      return failure("that calculation overflowed Float64")
+    }
+    if op == "add" { return success(float_value(left.ratio + right.ratio)) }
+    if op == "sub" { return success(float_value(left.ratio - right.ratio)) }
+    if op == "mul" { return success(float_value(left.ratio * right.ratio)) }
+    if op == "div" { return success(float_value(left.ratio / right.ratio)) }
+    if op == "less" { return success(bool_value(left.ratio < right.ratio)) }
+    if op == "less_equal" { return success(bool_value(left.ratio <= right.ratio)) }
+    if op == "greater" { return success(bool_value(left.ratio > right.ratio)) }
+    if op == "greater_equal" { return success(bool_value(left.ratio >= right.ratio)) }
+  }
+  if left.kind == "text" and right.kind == "text" {
+    if op == "less" { return success(bool_value(left.text < right.text)) }
+    if op == "less_equal" { return success(bool_value(left.text <= right.text)) }
+    if op == "greater" { return success(bool_value(left.text > right.text)) }
+    if op == "greater_equal" { return success(bool_value(left.text >= right.text)) }
+    return failure("{op} needs two numbers")
+  }
+  if not is_number(left) or not is_number(right) {
+    if op == "less" or op == "less_equal" or op == "greater" or
+        op == "greater_equal" {
+      return failure("comparisons need two numbers or two pieces of text")
+    }
+    return failure("{op} needs two numbers")
+  }
+  if op == "rem" {
+    if left.kind != "int" or right.kind != "int" {
+      return failure("% needs two whole numbers")
+    }
+    if right.number == 0 { return failure("cannot divide by zero") }
+    if left.number == 0 - 9223372036854775807 - 1 and
+        right.number == 0 - 1 {
+      return failure("that whole number result is outside -9223372036854775808 to 9223372036854775807")
+    }
+    return success(int_value(left.number % right.number))
+  }
+  define a = as_decimal(left)
+  define b = as_decimal(right)
+  if op == "less" { return success(bool_value(a < b)) }
+  if op == "less_equal" { return success(bool_value(a <= b)) }
+  if op == "greater" { return success(bool_value(a > b)) }
+  if op == "greater_equal" { return success(bool_value(a >= b)) }
+  if op == "div" {
+    if b == 0 { return failure("cannot divide by zero") }
+    return success(decimal_value(a / b))
+  }
+  change answer: Decimal = 0
+  if op == "add" { answer = a + b }
+  else if op == "sub" { answer = a - b }
+  else if op == "mul" { answer = a * b }
+  else { return failure("unknown instruction: {op}") }
+  if left.kind == "int" and right.kind == "int" {
+    return int_checked(answer)
+  }
+  success(decimal_value(answer))
+}
+function unary_op(op: Text, value: Value) -> Result<Value, Text> {
+  if op == "neg" {
+    if value.kind == "int" {
+      return int_checked(Decimal(0) - Decimal(value.number))
+    }
+    if value.kind == "decimal" {
+      return success(decimal_value(0 - value.amount))
+    }
+    if value.kind == "float" {
+      return success(float_value(-value.ratio))
+    }
+    return failure("neg needs a number")
+  }
+  if value.kind != "bool" {
+    return failure("{op} needs a true/false value")
+  }
+  if op == "not" { return success(bool_value(not value.flag)) }
+  success(value)
+}
+function find_key(map: Value, key: Value) -> Int {
+  change index = 0
+  while index < length(map.keys) {
+    if same_value(key_at(map, index), key) { return index }
+    index = index + 1
+  }
+  0 - 1
+}
+function index_value(base: Value, key: Value) -> Result<Value, Text> {
+  if base.kind == "list" {
+    if key.kind != "int" {
+      return failure("a list position is a whole number")
+    }
+    if key.number < 0 or key.number >= length(base.items) {
+      return failure("index {key.number} is outside this list of {length(base.items)} item(s)")
+    }
+    return success(item_at(base, key.number))
+  }
+  if base.kind == "map" {
+    if key.kind != "text" and key.kind != "int" {
+      return failure("a map key is text or a whole number")
+    }
+    define found = find_key(base, key)
+    if found < 0 {
+      return success(failure_value(text_value(
+        "no entry for {value_text(key)} in this map")))
+    }
+    return success(success_value(item_at(base, found)))
+  }
+  failure("only a list or map can be indexed")
+}
+function field_value(base: Value, field: Text) -> Result<Value, Text> {
+  if base.kind != "record" {
+    return failure("only a record has fields")
+  }
+  define found = find_key(base, text_value(field))
+  if found < 0 {
+    return failure("{base.text} has no field {field}")
+  }
+  success(item_at(base, found))
+}
+function with_item(value: Value, index: Int, item: Value) -> Value {
+  change items = value.items
+  items[index] = item
+  value_of(value.kind, value.number, value.flag, value.text,
+    value.amount, value.ratio, items, value.keys, value.extra)
+}
+function set_index_value(base: Value, key: Value, item: Value) -> Result<Value, Text> {
+  if base.kind == "map" {
+    return failure("a map changes with put, not by position")
+  }
+  if base.kind != "list" {
+    return failure("only a list can be changed by position")
+  }
+  if key.kind != "int" {
+    return failure("a list position is a whole number")
+  }
+  if key.number < 0 or key.number >= length(base.items) {
+    return failure("index {key.number} is outside this list of {length(base.items)} item(s)")
+  }
+  success(with_item(base, key.number, item))
+}
+function set_field_value(base: Value, field: Text, item: Value) -> Result<Value, Text> {
+  if base.kind != "record" {
+    return failure("only a record has fields")
+  }
+  define found = find_key(base, text_value(field))
+  if found < 0 {
+    return failure("{base.text} has no field {field}")
+  }
+  success(with_item(base, found, item))
+}
+function build_map_value(parts: List<Value>) -> Result<Value, Text> {
+  change keys: List<Value> = []
+  change items: List<Value> = []
+  change index = 0
+  while index + 1 < length(parts) {
+    define key: Value = parts[index]
+    define item: Value = parts[index + 1]
+    if key.kind != "text" and key.kind != "int" {
+      return failure("a map key is text or a whole number")
+    }
+    define probe = map_value(keys, items)
+    define found = find_key(probe, key)
+    if found >= 0 {
+      items[found] = item
+    } else {
+      keys = append(keys, key)
+      items = append(items, item)
+    }
+    index = index + 2
+  }
+  success(map_value(keys, items))
+}
+function build_record_value(name: Text, parts: List<Value>) -> Result<Value, Text> {
+  change keys: List<Value> = []
+  change items: List<Value> = []
+  change index = 0
+  while index + 1 < length(parts) {
+    define key: Value = parts[index]
+    define item: Value = parts[index + 1]
+    if key.kind != "text" or not plain_name(key.text) {
+      return failure("a record field name is plain letters")
+    }
+    define probe = value_of("record", 0, false, name, 0,
+      Float64(0), items, keys, 0)
+    if find_key(probe, key) >= 0 {
+      return failure("{name} has the field {key.text} twice")
+    }
+    keys = append(keys, key)
+    items = append(items, item)
+    index = index + 2
+  }
+  success(value_of("record", 0, false, name, 0, Float64(0),
+    items, keys, 0))
+}
+function sort_values(items: List<Value>) -> Result<Value, Text> {
+  change out: List<Value> = []
+  for each item in items {
+    if not is_number(item) and item.kind != "text" and
+        item.kind != "float" {
+      return failure("sort takes a list of numbers or text")
+    }
+    change placed: List<Value> = []
+    change done = false
+    for each kept in out {
+      if not done {
+        change before = false
+        if is_number(item) and is_number(kept) {
+          before = as_decimal(item) < as_decimal(kept)
+        } else if item.kind == "text" and kept.kind == "text" {
+          before = item.text < kept.text
+        } else if item.kind == "float" and kept.kind == "float" {
+          before = item.ratio < kept.ratio
+        } else {
+          return failure("sort takes a list of one kind of value")
+        }
+        if before {
+          placed = append(placed, item)
+          done = true
+        }
+      }
+      placed = append(placed, kept)
+    }
+    if not done { placed = append(placed, item) }
+    out = placed
+  }
+  success(list_value(out))
+}
+function text_of(value: Value) -> Result<Value, Text> {
+  if value.kind == "function" or value.kind == "success" or
+      value.kind == "failure" or value.kind == "some" or
+      value.kind == "none_option" or value.kind == "unit" or
+      value.kind == "none" {
+    return failure("that value cannot become text")
+  }
+  define made = value_text(value)
+  if length(made) > 10000 {
+    return failure("joined text is at most 10000 characters")
+  }
+  success(text_value(made))
+}
+function builtin_value(name: Text, args: List<Value>) -> Result<Value, Text> {
+  define a: Value = args[0]
+  change b = none_value()
+  change c = none_value()
+  if length(args) > 1 { b = args[1] }
+  if length(args) > 2 { c = args[2] }
+  if name == "length" {
+    if a.kind == "text" { return success(int_value(length(a.text))) }
+    if a.kind == "list" { return success(int_value(length(a.items))) }
+    if a.kind == "map" { return success(int_value(length(a.items))) }
+    return failure("length takes text, a list or a map")
+  }
+  if name == "append" {
+    if a.kind != "list" { return failure("append takes a list first") }
+    if length(a.items) >= 10000 {
+      return failure("a list holds at most 10000 items here")
+    }
+    return success(list_value(append(a.items, b)))
+  }
+  if name == "contains" {
+    if a.kind == "text" and b.kind == "text" {
+      return success(bool_value(contains(a.text, b.text)))
+    }
+    if a.kind == "list" {
+      for each item in a.items {
+        if same_value(item, b) { return success(bool_value(true)) }
+      }
+      return success(bool_value(false))
+    }
+    return failure("contains takes text in text, or a value in a list")
+  }
+  if name == "keys" {
+    if a.kind != "map" { return failure("keys takes a map") }
+    return success(list_value(a.keys))
+  }
+  if name == "has" {
+    if a.kind != "map" { return failure("has takes a map first") }
+    return success(bool_value(find_key(a, b) >= 0))
+  }
+  if name == "put" {
+    if a.kind != "map" { return failure("put takes a map first") }
+    if b.kind != "text" and b.kind != "int" {
+      return failure("a map key is text or a whole number")
+    }
+    define found = find_key(a, b)
+    if found >= 0 { return success(with_item(a, found, c)) }
+    if length(a.items) >= 10000 {
+      return failure("a map holds at most 10000 entries here")
+    }
+    return success(map_value(append(a.keys, b), append(a.items, c)))
+  }
+  if name == "first" or name == "last" or
+      name == "maybe_first" or name == "maybe_last" {
+    if a.kind != "list" { return failure("{name} takes a list") }
+    if length(a.items) == 0 {
+      if starts_with(name, "maybe") {
+        return success(option_none_value())
+      }
+      return success(failure_value(text_value("this list is empty")))
+    }
+    change picked = item_at(a, 0)
+    if name == "last" or name == "maybe_last" {
+      picked = item_at(a, length(a.items) - 1)
+    }
+    if starts_with(name, "maybe") { return success(some_value(picked)) }
+    return success(success_value(picked))
+  }
+  if name == "reverse" {
+    if a.kind != "list" { return failure("reverse takes a list") }
+    change out: List<Value> = []
+    change index = length(a.items) - 1
+    while index >= 0 {
+      out = append(out, item_at(a, index))
+      index = index - 1
+    }
+    return success(list_value(out))
+  }
+  if name == "remove" or name == "replace" {
+    if name == "replace" and a.kind == "text" {
+      if b.kind != "text" or c.kind != "text" {
+        return failure("replace in text takes text to find and text to put")
+      }
+      define made = replace(a.text, b.text, c.text)
+      if length(made) > 10000 {
+        return failure("joined text is at most 10000 characters")
+      }
+      return success(text_value(made))
+    }
+    if a.kind != "list" or b.kind != "int" {
+      return failure("{name} takes a list and a position")
+    }
+    if b.number < 0 or b.number >= length(a.items) {
+      return success(failure_value(text_value(
+        "index {b.number} is outside this list of {length(a.items)} item(s)")))
+    }
+    if name == "replace" {
+      return success(success_value(with_item(a, b.number, c)))
+    }
+    change out: List<Value> = []
+    change index = 0
+    while index < length(a.items) {
+      if index != b.number { out = append(out, item_at(a, index)) }
+      index = index + 1
+    }
+    return success(success_value(list_value(out)))
+  }
+  if name == "sort" {
+    if a.kind != "list" { return failure("sort takes a list") }
+    return sort_values(a.items)
+  }
+  if name == "split" {
+    if a.kind != "text" or b.kind != "text" {
+      return failure("split takes text and a separator")
+    }
+    change out: List<Value> = []
+    for each part in split(a.text, b.text) {
+      out = append(out, text_value(part))
+    }
+    if length(out) > 10000 {
+      return failure("a list holds at most 10000 items here")
+    }
+    return success(list_value(out))
+  }
+  if name == "join" {
+    if a.kind != "list" or b.kind != "text" {
+      return failure("join takes a list of text and a separator")
+    }
+    change parts: List<Text> = []
+    change item_at_index = 0
+    while item_at_index < length(a.items) {
+      define item = item_at(a, item_at_index)
+      if item.kind != "text" {
+        return failure("join takes a list of text")
+      }
+      parts = append(parts, item.text)
+      item_at_index = item_at_index + 1
+    }
+    define made = join(parts, b.text)
+    if length(made) > 10000 {
+      return failure("joined text is at most 10000 characters")
+    }
+    return success(text_value(made))
+  }
+  if name == "trim" or name == "upper" or name == "lower" {
+    if a.kind != "text" { return failure("{name} takes text") }
+    if name == "trim" { return success(text_value(trim(a.text))) }
+    if name == "upper" { return success(text_value(upper(a.text))) }
+    return success(text_value(lower(a.text)))
+  }
+  if name == "starts_with" or name == "ends_with" {
+    if a.kind != "text" or b.kind != "text" {
+      return failure("{name} takes two pieces of text")
+    }
+    if name == "starts_with" {
+      return success(bool_value(starts_with(a.text, b.text)))
+    }
+    return success(bool_value(ends_with(a.text, b.text)))
+  }
+  if name == "parse_int" {
+    if a.kind != "text" { return failure("parse_int takes text") }
+    match parse_int(a.text) {
+      success(number) => { return success(success_value(int_value(number))) }
+      failure(problem) => {
+        return success(failure_value(text_value(problem)))
+      }
+    }
+  }
+  if name == "parse_decimal" {
+    if a.kind != "text" { return failure("parse_decimal takes text") }
+    match parse_decimal(a.text) {
+      success(amount) => {
+        return success(success_value(decimal_value(amount)))
+      }
+      failure(problem) => {
+        return success(failure_value(text_value(problem)))
+      }
+    }
+  }
+  if name == "text" { return text_of(a) }
+  if name == "Int" {
+    if a.kind == "int" { return success(a) }
+    if a.kind == "decimal" {
+      if contains(text(a.amount), ".") {
+        return failure("that Decimal is not a whole number, so it cannot become Int")
+      }
+      return int_checked(a.amount)
+    }
+    if a.kind == "float" {
+      define amount = Decimal(a.ratio)
+      if contains(text(amount), ".") {
+        return failure("that Float64 is not a whole number, so it cannot become Int")
+      }
+      return int_checked(amount)
+    }
+    return failure("Int takes a number")
+  }
+  if name == "Decimal" {
+    if a.kind == "decimal" { return success(a) }
+    if a.kind == "int" { return success(decimal_value(Decimal(a.number))) }
+    if a.kind == "float" { return success(decimal_value(Decimal(a.ratio))) }
+    return failure("Decimal takes a number")
+  }
+  if name == "Float64" {
+    if a.kind == "float" { return success(a) }
+    if a.kind == "int" { return success(float_value(Float64(a.number))) }
+    if a.kind == "decimal" {
+      return success(float_value(Float64(a.amount)))
+    }
+    return failure("Float64 takes a number")
+  }
+  if name == "absolute" or name == "round" or name == "floor" {
+    change ratio = Float64(0)
+    if a.kind == "float" { ratio = a.ratio }
+    else if is_number(a) { ratio = Float64(as_decimal(a)) }
+    else { return failure("{name} takes a number") }
+    if name == "absolute" { return success(float_value(absolute(ratio))) }
+    if name == "round" { return success(float_value(round(ratio))) }
+    return success(float_value(floor(ratio)))
+  }
+  if name == "percent" {
+    if is_number(a) {
+      return success(decimal_value(percent(as_decimal(a))))
+    }
+    return failure("percent takes a Decimal")
+  }
+  if name == "power" {
+    if a.kind == "float" and b.kind == "float" {
+      match power(a.ratio, b.ratio) {
+        success(answer) => { return success(success_value(float_value(answer))) }
+        failure(problem) => {
+          return success(failure_value(text_value(problem)))
+        }
+      }
+    }
+    if is_number(a) and is_number(b) {
+      match power(as_decimal(a), as_decimal(b)) {
+        success(answer) => {
+          return success(success_value(float_value(answer)))
+        }
+        failure(problem) => {
+          return success(failure_value(text_value(problem)))
+        }
+      }
+    }
+    return failure("power takes two numbers of one kind")
+  }
+  if name == "square_root" {
+    if a.kind == "float" or is_number(a) {
+      change ratio = Float64(0)
+      if a.kind == "float" { ratio = a.ratio }
+      else { ratio = Float64(as_decimal(a)) }
+      match square_root(ratio) {
+        success(answer) => { return success(success_value(float_value(answer))) }
+        failure(problem) => {
+          return success(failure_value(text_value(problem)))
+        }
+      }
+    }
+    return failure("square_root takes a number")
+  }
+  failure("unknown built-in word: {name}")
+}
 # Run a program. locals are the starting slot values in
-# program.names order; store_local may extend past them
-# (slots in between start unset, and loading an unset
-# slot is a failure). call pushes the return position;
-# return takes the top value back to the caller, so
-# arguments travel on the stack or in locals, caller's
-# choice. halt needs exactly one value left: that value
-# is the answer, with the measured steps and stack depth.
+# program.names order; bind_local and store_local may
+# extend past them (slots in between start unset, and
+# loading an unset slot is a failure). A variable a
+# closure captures becomes a shared cell: assigning it
+# inside the closure changes it outside, and the other
+# way round, like the language. bind_local starts a
+# fresh binding in a slot; store_local assigns through
+# a cell when the slot holds one. call/return are the
+# hand-assembly pair sharing locals; call_value runs a
+# closure value in its own frame. halt needs exactly
+# one value left: that is the answer, with the
+# measured steps and stack depth.
 public function run(program: Program, locals: List<Value>, max_steps: Int) -> Result<Outcome, Text> {
-  define checked = try validate_program(program)
+  run_checked(program, locals, max_steps, false)
+}
+function run_checked(program: Program, locals: List<Value>, max_steps: Int, already_checked: Bool) -> Result<Outcome, Text> {
+  change checked = program
+  if not already_checked {
+    checked = try validate_program(program)
+  }
   if max_steps < 1 or max_steps > 1000000 {
     return failure("a step limit is from 1 to 1000000")
   }
-  if length(locals) > 256 { return failure("a run starts with at most 256 locals") }
+  if length(locals) > 256 {
+    return failure("a run starts with at most 256 locals")
+  }
   for each value in locals {
-    if value.kind == "int" and not in_range(value.number) {
-      return failure("a whole number local is from -2147483648 to 2147483647")
+    define verdict = validate_value(value, 0, 10000, true)
+    if verdict == 0 - 1 {
+      return failure("a local is nested at most 32 deep with at most 10000 parts")
     }
-    if value.kind != "int" and value.kind != "bool" and
-        value.kind != "text" and value.kind != "none" {
-      return failure("a local is a whole number, true/false, text or unset")
+    if verdict < 0 {
+      return failure("a local is a value of the language, not {value.kind}")
+    }
+    if value.kind == "cell" or value.kind == "global_ref" or
+        value.kind == "top_ref" {
+      return failure("a local is a value of the language, not {value.kind}")
+    }
+    if value.kind == "function" and
+        value.number >= length(checked.code) {
+      return failure("a function local points inside the program")
     }
   }
   change slots = locals
+  change globals: List<Value> = []
+  for each name in checked.functions {
+    globals = append(globals, none_value())
+  }
+  change heap: List<Value> = []
   change stack: List<Value> = []
   change frames: List<Int> = []
+  change call_frames: List<Frame> = []
+  # Named functions can be called before their
+  # definition line, like the language: a make_function
+  # whose captures are all named functions or top-level
+  # slots is registered before the first instruction.
+  # The definition still runs in place later and
+  # registers the same function again.
+  change hoist_at = 0
+  while hoist_at + 1 < length(checked.code) {
+    define make_step = checked.code[hoist_at]
+    define store_step = checked.code[hoist_at + 1]
+    if make_step.op == "make_function" and
+        store_step.op == "store_global" {
+      define halves = split(make_step.text, ";")
+      define arity = match parse_int(halves[0]) {
+        success(value) => value
+        failure(problem) => 0
+      }
+      change captured: List<Value> = []
+      change dests: List<Value> = []
+      change hoistable = true
+      if halves[1] != "" {
+        for each part in split(halves[1], ",") {
+          define pair = split(part, "=")
+          if starts_with(pair[1], "g") or starts_with(pair[1], "t") {
+            change kind = "global_ref"
+            if starts_with(pair[1], "t") { kind = "top_ref" }
+            define which = match parse_int(
+                replace(replace(pair[1], "g", ""), "t", "")) {
+              success(value) => value
+              failure(problem) => 0
+            }
+            define dest = match parse_int(pair[0]) {
+              success(value) => value
+              failure(problem) => 0
+            }
+            dests = append(dests, int_value(dest))
+            captured = append(captured, value_of(kind, which,
+              false, "", 0, Float64(0), [], [], 0))
+          } else {
+            hoistable = false
+          }
+        }
+      }
+      if hoistable {
+        globals[store_step.arg] = value_of("function",
+          make_step.arg, false, "", 0, Float64(0), captured,
+          dests, arity)
+      }
+    }
+    hoist_at = hoist_at + 1
+  }
   change pc = 0
   change steps = 0
   change deepest = 0
@@ -317,157 +1420,543 @@ public function run(program: Program, locals: List<Value>, max_steps: Int) -> Re
     define step = checked.code[pc]
     steps = steps + 1
     pc = pc + 1
-    if step.op == "halt" {
-      if length(stack) != 1 {
-        return failure("halt needs exactly one value left, found {length(stack)}")
-      }
-      return success(Outcome {
-        value: stack[0], steps: steps, deepest: deepest,
-        instructions: length(checked.code)
-      })
-    } else if step.op == "push_const" {
-      if length(stack) >= 1024 { return failure("the stack holds at most 1024 values") }
-      stack = append(stack, checked.constants[step.arg])
-    } else if step.op == "pop" {
-      if length(stack) < 1 { return failure("pop needs a value on the stack") }
-      stack = drop_last(stack)
-    } else if step.op == "dup" {
-      if length(stack) < 1 { return failure("dup needs a value on the stack") }
-      if length(stack) >= 1024 { return failure("the stack holds at most 1024 values") }
-      stack = append(stack, stack[length(stack) - 1])
-    } else if step.op == "swap" {
-      if length(stack) < 2 { return failure("swap needs two values on the stack") }
-      define top = stack[length(stack) - 1]
-      stack[length(stack) - 1] = stack[length(stack) - 2]
-      stack[length(stack) - 2] = top
-    } else if step.op == "load_local" {
-      if step.arg >= length(slots) or slots[step.arg].kind == "none" {
+    change charge = 0
+    if step.op == "load_local" {
+      if step.arg >= length(slots) {
         return failure("local {step.arg} has not been set")
       }
-      if length(stack) >= 1024 { return failure("the stack holds at most 1024 values") }
-      stack = append(stack, slots[step.arg])
-    } else if step.op == "store_local" {
-      if length(stack) < 1 { return failure("store_local needs a value on the stack") }
-      define value = stack[length(stack) - 1]
+      define held: Value = slots[step.arg]
+      if held.kind == "none" {
+        return failure("local {step.arg} has not been set")
+      }
+      if held.kind == "cell" {
+        if held.number >= length(heap) {
+          return failure("local {step.arg} has not been set")
+        }
+        define inner: Value = heap[held.number]
+        stack = append(stack, inner)
+      } else {
+        stack = append(stack, held)
+      }
+    } else if step.op == "push_const" {
+      define constant: Value = checked.constants[step.arg]
+      stack = append(stack, constant)
+    } else if step.op == "add" or step.op == "sub" or
+        step.op == "mul" or step.op == "div" or step.op == "rem" or
+        step.op == "equal" or step.op == "not_equal" or
+        step.op == "less" or step.op == "less_equal" or
+        step.op == "greater" or step.op == "greater_equal" or
+        step.op == "and" or step.op == "or" {
+      if length(stack) < 2 {
+        return failure("{step.op} needs two values on the stack")
+      }
+      define right: Value = stack[length(stack) - 1]
+      define left: Value = stack[length(stack) - 2]
+      stack = drop_last(drop_last(stack))
+      if left.kind == "int" and right.kind == "int" and
+          step.op != "mul" and step.op != "div" and
+          step.op != "rem" {
+        # Whole-number fast path: no Decimal conversion
+        # for the common loop arithmetic.
+        if step.op == "add" {
+          if (right.number > 0 and
+              left.number > 9223372036854775807 - right.number) or
+              (right.number < 0 and
+              left.number < 0 - 9223372036854775807 - 1 - right.number) {
+            return failure("that whole number result is outside -9223372036854775808 to 9223372036854775807")
+          }
+          stack = append(stack, int_value(left.number + right.number))
+        } else if step.op == "sub" {
+          if (right.number < 0 and
+              left.number > 9223372036854775807 + right.number) or
+              (right.number > 0 and
+              left.number < 0 - 9223372036854775807 - 1 + right.number) {
+            return failure("that whole number result is outside -9223372036854775808 to 9223372036854775807")
+          }
+          stack = append(stack, int_value(left.number - right.number))
+        } else if step.op == "equal" {
+          stack = append(stack, bool_value(left.number == right.number))
+        } else if step.op == "not_equal" {
+          stack = append(stack, bool_value(left.number != right.number))
+        } else if step.op == "less" {
+          stack = append(stack, bool_value(left.number < right.number))
+        } else if step.op == "less_equal" {
+          stack = append(stack, bool_value(left.number <= right.number))
+        } else if step.op == "greater" {
+          stack = append(stack, bool_value(left.number > right.number))
+        } else if step.op == "greater_equal" {
+          stack = append(stack, bool_value(left.number >= right.number))
+        } else {
+          define answer = try binary_op(step.op, left, right)
+          stack = append(stack, answer)
+        }
+      } else {
+        if step.op == "equal" or step.op == "not_equal" {
+          charge = count_nodes(left, 1000) + count_nodes(right, 1000)
+        }
+        define answer = try binary_op(step.op, left, right)
+        stack = append(stack, answer)
+      }
+    } else if step.op == "store_local" or step.op == "bind_local" {
+      if length(stack) < 1 {
+        return failure("{step.op} needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
       stack = drop_last(stack)
       while length(slots) <= step.arg {
         slots = append(slots, none_value())
       }
-      slots[step.arg] = value
+      define held: Value = slots[step.arg]
+      if step.op == "store_local" and held.kind == "cell" and
+          held.number < length(heap) {
+        heap[held.number] = value
+      } else {
+        slots[step.arg] = value
+      }
     } else if step.op == "jump" {
       pc = step.arg
     } else if step.op == "jump_if_false" or step.op == "jump_if_true" {
-      if length(stack) < 1 { return failure("{step.op} needs a true/false value") }
-      define value = stack[length(stack) - 1]
-      if value.kind != "bool" { return failure("{step.op} needs a true/false value") }
+      if length(stack) < 1 {
+        return failure("{step.op} needs a true/false value")
+      }
+      define value: Value = stack[length(stack) - 1]
+      if value.kind != "bool" {
+        return failure("{step.op} needs a true/false value")
+      }
       stack = drop_last(stack)
       if step.op == "jump_if_false" and not value.flag { pc = step.arg }
       if step.op == "jump_if_true" and value.flag { pc = step.arg }
+    } else if step.op == "call_value" {
+      if length(stack) < step.arg + 1 {
+        return failure("call_value needs a function and its values")
+      }
+      if length(call_frames) >= 256 {
+        return failure("calls nest at most 256 deep")
+      }
+      define base = length(stack) - step.arg - 1
+      define target: Value = stack[base]
+      if target.kind != "function" {
+        return failure("only a function can be called")
+      }
+      if target.extra != step.arg {
+        return failure("this function takes {target.extra} value(s), not {step.arg}")
+      }
+      change fresh: List<Value> = []
+      change at = 0
+      while at < step.arg {
+        define argument: Value = stack[base + 1 + at]
+        fresh = append(fresh, argument)
+        at = at + 1
+      }
+      change captured_at = 0
+      while captured_at < length(target.items) {
+        define captured = item_at(target, captured_at)
+        captured_at = captured_at + 1
+        if captured.kind == "global_ref" {
+          if captured.number >= length(globals) {
+            return failure("a named function has not been defined yet")
+          }
+          define held: Value = globals[captured.number]
+          if held.kind == "none" {
+            define fname = checked.functions[captured.number]
+            return failure("function {fname} has not been defined yet")
+          }
+          fresh = append(fresh, held)
+        } else if captured.kind == "top_ref" {
+          change root_slots = slots
+          if length(call_frames) > 0 {
+            define root: Frame = call_frames[0]
+            root_slots = root.slots
+          }
+          if captured.number >= length(root_slots) {
+            return failure("local {captured.number} has not been set")
+          }
+          define held: Value = root_slots[captured.number]
+          if held.kind == "none" {
+            return failure("local {captured.number} has not been set")
+          }
+          if held.kind == "cell" {
+            fresh = append(fresh, held)
+          } else {
+            if length(heap) >= 10000 {
+              return failure("captured variables hold at most 10000 cells here")
+            }
+            heap = append(heap, held)
+            define cell = value_of("cell", length(heap) - 1,
+              false, "", 0, Float64(0), [], [], 0)
+            root_slots[captured.number] = cell
+            if length(call_frames) == 0 {
+              slots = root_slots
+            } else {
+              define root: Frame = call_frames[0]
+              call_frames[0] = Frame {
+                return_pc: root.return_pc, slots: root_slots,
+                stack_depth: root.stack_depth
+              }
+            }
+            fresh = append(fresh, cell)
+          }
+        } else {
+          fresh = append(fresh, captured)
+        }
+      }
+      # Captured slots sit after the parameters in the
+      # order make_function listed them; the compiler
+      # records each destination in the function value
+      # keys as a whole number.
+      change placed: List<Value> = []
+      change slot_at = 0
+      while slot_at < length(fresh) {
+        placed = append(placed, none_value())
+        slot_at = slot_at + 1
+      }
+      change arg_at = 0
+      while arg_at < step.arg {
+        define argument: Value = fresh[arg_at]
+        placed[arg_at] = argument
+        arg_at = arg_at + 1
+      }
+      change cap_at = 0
+      while cap_at < length(target.items) {
+        define dest = key_at(target, cap_at)
+        if dest.kind != "int" or dest.number < 0 or dest.number > 255 {
+          return failure("a captured variable has no slot in its frame")
+        }
+        while length(placed) <= dest.number {
+          placed = append(placed, none_value())
+        }
+        define captured: Value = fresh[step.arg + cap_at]
+        placed[dest.number] = captured
+        cap_at = cap_at + 1
+      }
+      change kept: List<Value> = []
+      change keep_at = 0
+      while keep_at < base {
+        define kept_value: Value = stack[keep_at]
+        kept = append(kept, kept_value)
+        keep_at = keep_at + 1
+      }
+      stack = kept
+      call_frames = append(call_frames, Frame {
+        return_pc: pc, slots: slots, stack_depth: base
+      })
+      slots = placed
+      pc = target.number
+    } else if step.op == "return_value" {
+      if length(call_frames) < 1 {
+        return failure("return without a call to return to")
+      }
+      if length(stack) < 1 {
+        return failure("return needs a value on the stack")
+      }
+      define answer: Value = stack[length(stack) - 1]
+      define frame: Frame = call_frames[length(call_frames) - 1]
+      change kept: List<Value> = []
+      change keep_at = 0
+      while keep_at < frame.stack_depth and keep_at < length(stack) {
+        define kept_value: Value = stack[keep_at]
+        kept = append(kept, kept_value)
+        keep_at = keep_at + 1
+      }
+      stack = append(kept, answer)
+      slots = frame.slots
+      pc = frame.return_pc
+      change rest: List<Frame> = []
+      change rest_at = 0
+      while rest_at + 1 < length(call_frames) {
+        define kept_frame: Frame = call_frames[rest_at]
+        rest = append(rest, kept_frame)
+        rest_at = rest_at + 1
+      }
+      call_frames = rest
+    } else if step.op == "make_function" {
+      define halves = split(step.text, ";")
+      define arity = match parse_int(halves[0]) {
+        success(value) => value
+        failure(problem) => 0
+      }
+      change captured: List<Value> = []
+      change dests: List<Value> = []
+      if halves[1] != "" {
+        for each part in split(halves[1], ",") {
+          define pair = split(part, "=")
+          define dest = match parse_int(pair[0]) {
+            success(value) => value
+            failure(problem) => 0
+          }
+          dests = append(dests, int_value(dest))
+          if starts_with(pair[1], "g") or starts_with(pair[1], "t") {
+            change kind = "global_ref"
+            if starts_with(pair[1], "t") { kind = "top_ref" }
+            define which = match parse_int(
+                replace(replace(pair[1], "g", ""), "t", "")) {
+              success(value) => value
+              failure(problem) => 0
+            }
+            captured = append(captured,
+              value_of(kind, which, false, "", 0,
+                Float64(0), [], [], 0))
+          } else {
+            define source = match parse_int(pair[1]) {
+              success(value) => value
+              failure(problem) => 0
+            }
+            if source >= length(slots) {
+              return failure("local {source} has not been set")
+            }
+            define held: Value = slots[source]
+            if held.kind == "none" {
+              return failure("local {source} has not been set")
+            }
+            if held.kind == "cell" {
+              captured = append(captured, held)
+            } else {
+              if length(heap) >= 10000 {
+                return failure("captured variables hold at most 10000 cells here")
+              }
+              heap = append(heap, held)
+              define cell = value_of("cell", length(heap) - 1,
+                false, "", 0, Float64(0), [], [], 0)
+              slots[source] = cell
+              captured = append(captured, cell)
+            }
+          }
+        }
+      }
+      charge = length(captured)
+      stack = append(stack, value_of("function", step.arg, false,
+        "", 0, Float64(0), captured, dests, arity))
+    } else if step.op == "halt" {
+      if length(stack) != 1 {
+        return failure("halt needs exactly one value left, found {length(stack)}")
+      }
+      define answer: Value = stack[0]
+      if answer.kind == "cell" or answer.kind == "global_ref" or
+          answer.kind == "top_ref" or answer.kind == "none" {
+        return failure("halt needs a value of the language")
+      }
+      return success(Outcome {
+        value: answer, steps: steps, deepest: deepest,
+        instructions: length(checked.code)
+      })
+    } else if step.op == "pop" or step.op == "pop_value" {
+      if length(stack) < 1 {
+        return failure("{step.op} needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      if step.op == "pop_value" and (value.kind == "success" or
+          value.kind == "failure" or value.kind == "some" or
+          value.kind == "none_option") {
+        return failure("a Result or Option cannot be dropped; match it first")
+      }
+      stack = drop_last(stack)
+    } else if step.op == "dup" {
+      if length(stack) < 1 {
+        return failure("dup needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      stack = append(stack, value)
+    } else if step.op == "swap" {
+      if length(stack) < 2 {
+        return failure("swap needs two values on the stack")
+      }
+      define top: Value = stack[length(stack) - 1]
+      define under: Value = stack[length(stack) - 2]
+      stack[length(stack) - 1] = under
+      stack[length(stack) - 2] = top
     } else if step.op == "call" {
-      if length(frames) >= 256 { return failure("calls nest at most 256 deep") }
+      if length(frames) >= 256 {
+        return failure("calls nest at most 256 deep")
+      }
       frames = append(frames, pc)
       pc = step.arg
     } else if step.op == "return" {
-      if length(frames) < 1 { return failure("return without a call to return to") }
-      if length(stack) < 1 { return failure("return needs a value on the stack") }
+      if length(frames) < 1 {
+        return failure("return without a call to return to")
+      }
+      if length(stack) < 1 {
+        return failure("return needs a value on the stack")
+      }
       pc = frames[length(frames) - 1]
       frames = drop_last_int(frames)
-    } else if step.op == "neg" or step.op == "not" or step.op == "require_bool" {
-      if length(stack) < 1 { return failure("{step.op} needs a value on the stack") }
-      define value = stack[length(stack) - 1]
+    } else if step.op == "load_global" {
+      define held: Value = globals[step.arg]
+      if held.kind == "none" {
+        return failure("function {step.text} has not been defined yet")
+      }
+      stack = append(stack, held)
+    } else if step.op == "store_global" {
+      if length(stack) < 1 {
+        return failure("store_global needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
       stack = drop_last(stack)
-      if step.op == "neg" {
-        if value.kind != "int" { return failure("neg needs a whole number") }
-        if not in_range(0 - value.number) {
-          return failure("that whole number result is outside -2147483648 to 2147483647")
-        }
-        stack = append(stack, int_value(0 - value.number))
-      } else {
-        if value.kind != "bool" { return failure("{step.op} needs a true/false value") }
-        if step.op == "not" {
-          stack = append(stack, bool_value(not value.flag))
-        } else {
-          stack = append(stack, value)
-        }
+      globals[step.arg] = value
+    } else if step.op == "neg" or step.op == "not" or
+        step.op == "require_bool" {
+      if length(stack) < 1 {
+        return failure("{step.op} needs a value on the stack")
       }
-    } else {
-      # Two-value instructions: arithmetic, comparisons,
-      # and/or. Equal across kinds is simply false; every
-      # other pairing must match the instruction.
-      if length(stack) < 2 { return failure("{step.op} needs two values on the stack") }
-      define right = stack[length(stack) - 1]
-      define left = stack[length(stack) - 2]
+      define value: Value = stack[length(stack) - 1]
+      stack = drop_last(stack)
+      define answer = try unary_op(step.op, value)
+      stack = append(stack, answer)
+    } else if step.op == "require_list" {
+      if length(stack) < 1 {
+        return failure("require_list needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      if value.kind != "list" {
+        return failure("for each walks a list")
+      }
+    } else if step.op == "build_list" or step.op == "build_map" or
+        step.op == "build_record" {
+      change count = step.arg
+      if step.op != "build_list" { count = step.arg * 2 }
+      if length(stack) < count {
+        return failure("{step.op} needs {count} values on the stack")
+      }
+      define parts = slice_from(stack, length(stack) - count)
+      change kept: List<Value> = []
+      change keep_at = 0
+      while keep_at < length(stack) - count {
+        define kept_value: Value = stack[keep_at]
+        kept = append(kept, kept_value)
+        keep_at = keep_at + 1
+      }
+      stack = kept
+      charge = count
+      if step.op == "build_list" {
+        stack = append(stack, list_value(parts))
+      } else if step.op == "build_map" {
+        define made = try build_map_value(parts)
+        stack = append(stack, made)
+      } else {
+        define made = try build_record_value(step.text, parts)
+        stack = append(stack, made)
+      }
+    } else if step.op == "index" {
+      if length(stack) < 2 {
+        return failure("index needs a list or map and a key")
+      }
+      define key: Value = stack[length(stack) - 1]
+      define base: Value = stack[length(stack) - 2]
       stack = drop_last(drop_last(stack))
-      if step.op == "equal" {
-        stack = append(stack, bool_value(same_value(left, right)))
-      } else if step.op == "not_equal" {
-        stack = append(stack, bool_value(not same_value(left, right)))
-      } else if step.op == "and" or step.op == "or" {
-        if left.kind != "bool" or right.kind != "bool" {
-          return failure("{step.op} needs two true/false values")
-        }
-        if step.op == "and" {
-          stack = append(stack, bool_value(left.flag and right.flag))
+      define answer = try index_value(base, key)
+      stack = append(stack, answer)
+    } else if step.op == "field" {
+      if length(stack) < 1 {
+        return failure("field needs a record")
+      }
+      define base: Value = stack[length(stack) - 1]
+      stack = drop_last(stack)
+      define answer = try field_value(base, step.text)
+      stack = append(stack, answer)
+    } else if step.op == "set_index" {
+      if length(stack) < 3 {
+        return failure("set_index needs a list, a position and a value")
+      }
+      define item: Value = stack[length(stack) - 1]
+      define key: Value = stack[length(stack) - 2]
+      define base: Value = stack[length(stack) - 3]
+      stack = drop_last(drop_last(drop_last(stack)))
+      define answer = try set_index_value(base, key, item)
+      stack = append(stack, answer)
+    } else if step.op == "set_field" {
+      if length(stack) < 2 {
+        return failure("set_field needs a record and a value")
+      }
+      define item: Value = stack[length(stack) - 1]
+      define base: Value = stack[length(stack) - 2]
+      stack = drop_last(drop_last(stack))
+      define answer = try set_field_value(base, step.text, item)
+      stack = append(stack, answer)
+    } else if step.op == "wrap" {
+      if length(stack) < 1 {
+        return failure("wrap needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      stack = drop_last(stack)
+      stack = append(stack, value_of(step.text, 0, false, "", 0,
+        Float64(0), [value], [], 0))
+    } else if step.op == "unwrap" {
+      if length(stack) < 1 {
+        return failure("unwrap needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      if length(value.items) != 1 {
+        return failure("unwrap needs success, failure or some")
+      }
+      stack = drop_last(stack)
+      stack = append(stack, item_at(value, 0))
+    } else if step.op == "is_kind" {
+      if length(stack) < 1 {
+        return failure("is_kind needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      stack = drop_last(stack)
+      change verdict = value.kind == step.text
+      if starts_with(step.text, "record:") {
+        verdict = value.kind == "record" and
+          value.text == replace(step.text, "record:", "")
+      }
+      stack = append(stack, bool_value(verdict))
+    } else if step.op == "builtin" {
+      if length(stack) < step.arg {
+        return failure("{step.text} needs {step.arg} value(s) on the stack")
+      }
+      define args = slice_from(stack, length(stack) - step.arg)
+      change kept: List<Value> = []
+      change keep_at = 0
+      while keep_at < length(stack) - step.arg {
+        define kept_value: Value = stack[keep_at]
+        kept = append(kept, kept_value)
+        keep_at = keep_at + 1
+      }
+      stack = kept
+      for each argument in args {
+        if length(argument.items) == 0 and
+            length(argument.keys) == 0 {
+          charge = charge + 1
         } else {
-          stack = append(stack, bool_value(left.flag or right.flag))
-        }
-      } else if step.op == "add" and left.kind == "text" and right.kind == "text" {
-        if length(left.text) + length(right.text) > 10000 {
-          return failure("joined text is at most 10000 characters")
-        }
-        stack = append(stack, text_value(left.text + right.text))
-      } else {
-        if left.kind != "int" or right.kind != "int" {
-          return failure("{step.op} needs two whole numbers")
-        }
-        change answer = 0
-        change is_bool = false
-        change flag = false
-        if step.op == "add" {
-          answer = left.number + right.number
-        } else if step.op == "sub" {
-          answer = left.number - right.number
-        } else if step.op == "mul" {
-          answer = left.number * right.number
-        } else if step.op == "div" {
-          if right.number == 0 { return failure("cannot divide by zero") }
-          answer = Int((left.number - left.number % right.number) / right.number)
-        } else if step.op == "rem" {
-          if right.number == 0 { return failure("cannot divide by zero") }
-          answer = left.number % right.number
-        } else if step.op == "less" {
-          is_bool = true
-          flag = left.number < right.number
-        } else if step.op == "less_equal" {
-          is_bool = true
-          flag = left.number <= right.number
-        } else if step.op == "greater" {
-          is_bool = true
-          flag = left.number > right.number
-        } else if step.op == "greater_equal" {
-          is_bool = true
-          flag = left.number >= right.number
-        } else {
-          return failure("unknown instruction: {step.op}")
-        }
-        if is_bool {
-          stack = append(stack, bool_value(flag))
-        } else {
-          if not in_range(answer) {
-            return failure("that whole number result is outside -2147483648 to 2147483647")
-          }
-          stack = append(stack, int_value(answer))
+          charge = charge + count_nodes(argument, 1000)
         }
       }
+      define answer = try builtin_value(step.text, args)
+      stack = append(stack, answer)
+    } else if step.op == "to_text" {
+      if length(stack) < 1 {
+        return failure("to_text needs a value on the stack")
+      }
+      define value: Value = stack[length(stack) - 1]
+      stack = drop_last(stack)
+      define answer = try text_of(value)
+      stack = append(stack, answer)
+    } else if step.op == "fail" {
+      return failure(step.text)
+    } else {
+      return failure("unknown instruction: {step.op}")
+    }
+    steps = steps + charge
+    if steps > max_steps {
+      return failure("the program ran past its step limit of {max_steps}")
+    }
+    if length(stack) > 1024 {
+      return failure("the stack holds at most 1024 values")
     }
     if length(stack) > deepest { deepest = length(stack) }
   }
   failure("the program ran off the end without halt")
 }
-# ---- The compiler: expression text to instructions ----
+# ---- The compiler: source text to instructions ----
 # Parser is public only because records a module uses
 # across its own functions are public in this language;
 # it is compiler working state, not a promised shape.
+# names is every slot allocated in this frame, in
+# order; scope_names/slots/mutable are the names you
+# can still use here. Captured variables get their own
+# slots in the closure frame, listed in captures with
+# where each one comes from in capture_specs.
 public record Parser {
   letters: List<Text>
   pos: Int
@@ -476,16 +1965,140 @@ public record Parser {
   names: List<Text>
   problem: Text
   depth: Int
+  scope_names: List<Text>
+  scope_slots: List<Int>
+  scope_mutable: List<Bool>
+  scope_marks: List<Int>
+  captures: List<Text>
+  capture_specs: List<Text>
+  outer_names: List<Text>
+  outer_slots: List<Int>
+  outer_mutable: List<Bool>
+  outer_alloc: Int
+  functions: List<Text>
+  defined: List<Text>
+  records: List<Text>
+  loop_patches: List<Int>
+  level: Int
+  hidden: Int
+  has_value: Bool
+  inputs: Bool
+  scratch: Text
 }
 function parser_copy(p: Parser, pos: Int, code: List<Instr>, constants: List<Value>, names: List<Text>, problem: Text, depth: Int) -> Parser {
   Parser {
     letters: p.letters, pos: pos, code: code, constants: constants,
-    names: names, problem: problem, depth: depth
+    names: names, problem: problem, depth: depth,
+    scope_names: p.scope_names, scope_slots: p.scope_slots,
+    scope_mutable: p.scope_mutable, scope_marks: p.scope_marks,
+    captures: p.captures, capture_specs: p.capture_specs,
+    outer_names: p.outer_names, outer_slots: p.outer_slots,
+    outer_mutable: p.outer_mutable, outer_alloc: p.outer_alloc,
+    functions: p.functions, defined: p.defined, records: p.records,
+    loop_patches: p.loop_patches, level: p.level, hidden: p.hidden,
+    has_value: p.has_value, inputs: p.inputs, scratch: p.scratch
   }
+}
+function parser_like(p: Parser) -> Parser {
+  parser_copy(p, p.pos, p.code, p.constants, p.names, p.problem, p.depth)
+}
+function advance(p: Parser, pos: Int) -> Parser {
+  parser_copy(p, pos, p.code, p.constants, p.names, p.problem, p.depth)
 }
 function fail_at(p: Parser, problem: Text) -> Parser {
   if p.problem != "" { return p }
   parser_copy(p, p.pos, p.code, p.constants, p.names, problem, p.depth)
+}
+function set_scratch(p: Parser, scratch: Text) -> Parser {
+  change out = parser_like(p)
+  Parser {
+    letters: out.letters, pos: out.pos, code: out.code,
+    constants: out.constants, names: out.names, problem: out.problem,
+    depth: out.depth, scope_names: out.scope_names,
+    scope_slots: out.scope_slots, scope_mutable: out.scope_mutable,
+    scope_marks: out.scope_marks, captures: out.captures,
+    capture_specs: out.capture_specs, outer_names: out.outer_names,
+    outer_slots: out.outer_slots, outer_mutable: out.outer_mutable,
+    outer_alloc: out.outer_alloc, functions: out.functions,
+    defined: out.defined, records: out.records,
+    loop_patches: out.loop_patches, level: out.level,
+    hidden: out.hidden, has_value: out.has_value, inputs: out.inputs,
+    scratch: scratch
+  }
+}
+function set_scope(p: Parser, names: List<Text>, slots: List<Int>, mutable: List<Bool>, marks: List<Int>) -> Parser {
+  Parser {
+    letters: p.letters, pos: p.pos, code: p.code,
+    constants: p.constants, names: p.names, problem: p.problem,
+    depth: p.depth, scope_names: names, scope_slots: slots,
+    scope_mutable: mutable, scope_marks: marks,
+    captures: p.captures, capture_specs: p.capture_specs,
+    outer_names: p.outer_names, outer_slots: p.outer_slots,
+    outer_mutable: p.outer_mutable, outer_alloc: p.outer_alloc,
+    functions: p.functions, defined: p.defined, records: p.records,
+    loop_patches: p.loop_patches, level: p.level, hidden: p.hidden,
+    has_value: p.has_value, inputs: p.inputs, scratch: p.scratch
+  }
+}
+function set_captures(p: Parser, captures: List<Text>, specs: List<Text>) -> Parser {
+  Parser {
+    letters: p.letters, pos: p.pos, code: p.code,
+    constants: p.constants, names: p.names, problem: p.problem,
+    depth: p.depth, scope_names: p.scope_names,
+    scope_slots: p.scope_slots, scope_mutable: p.scope_mutable,
+    scope_marks: p.scope_marks, captures: captures,
+    capture_specs: specs, outer_names: p.outer_names,
+    outer_slots: p.outer_slots, outer_mutable: p.outer_mutable,
+    outer_alloc: p.outer_alloc, functions: p.functions,
+    defined: p.defined, records: p.records,
+    loop_patches: p.loop_patches, level: p.level, hidden: p.hidden,
+    has_value: p.has_value, inputs: p.inputs, scratch: p.scratch
+  }
+}
+function set_registered(p: Parser, functions: List<Text>, defined: List<Text>, records: List<Text>) -> Parser {
+  Parser {
+    letters: p.letters, pos: p.pos, code: p.code,
+    constants: p.constants, names: p.names, problem: p.problem,
+    depth: p.depth, scope_names: p.scope_names,
+    scope_slots: p.scope_slots, scope_mutable: p.scope_mutable,
+    scope_marks: p.scope_marks, captures: p.captures,
+    capture_specs: p.capture_specs, outer_names: p.outer_names,
+    outer_slots: p.outer_slots, outer_mutable: p.outer_mutable,
+    outer_alloc: p.outer_alloc, functions: functions,
+    defined: defined, records: records,
+    loop_patches: p.loop_patches, level: p.level, hidden: p.hidden,
+    has_value: p.has_value, inputs: p.inputs, scratch: p.scratch
+  }
+}
+function set_loops(p: Parser, patches: List<Int>) -> Parser {
+  Parser {
+    letters: p.letters, pos: p.pos, code: p.code,
+    constants: p.constants, names: p.names, problem: p.problem,
+    depth: p.depth, scope_names: p.scope_names,
+    scope_slots: p.scope_slots, scope_mutable: p.scope_mutable,
+    scope_marks: p.scope_marks, captures: p.captures,
+    capture_specs: p.capture_specs, outer_names: p.outer_names,
+    outer_slots: p.outer_slots, outer_mutable: p.outer_mutable,
+    outer_alloc: p.outer_alloc, functions: p.functions,
+    defined: p.defined, records: p.records, loop_patches: patches,
+    level: p.level, hidden: p.hidden, has_value: p.has_value,
+    inputs: p.inputs, scratch: p.scratch
+  }
+}
+function set_level(p: Parser, level: Int, hidden: Int, has_value: Bool) -> Parser {
+  Parser {
+    letters: p.letters, pos: p.pos, code: p.code,
+    constants: p.constants, names: p.names, problem: p.problem,
+    depth: p.depth, scope_names: p.scope_names,
+    scope_slots: p.scope_slots, scope_mutable: p.scope_mutable,
+    scope_marks: p.scope_marks, captures: p.captures,
+    capture_specs: p.capture_specs, outer_names: p.outer_names,
+    outer_slots: p.outer_slots, outer_mutable: p.outer_mutable,
+    outer_alloc: p.outer_alloc, functions: p.functions,
+    defined: p.defined, records: p.records,
+    loop_patches: p.loop_patches, level: level, hidden: hidden,
+    has_value: has_value, inputs: p.inputs, scratch: p.scratch
+  }
 }
 function peek(p: Parser) -> Text {
   if p.pos >= length(p.letters) { return "" }
@@ -495,279 +2108,1377 @@ function peek_second(p: Parser) -> Text {
   if p.pos + 1 >= length(p.letters) { return "" }
   p.letters[p.pos + 1]
 }
+function is_letter(letter: Text) -> Bool {
+  letter != "" and
+    contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_", letter)
+}
+function is_name_char(letter: Text) -> Bool {
+  letter != "" and
+    contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", letter)
+}
+# Spaces, new lines and comments. A # or // comment
+# runs to the end of its line, like the language.
 function skip_spaces(p: Parser) -> Parser {
+  change pos = p.pos
+  change moving = true
+  while moving and pos < length(p.letters) {
+    define letter = p.letters[pos]
+    if letter == " " or letter == "\t" or letter == "\n" or
+        letter == "\r" {
+      pos = pos + 1
+    } else if letter == "#" or (letter == "/" and
+        pos + 1 < length(p.letters) and p.letters[pos + 1] == "/") {
+      while pos < length(p.letters) and p.letters[pos] != "\n" {
+        pos = pos + 1
+      }
+    } else {
+      moving = false
+    }
+  }
+  advance(p, pos)
+}
+# Spaces on the same line only: an operator starting
+# the next line is a new statement, like the language.
+function skip_inline(p: Parser) -> Parser {
   change pos = p.pos
   while pos < length(p.letters) and
       (p.letters[pos] == " " or p.letters[pos] == "\t" or
-       p.letters[pos] == "\n" or p.letters[pos] == "\r") {
+       p.letters[pos] == "\r") {
     pos = pos + 1
   }
-  parser_copy(p, pos, p.code, p.constants, p.names, p.problem, p.depth)
+  advance(p, pos)
 }
 function peek_word(p: Parser) -> Text {
   change word = ""
   change pos = p.pos
-  while pos < length(p.letters) and
-      contains("abcdefghijklmnopqrstuvwxyz_", p.letters[pos]) {
+  while pos < length(p.letters) and is_letter(p.letters[pos]) {
     word = word + p.letters[pos]
     pos = pos + 1
   }
   word
 }
+function read_name(p: Parser) -> Parser {
+  change current = skip_spaces(p)
+  if current.problem != "" { return current }
+  if not is_letter(peek(current)) {
+    return fail_at(current, "a name was expected here")
+  }
+  change pos = current.pos
+  change name = ""
+  while pos < length(current.letters) and
+      is_name_char(current.letters[pos]) {
+    name = name + current.letters[pos]
+    pos = pos + 1
+  }
+  if length(name) > 40 {
+    return fail_at(current, "a name is at most 40 characters")
+  }
+  if name == "true" or name == "false" or name == "and" or
+      name == "or" or name == "not" or name == "if" or
+      name == "else" or name == "while" or name == "define" or
+      name == "change" or name == "function" or name == "record" or
+      name == "return" or name == "break" or name == "continue" or
+      name == "match" or name == "try" or name == "for" or
+      name == "success" or name == "failure" or name == "some" or
+      name == "none" or name == "use" or name == "public" or
+      name == "when" or name == "prepare" or name == "start" or
+      name == "stop" or name == "await" {
+    return fail_at(current, "{name} is a word of the language, not a name")
+  }
+  set_scratch(advance(current, pos), name)
+}
 function emit(p: Parser, step: Instr) -> Parser {
   if p.problem != "" { return p }
-  if length(p.code) >= 4096 {
-    return fail_at(p, "a program holds at most 4096 instructions")
+  if length(p.code) >= 8192 {
+    return fail_at(p, "a program holds at most 8192 instructions")
   }
-  parser_copy(p, p.pos, append(p.code, step), p.constants, p.names, p.problem, p.depth)
+  parser_copy(p, p.pos, append(p.code, step), p.constants,
+    p.names, p.problem, p.depth)
 }
 function emit_op(p: Parser, op: Text) -> Parser {
   emit(p, instruction(op))
+}
+function emit_arg(p: Parser, op: Text, arg: Int) -> Parser {
+  emit(p, instruction_arg(op, arg))
+}
+function emit_text(p: Parser, op: Text, arg: Int, text: Text) -> Parser {
+  emit(p, Instr { op: op, arg: arg, text: text })
 }
 function emit_const(p: Parser, value: Value) -> Parser {
   if p.problem != "" { return p }
   change slot = constant_slot(p.constants, value)
   change constants = p.constants
   if slot < 0 {
-    if length(constants) >= 1024 {
-      return fail_at(p, "a program holds at most 1024 constants")
+    if length(constants) >= 2048 {
+      return fail_at(p, "a program holds at most 2048 constants")
     }
     constants = append(constants, value)
     slot = length(constants) - 1
   }
-  emit(parser_copy(p, p.pos, p.code, constants, p.names, p.problem, p.depth),
-    instruction_arg("push_const", slot))
+  emit(parser_copy(p, p.pos, p.code, constants, p.names,
+    p.problem, p.depth), instruction_arg("push_const", slot))
 }
-function patch_jump(p: Parser, index: Int, target: Int) -> Parser {
+function patch_instr(p: Parser, index: Int, arg: Int, text: Text) -> Parser {
   change code = p.code
   define old = code[index]
-  code[index] = Instr { op: old.op, arg: target, text: old.text }
+  code[index] = Instr { op: old.op, arg: arg, text: text }
   parser_copy(p, p.pos, code, p.constants, p.names, p.problem, p.depth)
+}
+function patch_jump(p: Parser, index: Int, target: Int) -> Parser {
+  define old = p.code[index]
+  patch_instr(p, index, target, old.text)
 }
 function deeper(p: Parser) -> Parser {
   if p.depth >= 64 {
-    return fail_at(p, "an expression nests at most 64 deep")
+    return fail_at(p, "the source nests at most 64 deep here")
   }
-  parser_copy(p, p.pos, p.code, p.constants, p.names, p.problem, p.depth + 1)
+  parser_copy(p, p.pos, p.code, p.constants, p.names,
+    p.problem, p.depth + 1)
 }
 function shallower(p: Parser) -> Parser {
   change depth = p.depth - 1
   if depth < 0 { depth = 0 }
-  parser_copy(p, p.pos, p.code, p.constants, p.names, p.problem, depth)
+  parser_copy(p, p.pos, p.code, p.constants, p.names,
+    p.problem, depth)
+}
+function expect_char(p: Parser, wanted: Text, problem: Text) -> Parser {
+  change current = skip_spaces(p)
+  if current.problem != "" { return current }
+  if peek(current) != wanted { return fail_at(current, problem) }
+  advance(current, current.pos + 1)
+}
+# Allocate the next slot in this frame. The slot is
+# length(p.names) before the call; display is the name
+# shown in program.names, or "" for a slot nobody
+# outside needs to name.
+function alloc_slot(p: Parser, display: Text) -> Parser {
+  if p.problem != "" { return p }
+  if length(p.names) >= 256 {
+    return fail_at(p, "a frame holds at most 256 locals")
+  }
+  parser_copy(p, p.pos, p.code, p.constants,
+    append(p.names, display), p.problem, p.depth)
+}
+function add_scope(p: Parser, name: Text, slot: Int, mutable: Bool) -> Parser {
+  set_scope(p, append(p.scope_names, name),
+    append(p.scope_slots, slot), append(p.scope_mutable, mutable),
+    p.scope_marks)
+}
+function scope_index(p: Parser, name: Text) -> Int {
+  change index = length(p.scope_names) - 1
+  while index >= 0 {
+    if p.scope_names[index] == name { return index }
+    index = index - 1
+  }
+  0 - 1
+}
+function in_current_scope(p: Parser, name: Text) -> Bool {
+  change mark = 0
+  if length(p.scope_marks) > 0 {
+    mark = p.scope_marks[length(p.scope_marks) - 1]
+  }
+  change index = length(p.scope_names) - 1
+  while index >= mark {
+    if p.scope_names[index] == name { return true }
+    index = index - 1
+  }
+  false
+}
+function truncate_scope(p: Parser, mark: Int) -> Parser {
+  change names: List<Text> = []
+  change slots: List<Int> = []
+  change mutable: List<Bool> = []
+  change index = 0
+  while index < mark and index < length(p.scope_names) {
+    names = append(names, p.scope_names[index])
+    slots = append(slots, p.scope_slots[index])
+    mutable = append(mutable, p.scope_mutable[index])
+    index = index + 1
+  }
+  set_scope(p, names, slots, mutable, p.scope_marks)
+}
+function capture_index(p: Parser, name: Text) -> Int {
+  change index = 0
+  while index < length(p.captures) {
+    if p.captures[index] == name { return index }
+    index = index + 1
+  }
+  0 - 1
+}
+function capture_dest(p: Parser, index: Int) -> Int {
+  define spec = p.capture_specs[index]
+  define halves = split(spec, "=")
+  match parse_int(halves[0]) {
+    success(value) => value
+    failure(problem) => 0
+  }
+}
+function capture_mutable(p: Parser, index: Int) -> Bool {
+  ends_with(p.capture_specs[index], ":m")
+}
+function add_capture(p: Parser, name: Text, source: Text, mutable: Bool) -> Parser {
+  define dest = length(p.names)
+  change current = alloc_slot(p, name)
+  if current.problem != "" { return current }
+  change flag = "i"
+  if mutable { flag = "m" }
+  current = set_captures(current, append(current.captures, name),
+    append(current.capture_specs, "{dest}={source}:{flag}"))
+  set_scratch(current, "{dest}")
+}
+function outer_index(p: Parser, name: Text) -> Int {
+  change index = length(p.outer_names) - 1
+  while index >= 0 {
+    if p.outer_names[index] == name { return index }
+    index = index - 1
+  }
+  0 - 1
+}
+function function_index(p: Parser, name: Text) -> Int {
+  change index = 0
+  while index < length(p.functions) {
+    if p.functions[index] == name { return index }
+    index = index + 1
+  }
+  0 - 1
+}
+# Resolve a name to a slot in this frame, capturing it
+# from outside when needed. scratch holds the slot, or
+# -1 when the name is not known here. Mutable in
+# scratch is not kept; callers that assign check first
+# with name_mutable.
+function resolve_slot(p: Parser, name: Text) -> Parser {
+  define scoped = scope_index(p, name)
+  if scoped >= 0 {
+    return set_scratch(p, "{p.scope_slots[scoped]}")
+  }
+  define captured = capture_index(p, name)
+  if captured >= 0 {
+    return set_scratch(p, "{capture_dest(p, captured)}")
+  }
+  define outer = outer_index(p, name)
+  if outer >= 0 {
+    return add_capture(p, name, "{p.outer_slots[outer]}",
+      p.outer_mutable[outer])
+  }
+  define named = function_index(p, name)
+  if named >= 0 {
+    return add_capture(p, name, "g{named}", false)
+  }
+  set_scratch(p, "-1")
+}
+function name_mutable(p: Parser, name: Text) -> Bool {
+  define scoped = scope_index(p, name)
+  if scoped >= 0 { return p.scope_mutable[scoped] }
+  define captured = capture_index(p, name)
+  if captured >= 0 { return capture_mutable(p, captured) }
+  define outer = outer_index(p, name)
+  if outer >= 0 { return p.outer_mutable[outer] }
+  false
+}
+function name_known(p: Parser, name: Text) -> Bool {
+  scope_index(p, name) >= 0 or capture_index(p, name) >= 0 or
+    outer_index(p, name) >= 0 or function_index(p, name) >= 0
+}
+function scratch_int(p: Parser) -> Int {
+  match parse_int(p.scratch) {
+    success(value) => value
+    failure(problem) => 0 - 1
+  }
+}
+function emit_load(p: Parser, name: Text) -> Parser {
+  if name == "pi" and not name_known(p, name) {
+    return emit_const(p, float_value(pi))
+  }
+  if name == "e" and not name_known(p, name) {
+    return emit_const(p, float_value(e))
+  }
+  if p.level != 1 and scope_index(p, name) < 0 and
+      capture_index(p, name) < 0 and outer_index(p, name) < 0 and
+      function_index(p, name) >= 0 {
+    return emit_text(p, "load_global", function_index(p, name), name)
+  }
+  change current = resolve_slot(p, name)
+  define slot = scratch_int(current)
+  if slot >= 0 {
+    return emit_arg(current, "load_local", slot)
+  }
+  if current.inputs and current.level == 0 {
+    define input_slot = length(current.names)
+    current = alloc_slot(current, name)
+    if current.problem != "" { return current }
+    current = add_scope(current, name, input_slot, false)
+    return emit_arg(current, "load_local", input_slot)
+  }
+  if current.inputs and current.level == 1 {
+    # A closure in an expression capturing a value the
+    # caller gives by name: reserve the outer slot now,
+    # compile_function adds it to the program names.
+    define input_slot = current.outer_alloc
+    change outer_names = append(current.outer_names, name)
+    change outer_slots = append(current.outer_slots, input_slot)
+    change outer_mutable = append(current.outer_mutable, false)
+    current = Parser {
+      letters: current.letters, pos: current.pos, code: current.code,
+      constants: current.constants, names: current.names,
+      problem: current.problem, depth: current.depth,
+      scope_names: current.scope_names, scope_slots: current.scope_slots,
+      scope_mutable: current.scope_mutable,
+      scope_marks: current.scope_marks, captures: current.captures,
+      capture_specs: current.capture_specs, outer_names: outer_names,
+      outer_slots: outer_slots, outer_mutable: outer_mutable,
+      outer_alloc: input_slot + 1, functions: current.functions,
+      defined: current.defined, records: current.records,
+      loop_patches: current.loop_patches, level: current.level,
+      hidden: current.hidden, has_value: current.has_value,
+      inputs: current.inputs, scratch: current.scratch
+    }
+    current = add_capture(current, name, "{input_slot}", false)
+    return emit_arg(current, "load_local", scratch_int(current))
+  }
+  fail_at(current, "I don't know {name} yet; define it before using it")
+}
+function unsupported_word(name: Text) -> Text {
+  if name == "show" or name == "ask" {
+    return "{name} is not in the bytecode subset yet"
+  }
+  if name == "degrees" or name == "radians" or
+      name == "in_degrees" or name == "in_radians" or
+      name == "sin" or name == "cos" or name == "tan" or
+      name == "asin" or name == "acos" or name == "atan" {
+    return "Angle words are not in the bytecode subset yet"
+  }
+  if name == "seconds" or name == "milliseconds" or name == "wait" {
+    return "Duration words are not in the bytecode subset yet"
+  }
+  if name == "read_file" or name == "write_file" or
+      name == "append_file" or name == "file_exists" {
+    return "file words are not in the bytecode subset yet"
+  }
+  ""
+}
+function record_fields(p: Parser, name: Text) -> List<Text> {
+  for each entry in p.records {
+    define halves = split(entry, ":")
+    if halves[0] == name {
+      if length(halves) < 2 or halves[1] == "" {
+        change empty: List<Text> = []
+        return empty
+      }
+      return split(halves[1], ",")
+    }
+  }
+  change missing: List<Text> = ["?"]
+  missing
+}
+# First pass over a block: register top-level named
+# functions and records, so calls and record values
+# can come before their definitions like the language.
+function prescan(p: Parser) -> Parser {
+  change functions = p.functions
+  change records = p.records
+  change pos = 0
+  change depth = 0
+  change modes: List<Text> = ["code"]
+  change braces: List<Int> = [0]
+  while pos < length(p.letters) {
+    define mode = modes[length(modes) - 1]
+    define letter = p.letters[pos]
+    change next = ""
+    if pos + 1 < length(p.letters) { next = p.letters[pos + 1] }
+    if mode == "text" {
+      if letter == "\\" {
+        pos = pos + 2
+      } else if letter == "\"" {
+        modes = drop_last_text(modes)
+        braces = drop_last_int(braces)
+        pos = pos + 1
+      } else if letter == "{{" and next == "{{" {
+        pos = pos + 2
+      } else if letter == "}}" and next == "}}" {
+        pos = pos + 2
+      } else if letter == "{{" {
+        modes = append(modes, "interp")
+        braces = append(braces, 1)
+        pos = pos + 1
+      } else {
+        pos = pos + 1
+      }
+    } else if letter == "\"" {
+      modes = append(modes, "text")
+      braces = append(braces, 0)
+      pos = pos + 1
+    } else if letter == "#" or (letter == "/" and next == "/") {
+      while pos < length(p.letters) and p.letters[pos] != "\n" {
+        pos = pos + 1
+      }
+    } else if letter == "{{" {
+      if mode == "interp" {
+        braces[length(braces) - 1] = braces[length(braces) - 1] + 1
+      } else {
+        depth = depth + 1
+      }
+      pos = pos + 1
+    } else if letter == "}}" {
+      if mode == "interp" {
+        braces[length(braces) - 1] = braces[length(braces) - 1] - 1
+        if braces[length(braces) - 1] <= 0 {
+          modes = drop_last_text(modes)
+          braces = drop_last_int(braces)
+        }
+      } else {
+        depth = depth - 1
+      }
+      pos = pos + 1
+    } else if is_letter(letter) {
+      change end = pos
+      change word = ""
+      while end < length(p.letters) and is_name_char(p.letters[end]) {
+        word = word + p.letters[end]
+        end = end + 1
+      }
+      if depth == 0 and length(modes) == 1 and
+          (word == "function" or word == "record") {
+        change at = end
+        while at < length(p.letters) and
+            (p.letters[at] == " " or p.letters[at] == "\t" or
+             p.letters[at] == "\n" or p.letters[at] == "\r") {
+          at = at + 1
+        }
+        change name = ""
+        while at < length(p.letters) and is_name_char(p.letters[at]) {
+          name = name + p.letters[at]
+          at = at + 1
+        }
+        change after = at
+        while after < length(p.letters) and
+            (p.letters[after] == " " or p.letters[after] == "\t" or
+             p.letters[after] == "\n" or p.letters[after] == "\r") {
+          after = after + 1
+        }
+        if word == "function" and name != "" and
+            after < length(p.letters) and p.letters[after] == "(" and
+            not contains(functions, name) {
+          functions = append(functions, name)
+        }
+        if word == "record" and record_name(name) and
+            after < length(p.letters) and p.letters[after] == "{{" {
+          change fields: List<Text> = []
+          change scan = after + 1
+          change inner = 1
+          while scan < length(p.letters) and inner > 0 {
+            define here = p.letters[scan]
+            if here == "{{" {
+              inner = inner + 1
+              scan = scan + 1
+            } else if here == "}}" {
+              inner = inner - 1
+              scan = scan + 1
+            } else if is_letter(here) and inner == 1 {
+              change word_end = scan
+              change field = ""
+              while word_end < length(p.letters) and
+                  is_name_char(p.letters[word_end]) {
+                field = field + p.letters[word_end]
+                word_end = word_end + 1
+              }
+              change colon = word_end
+              while colon < length(p.letters) and
+                  p.letters[colon] == " " {
+                colon = colon + 1
+              }
+              if colon < length(p.letters) and
+                  p.letters[colon] == ":" {
+                fields = append(fields, field)
+              }
+              scan = word_end
+            } else {
+              scan = scan + 1
+            }
+          }
+          change known = false
+          for each entry in records {
+            if starts_with(entry, "{name}:") { known = true }
+          }
+          if not known {
+            records = append(records, name + ":" + join(fields, ","))
+          }
+          pos = scan
+        } else {
+          pos = end
+        }
+      } else {
+        pos = end
+      }
+    } else {
+      pos = pos + 1
+    }
+  }
+  set_registered(p, functions, p.defined, records)
+}
+function drop_last_text(values: List<Text>) -> List<Text> {
+  change out: List<Text> = []
+  change index = 0
+  while index + 1 < length(values) {
+    out = append(out, values[index])
+    index = index + 1
+  }
+  out
+}
+# ---- Expressions ----
+function parse_number(p: Parser) -> Parser {
+  change pos = p.pos
+  change digits = ""
+  change number = 0
+  change overflow = false
+  while pos < length(p.letters) and
+      (contains("0123456789", p.letters[pos]) or
+       p.letters[pos] == "_") {
+    if p.letters[pos] != "_" {
+      digits = digits + p.letters[pos]
+      define digit = match parse_int(p.letters[pos]) {
+        success(value) => value
+        failure(problem) => 0
+      }
+      if number > 922337203685477580 or
+          (number == 922337203685477580 and digit > 7) {
+        overflow = true
+      } else if not overflow {
+        number = number * 10 + digit
+      }
+    }
+    pos = pos + 1
+  }
+  change is_decimal = false
+  change mantissa = digits
+  if pos + 1 < length(p.letters) and p.letters[pos] == "." and
+      contains("0123456789", p.letters[pos + 1]) {
+    is_decimal = true
+    mantissa = mantissa + "."
+    pos = pos + 1
+    while pos < length(p.letters) and
+        (contains("0123456789", p.letters[pos]) or
+         p.letters[pos] == "_") {
+      if p.letters[pos] != "_" {
+        mantissa = mantissa + p.letters[pos]
+        digits = digits + p.letters[pos]
+      }
+      pos = pos + 1
+    }
+  }
+  change exponent = 0
+  if pos < length(p.letters) and
+      (p.letters[pos] == "e" or p.letters[pos] == "E") {
+    change probe = pos + 1
+    change sign = 1
+    if probe < length(p.letters) and
+        (p.letters[probe] == "+" or p.letters[probe] == "-") {
+      if p.letters[probe] == "-" { sign = 0 - 1 }
+      probe = probe + 1
+    }
+    if probe < length(p.letters) and
+        contains("0123456789", p.letters[probe]) {
+      is_decimal = true
+      change value = 0
+      while probe < length(p.letters) and
+          contains("0123456789", p.letters[probe]) {
+        value = value * 10 + match parse_int(p.letters[probe]) {
+          success(digit) => digit
+          failure(problem) => 0
+        }
+        if value > 1000 { value = 1001 }
+        probe = probe + 1
+      }
+      exponent = sign * value
+      pos = probe
+    }
+  }
+  change next = advance(p, pos)
+  if not is_decimal {
+    if overflow {
+      return fail_at(p, "a whole number is from -9223372036854775808 to 9223372036854775807")
+    }
+    return emit_const(next, int_value(number))
+  }
+  change significant = 0
+  change seen = false
+  for each digit in split(digits, "") {
+    if digit != "0" { seen = true }
+    if seen { significant = significant + 1 }
+  }
+  if significant > 28 {
+    return fail_at(p, "a Decimal keeps 28 significant digits")
+  }
+  if exponent > 100 or exponent < 0 - 100 {
+    return fail_at(p, "a Decimal exponent here is from -100 to 100")
+  }
+  # Shift the decimal point in the digits themselves,
+  # so the value stays exact.
+  change point = length(split(mantissa, ".")[0]) + exponent
+  change shifted = ""
+  if point <= 0 {
+    shifted = "0."
+    change zeros = 0 - point
+    while zeros > 0 {
+      shifted = shifted + "0"
+      zeros = zeros - 1
+    }
+    shifted = shifted + digits
+  } else if point >= length(digits) {
+    shifted = digits
+    change zeros = point - length(digits)
+    while zeros > 0 {
+      shifted = shifted + "0"
+      zeros = zeros - 1
+    }
+  } else {
+    change at = 0
+    for each digit in split(digits, "") {
+      if at == point { shifted = shifted + "." }
+      shifted = shifted + digit
+      at = at + 1
+    }
+  }
+  match parse_decimal(shifted) {
+    success(amount) => {
+      return emit_const(next, decimal_value(amount))
+    }
+    failure(problem) => {
+      return fail_at(p, "that Decimal is out of range")
+    }
+  }
+}
+function parse_text_literal(p: Parser) -> Parser {
+  change current = advance(p, p.pos + 1)
+  change segment = ""
+  change started = false
+  while true {
+    if current.problem != "" { return current }
+    if current.pos >= length(current.letters) {
+      return fail_at(current, "the text is never closed with a quote")
+    }
+    define letter = peek(current)
+    if letter == "\"" {
+      current = advance(current, current.pos + 1)
+      if not started {
+        return emit_const(current, text_value(segment))
+      }
+      if segment != "" {
+        current = emit_const(current, text_value(segment))
+        current = emit_op(current, "add")
+      }
+      return current
+    }
+    if letter == "\n" {
+      return fail_at(current, "text cannot run over a new line here")
+    }
+    if letter == "\\" {
+      define escaped = peek_second(current)
+      if escaped == "n" { segment = segment + "\n" }
+      else if escaped == "r" { segment = segment + "\r" }
+      else if escaped == "t" { segment = segment + "\t" }
+      else if escaped == "\"" { segment = segment + "\"" }
+      else if escaped == "\\" { segment = segment + "\\" }
+      else {
+        return fail_at(current, "in text, a backslash only escapes n, r, t, quote or backslash")
+      }
+      current = advance(current, current.pos + 2)
+    } else if letter == "{{" and peek_second(current) == "{{" {
+      segment = segment + "{{"
+      current = advance(current, current.pos + 2)
+    } else if letter == "}}" and peek_second(current) == "}}" {
+      segment = segment + "}}"
+      current = advance(current, current.pos + 2)
+    } else if letter == "}}" {
+      return fail_at(current, "this text has a }} without a matching {{; write }}}} for a literal brace")
+    } else if letter == "{{" {
+      if not started {
+        current = emit_const(current, text_value(segment))
+        started = true
+      } else if segment != "" {
+        current = emit_const(current, text_value(segment))
+        current = emit_op(current, "add")
+      }
+      segment = ""
+      current = advance(current, current.pos + 1)
+      current = parse_or(deeper(current))
+      current = shallower(skip_spaces(current))
+      if current.problem != "" { return current }
+      if peek(current) != "}}" {
+        return fail_at(current, "the value inside the braces is never closed")
+      }
+      current = advance(current, current.pos + 1)
+      current = emit_op(current, "to_text")
+      current = emit_op(current, "add")
+    } else {
+      segment = segment + letter
+      current = advance(current, current.pos + 1)
+    }
+    if length(segment) > 500 {
+      return fail_at(current, "a text constant is at most 500 characters")
+    }
+  }
+  current
+}
+function parse_call_args(p: Parser) -> Parser {
+  change current = expect_char(p, "(", "a ( opens the values here")
+  current = skip_spaces(current)
+  change count = 0
+  if peek(current) == ")" {
+    return set_scratch(advance(current, current.pos + 1), "0")
+  }
+  while current.problem == "" {
+    current = parse_or(deeper(current))
+    current = shallower(skip_spaces(current))
+    count = count + 1
+    if count > 32 {
+      return fail_at(current, "a call passes at most 32 values")
+    }
+    if peek(current) == "," {
+      current = skip_spaces(advance(current, current.pos + 1))
+    } else if peek(current) == ")" {
+      return set_scratch(advance(current, current.pos + 1), "{count}")
+    } else {
+      return fail_at(current, "expected , or ) in the values")
+    }
+  }
+  current
+}
+function parse_list_literal(p: Parser) -> Parser {
+  change current = advance(p, p.pos + 1)
+  current = skip_spaces(current)
+  change count = 0
+  if peek(current) == "]" {
+    current = advance(current, current.pos + 1)
+    return emit_arg(current, "build_list", 0)
+  }
+  while current.problem == "" {
+    current = parse_or(deeper(current))
+    current = shallower(skip_spaces(current))
+    count = count + 1
+    if count > 1024 {
+      return fail_at(current, "a list literal holds at most 1024 items here")
+    }
+    if peek(current) == "," {
+      current = skip_spaces(advance(current, current.pos + 1))
+      if peek(current) == "]" {
+        current = advance(current, current.pos + 1)
+        return emit_arg(current, "build_list", count)
+      }
+    } else if peek(current) == "]" {
+      current = advance(current, current.pos + 1)
+      return emit_arg(current, "build_list", count)
+    } else {
+      return fail_at(current, "expected , or ] in the list")
+    }
+  }
+  current
+}
+function parse_map_literal(p: Parser) -> Parser {
+  change current = advance(p, p.pos + 1)
+  current = skip_spaces(current)
+  change count = 0
+  if peek(current) == "}}" {
+    current = advance(current, current.pos + 1)
+    return emit_arg(current, "build_map", 0)
+  }
+  while current.problem == "" {
+    current = parse_or(deeper(current))
+    current = shallower(current)
+    current = expect_char(current, ":", "a map entry reads key: value")
+    current = parse_or(deeper(current))
+    current = shallower(skip_spaces(current))
+    count = count + 1
+    if count > 1024 {
+      return fail_at(current, "a map literal holds at most 1024 entries here")
+    }
+    if peek(current) == "," {
+      current = skip_spaces(advance(current, current.pos + 1))
+      if peek(current) == "}}" {
+        current = advance(current, current.pos + 1)
+        return emit_arg(current, "build_map", count)
+      }
+    } else if peek(current) == "}}" {
+      current = advance(current, current.pos + 1)
+      return emit_arg(current, "build_map", count)
+    } else {
+      return fail_at(current, "expected , or }} in the map")
+    }
+  }
+  current
+}
+function parse_record_literal(p: Parser, name: Text) -> Parser {
+  change current = skip_inline(p)
+  current = advance(current, current.pos + 1)
+  current = skip_spaces(current)
+  change given: List<Text> = []
+  if peek(current) == "}}" {
+    current = advance(current, current.pos + 1)
+  } else {
+    change reading = true
+    while reading and current.problem == "" {
+      current = read_name(current)
+      if current.problem != "" { return current }
+      define field = current.scratch
+      if contains(given, field) {
+        return fail_at(current, "{name} has the field {field} twice")
+      }
+      given = append(given, field)
+      current = expect_char(current, ":", "a record field reads name: value")
+      current = emit_const(current, text_value(field))
+      current = parse_or(deeper(current))
+      current = shallower(skip_spaces(current))
+      if length(given) > 1024 {
+        return fail_at(current, "a record holds at most 1024 fields here")
+      }
+      if peek(current) == "," {
+        current = skip_spaces(advance(current, current.pos + 1))
+        if peek(current) == "}}" {
+          current = advance(current, current.pos + 1)
+          reading = false
+        }
+      } else if peek(current) == "}}" {
+        current = advance(current, current.pos + 1)
+        reading = false
+      } else {
+        return fail_at(current, "expected , or }} in the record")
+      }
+    }
+  }
+  define wanted = record_fields(current, name)
+  if length(wanted) == 0 or wanted[0] != "?" {
+    if length(wanted) != length(given) {
+      return fail_at(current, name + " fields are " + join(wanted, ", "))
+    }
+    for each field in wanted {
+      if not contains(given, field) {
+        return fail_at(current, "{name} needs the field {field}")
+      }
+    }
+  }
+  emit_text(current, "build_record", length(given), name)
+}
+function parse_map_filter(p: Parser, name: Text) -> Parser {
+  change current = expect_char(p, "(", "a ( opens the values here")
+  current = parse_or(deeper(current))
+  current = shallower(current)
+  current = emit_op(current, "require_list")
+  current = expect_char(current, ",", "{name} takes a list and a function")
+  # The list value is under the function value once the
+  # second value is worked out, so park the list in a
+  # hidden slot first: swap it below via a slot now.
+  define list_slot = length(current.names)
+  current = alloc_slot(current, "")
+  # list is on the stack top at this point in the code
+  # being built only if the function value has not been
+  # emitted yet; bind it before parsing the function.
+  # (The bind instruction lands after the list code and
+  # before the function code, which is the order the
+  # machine runs them.)
+  current = emit_arg(current, "bind_local", list_slot)
+  current = parse_or(deeper(current))
+  current = shallower(current)
+  current = expect_char(current, ")", "expected ) after the function")
+  define fn_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = emit_arg(current, "bind_local", fn_slot)
+  define result_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = emit_arg(current, "build_list", 0)
+  current = emit_arg(current, "bind_local", result_slot)
+  define index_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = emit_const(current, int_value(0))
+  current = emit_arg(current, "bind_local", index_slot)
+  define loop_start = length(current.code)
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_arg(current, "load_local", list_slot)
+  current = emit_text(current, "builtin", 1, "length")
+  current = emit_op(current, "less")
+  define jump_end = length(current.code)
+  current = emit_arg(current, "jump_if_false", 0)
+  current = emit_arg(current, "load_local", fn_slot)
+  current = emit_arg(current, "load_local", list_slot)
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_op(current, "index")
+  current = emit_arg(current, "call_value", 1)
+  change jump_skip = 0 - 1
+  if name == "map" {
+    current = emit_arg(current, "load_local", result_slot)
+    current = emit_op(current, "swap")
+    current = emit_text(current, "builtin", 2, "append")
+    current = emit_arg(current, "store_local", result_slot)
+  } else {
+    jump_skip = length(current.code)
+    current = emit_arg(current, "jump_if_false", 0)
+    current = emit_arg(current, "load_local", result_slot)
+    current = emit_arg(current, "load_local", list_slot)
+    current = emit_arg(current, "load_local", index_slot)
+    current = emit_op(current, "index")
+    current = emit_text(current, "builtin", 2, "append")
+    current = emit_arg(current, "store_local", result_slot)
+  }
+  if jump_skip >= 0 {
+    current = patch_jump(current, jump_skip, length(current.code))
+  }
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_const(current, int_value(1))
+  current = emit_op(current, "add")
+  current = emit_arg(current, "store_local", index_slot)
+  current = emit_arg(current, "jump", loop_start)
+  current = patch_jump(current, jump_end, length(current.code))
+  emit_arg(current, "load_local", result_slot)
+}
+function parse_match(p: Parser) -> Parser {
+  change current: Parser = parse_or(deeper(p))
+  current = shallower(current)
+  current = expect_char(current, "{{", "a {{ opens the match cases here")
+  change family = ""
+  change seen: List<Text> = []
+  change end_jumps: List<Int> = []
+  change branches = 0
+  while current.problem == "" {
+    current = skip_spaces(current)
+    if peek(current) == "}}" {
+      current = advance(current, current.pos + 1)
+      if branches == 0 {
+        return fail_at(current, "match needs at least one case")
+      }
+      if not contains(seen, "_") {
+        change complete = false
+        if family == "result" and contains(seen, "success") and
+            contains(seen, "failure") {
+          complete = true
+        }
+        if family == "option" and contains(seen, "some") and
+            contains(seen, "none") {
+          complete = true
+        }
+        if family == "record" { complete = true }
+        if not complete {
+          return fail_at(current, "match needs every case, or _ for the rest")
+        }
+      }
+      current = emit_text(current, "fail", 0,
+        "match has no case for this value")
+      for each jump_at in end_jumps {
+        current = patch_jump(current, jump_at, length(current.code))
+      }
+      return current
+    }
+    branches = branches + 1
+    if branches > 64 {
+      return fail_at(current, "match holds at most 64 cases here")
+    }
+    change pattern = ""
+    change binding = ""
+    change record_name_text = ""
+    change fields: List<Text> = []
+    change bindings: List<Text> = []
+    if peek(current) == "_" {
+      pattern = "_"
+      current = advance(current, current.pos + 1)
+    } else {
+      change at = current.pos
+      change word = ""
+      while at < length(current.letters) and
+          is_name_char(current.letters[at]) {
+        word = word + current.letters[at]
+        at = at + 1
+      }
+      current = advance(current, at)
+      if word == "success" or word == "failure" or word == "some" {
+        pattern = word
+        current = expect_char(current, "(", "a case reads {word}(name)")
+        current = read_name(current)
+        if current.problem != "" { return current }
+        binding = current.scratch
+        current = expect_char(current, ")", "expected ) after the case name")
+      } else if word == "none" {
+        pattern = "none"
+      } else if record_name(word) {
+        pattern = "record"
+        record_name_text = word
+        current = expect_char(current, "{{", "a record case reads {word} {{ field: name }}")
+        current = skip_spaces(current)
+        if peek(current) == "}}" {
+          current = advance(current, current.pos + 1)
+        } else {
+          change reading = true
+          while reading and current.problem == "" {
+            current = read_name(current)
+            if current.problem != "" { return current }
+            fields = append(fields, current.scratch)
+            current = expect_char(current, ":", "a record case reads field: name")
+            current = read_name(current)
+            if current.problem != "" { return current }
+            bindings = append(bindings, current.scratch)
+            current = skip_spaces(current)
+            if peek(current) == "," {
+              current = skip_spaces(advance(current, current.pos + 1))
+              if peek(current) == "}}" {
+                current = advance(current, current.pos + 1)
+                reading = false
+              }
+            } else if peek(current) == "}}" {
+              current = advance(current, current.pos + 1)
+              reading = false
+            } else {
+              return fail_at(current, "expected , or }} in the record case")
+            }
+          }
+        }
+      } else {
+        return fail_at(current, "a match case is success, failure, some, none, a record or _")
+      }
+    }
+    change this_family = "record"
+    if pattern == "success" or pattern == "failure" {
+      this_family = "result"
+    }
+    if pattern == "some" or pattern == "none" {
+      this_family = "option"
+    }
+    if pattern != "_" {
+      if family == "" { family = this_family }
+      else if family != this_family {
+        return fail_at(current, "match cases are for different kinds of value")
+      }
+      if contains(seen, pattern) and pattern != "record" {
+        return fail_at(current, "match has the {pattern} case twice")
+      }
+      seen = append(seen, pattern)
+    } else {
+      seen = append(seen, "_")
+    }
+    current = skip_spaces(current)
+    if peek(current) != "=" or peek_second(current) != ">" {
+      return fail_at(current, "a match case reads pattern => value")
+    }
+    current = advance(current, current.pos + 2)
+    # Test the scrutinee, bind, then drop it.
+    change jump_next = 0 - 1
+    if pattern != "_" {
+      current = emit_op(current, "dup")
+      change test = pattern
+      if pattern == "none" { test = "none_option" }
+      if pattern == "record" { test = "record:{record_name_text}" }
+      current = emit_text(current, "is_kind", 0, test)
+      jump_next = length(current.code)
+      current = emit_arg(current, "jump_if_false", 0)
+    }
+    define mark = length(current.scope_names)
+    if binding != "" {
+      define slot = length(current.names)
+      current = alloc_slot(current, "")
+      current = add_scope(current, binding, slot, false)
+      current = emit_op(current, "dup")
+      current = emit_op(current, "unwrap")
+      current = emit_arg(current, "bind_local", slot)
+    }
+    change field_at = 0
+    while field_at < length(fields) {
+      define slot = length(current.names)
+      current = alloc_slot(current, "")
+      current = add_scope(current, bindings[field_at], slot, false)
+      current = emit_op(current, "dup")
+      current = emit_text(current, "field", 0, fields[field_at])
+      current = emit_arg(current, "bind_local", slot)
+      field_at = field_at + 1
+    }
+    current = emit_op(current, "pop")
+    current = skip_spaces(current)
+    if peek(current) == "{{" {
+      current = parse_block(current)
+      if not current.has_value {
+        current = emit_const(current, unit_value())
+      }
+    } else {
+      current = parse_or(deeper(current))
+      current = shallower(current)
+    }
+    current = truncate_scope(current, mark)
+    define jump_end = length(current.code)
+    current = emit_arg(current, "jump", 0)
+    end_jumps = append(end_jumps, jump_end)
+    if jump_next >= 0 {
+      current = patch_jump(current, jump_next, length(current.code))
+    }
+  }
+  current
 }
 function parse_atom(p: Parser) -> Parser {
   change current = skip_spaces(p)
   if current.problem != "" { return current }
   define letter = peek(current)
   if letter == "" {
-    return fail_at(current, "the expression ended where a value was expected")
+    return fail_at(current, "the source ended where a value was expected")
   }
   if letter == "(" {
-    change next = parser_copy(current, current.pos + 1, current.code, current.constants, current.names, current.problem, current.depth)
-    next = parse_or(deeper(next))
-    next = shallower(skip_spaces(next))
-    if next.problem != "" { return next }
-    if peek(next) != ")" {
-      return fail_at(next, "a bracket opened here is never closed")
+    current = advance(current, current.pos + 1)
+    current = parse_or(deeper(current))
+    current = shallower(skip_spaces(current))
+    if peek(current) != ")" {
+      return fail_at(current, "a bracket opened here is never closed")
     }
-    return parser_copy(next, next.pos + 1, next.code, next.constants, next.names, next.problem, next.depth)
+    return advance(current, current.pos + 1)
   }
   if contains("0123456789", letter) {
-    change pos = current.pos
-    change number = 0
-    while pos < length(current.letters) and
-        contains("0123456789", current.letters[pos]) {
-      define digit = match parse_int(current.letters[pos]) {
-        success(value) => value
-        failure(problem) => 0
-      }
-      if number > 214748364 or (number == 214748364 and digit > 7) {
-        return fail_at(current, "a whole number is from -2147483648 to 2147483647")
-      }
-      number = number * 10 + digit
-      pos = pos + 1
-    }
-    change next = parser_copy(current, pos, current.code, current.constants, current.names, current.problem, current.depth)
-    return emit_const(next, int_value(number))
+    return parse_number(current)
   }
   if letter == "\"" {
-    change pos = current.pos + 1
-    change text = ""
-    change closed = false
-    while pos < length(current.letters) and not closed {
-      define inside = current.letters[pos]
-      if inside == "\"" {
-        closed = true
-        pos = pos + 1
-      } else if inside == "\\" {
-        if pos + 1 >= length(current.letters) {
-          return fail_at(current, "the text ends in the middle of an escape")
-        }
-        define escaped = current.letters[pos + 1]
-        if escaped == "n" {
-          text = text + "\n"
-        } else if escaped == "t" {
-          text = text + "\t"
-        } else if escaped == "\"" {
-          text = text + "\""
-        } else if escaped == "\\" {
-          text = text + "\\"
-        } else {
-          return fail_at(current, "in text, a backslash only escapes n, t, quote or backslash")
-        }
-        pos = pos + 2
-      } else if inside == "\n" {
-        return fail_at(current, "text cannot run over a new line here")
-      } else {
-        text = text + inside
-        pos = pos + 1
-      }
-      if length(text) > 500 {
-        return fail_at(current, "a text constant is at most 500 characters")
-      }
-    }
-    if not closed {
-      return fail_at(current, "the text is never closed with a quote")
-    }
-    change next = parser_copy(current, pos, current.code, current.constants, current.names, current.problem, current.depth)
-    return emit_const(next, text_value(text))
+    return parse_text_literal(current)
   }
-  if contains("abcdefghijklmnopqrstuvwxyz_", letter) {
-    change pos = current.pos
+  if letter == "[" {
+    return parse_list_literal(deeper(current))
+  }
+  if letter == "{{" {
+    return parse_map_literal(deeper(current))
+  }
+  if is_letter(letter) {
+    change at = current.pos
     change name = ""
-    while pos < length(current.letters) and
-        contains("abcdefghijklmnopqrstuvwxyz0123456789_", current.letters[pos]) {
-      name = name + current.letters[pos]
-      pos = pos + 1
+    while at < length(current.letters) and
+        is_name_char(current.letters[at]) {
+      name = name + current.letters[at]
+      at = at + 1
     }
-    change next = parser_copy(current, pos, current.code, current.constants, current.names, current.problem, current.depth)
-    if name == "true" { return emit_const(next, bool_value(true)) }
-    if name == "false" { return emit_const(next, bool_value(false)) }
+    if length(name) > 40 {
+      return fail_at(current, "a name is at most 40 characters")
+    }
+    change after = advance(current, at)
+    if name == "true" { return emit_const(after, bool_value(true)) }
+    if name == "false" { return emit_const(after, bool_value(false)) }
+    if name == "none" {
+      return emit_const(after, option_none_value())
+    }
     if name == "and" or name == "or" or name == "not" {
       return fail_at(current, "{name} joins values; it is not a value itself")
     }
-    if length(name) > 40 {
-      return fail_at(current, "a local name is at most 40 characters")
-    }
-    change slot = 0 - 1
-    change index = 0
-    while index < length(next.names) {
-      if next.names[index] == name { slot = index }
-      index = index + 1
-    }
-    change names = next.names
-    if slot < 0 {
-      if length(names) >= 256 {
-        return fail_at(current, "a program holds at most 256 locals")
+    if name == "success" or name == "failure" or name == "some" {
+      if peek(skip_inline(after)) != "(" {
+        return fail_at(current, "{name} needs a value in brackets, like {name}(value)")
       }
-      names = append(names, name)
-      slot = length(names) - 1
+      change inner: Parser = parse_call_args(after)
+      if scratch_int(inner) != 1 {
+        return fail_at(inner, "{name} takes exactly one value")
+      }
+      return emit_text(inner, "wrap", 0, name)
     }
-    next = parser_copy(next, next.pos, next.code, next.constants, names, next.problem, next.depth)
-    return emit(next, instruction_arg("load_local", slot))
+    if name == "try" {
+      if current.level != 1 {
+        return fail_at(current, "try only works inside a function that gives a Result")
+      }
+      change inner: Parser = parse_postfix(after)
+      inner = emit_op(inner, "dup")
+      inner = emit_text(inner, "is_kind", 0, "failure")
+      define jump_check = length(inner.code)
+      inner = emit_arg(inner, "jump_if_false", 0)
+      inner = emit_op(inner, "return_value")
+      inner = patch_jump(inner, jump_check, length(inner.code))
+      inner = emit_op(inner, "dup")
+      inner = emit_text(inner, "is_kind", 0, "success")
+      define jump_fail = length(inner.code)
+      inner = emit_arg(inner, "jump_if_false", 0)
+      inner = emit_op(inner, "unwrap")
+      define jump_end = length(inner.code)
+      inner = emit_arg(inner, "jump", 0)
+      inner = patch_jump(inner, jump_fail, length(inner.code))
+      inner = emit_text(inner, "fail", 0, "try needs a Result value")
+      return patch_jump(inner, jump_end, length(inner.code))
+    }
+    if name == "match" {
+      return parse_match(after)
+    }
+    if name == "function" {
+      return compile_function(after, "")
+    }
+    if name == "when" or name == "prepare" or name == "start" or
+        name == "stop" or name == "await" {
+      return fail_at(current, "tasks and when events are not in the bytecode subset yet")
+    }
+    if name == "if" or name == "else" or name == "while" or
+        name == "define" or name == "change" or name == "return" or
+        name == "break" or name == "continue" or name == "for" or
+        name == "use" or name == "public" or name == "record" {
+      return fail_at(current, "{name} cannot start a value here")
+    }
+    define inline = skip_inline(after)
+    if record_name(name) and peek(inline) == "{{" and
+        not name_known(current, name) {
+      return parse_record_literal(after, name)
+    }
+    if peek(inline) == "(" {
+      if name_known(current, name) {
+        change called: Parser = emit_load(current, name)
+        called = advance(called, at)
+        called = parse_call_args(called)
+        return emit_arg(called, "call_value", scratch_int(called))
+      }
+      if name == "map" or name == "filter" {
+        return parse_map_filter(after, name)
+      }
+      if builtin_arity(name) >= 0 {
+        change called: Parser = parse_call_args(after)
+        if scratch_int(called) != builtin_arity(name) {
+          return fail_at(called, "{name} takes {builtin_arity(name)} value(s)")
+        }
+        return emit_text(called, "builtin", scratch_int(called), name)
+      }
+      define problem = unsupported_word(name)
+      if problem != "" { return fail_at(current, problem) }
+      if current.inputs and current.level <= 1 {
+        change called: Parser = emit_load(current, name)
+        called = advance(called, at)
+        called = parse_call_args(called)
+        return emit_arg(called, "call_value", scratch_int(called))
+      }
+      return fail_at(current, "I don't know {name} yet; define it before using it")
+    }
+    change loaded: Parser = emit_load(current, name)
+    return advance(loaded, at)
   }
   fail_at(current, "this cannot start a value: {letter}")
+}
+function parse_postfix(p: Parser) -> Parser {
+  change current: Parser = parse_atom(p)
+  while current.problem == "" {
+    define inline = skip_inline(current)
+    if peek(inline) == "." {
+      change at = inline.pos + 1
+      change field = ""
+      while at < length(inline.letters) and
+          is_name_char(inline.letters[at]) {
+        field = field + inline.letters[at]
+        at = at + 1
+      }
+      if field == "" or not plain_name(field) {
+        return fail_at(inline, "a field name follows the dot")
+      }
+      current = emit_text(advance(inline, at), "field", 0, field)
+    } else if peek(inline) == "[" {
+      current = advance(inline, inline.pos + 1)
+      current = parse_or(deeper(current))
+      current = shallower(skip_spaces(current))
+      if peek(current) != "]" {
+        return fail_at(current, "a [ opened here is never closed")
+      }
+      current = advance(current, current.pos + 1)
+      current = emit_op(current, "index")
+    } else {
+      return current
+    }
+  }
+  current
 }
 function parse_unary(p: Parser) -> Parser {
   change current = skip_spaces(p)
   if current.problem != "" { return current }
   if peek(current) == "-" {
-    change next = parser_copy(current, current.pos + 1, current.code, current.constants, current.names, current.problem, current.depth)
-    next = parse_unary(deeper(next))
-    return emit_op(shallower(next), "neg")
+    change inner = advance(current, current.pos + 1)
+    inner = parse_unary(deeper(inner))
+    return emit_op(shallower(inner), "neg")
   }
-  if peek_word(current) == "not" {
-    change next = parser_copy(current, current.pos + 3, current.code, current.constants, current.names, current.problem, current.depth)
-    next = parse_unary(deeper(next))
-    return emit_op(shallower(next), "not")
-  }
-  parse_atom(current)
+  parse_postfix(current)
 }
 function parse_mul(p: Parser) -> Parser {
-  change current = parse_unary(p)
+  change current: Parser = parse_unary(p)
   while current.problem == "" {
-    define spaced = skip_spaces(current)
-    if peek(spaced) != "*" and peek(spaced) != "/" and peek(spaced) != "%" {
-      return spaced
+    define inline = skip_inline(current)
+    if peek(inline) != "*" and peek(inline) != "/" and
+        peek(inline) != "%" {
+      return current
+    }
+    if peek(inline) == "/" and peek_second(inline) == "/" {
+      return current
     }
     change op = "mul"
-    if peek(spaced) == "/" { op = "div" }
-    if peek(spaced) == "%" { op = "rem" }
-    change next = parser_copy(spaced, spaced.pos + 1, spaced.code, spaced.constants, spaced.names, spaced.problem, spaced.depth)
-    next = parse_unary(next)
+    if peek(inline) == "/" { op = "div" }
+    if peek(inline) == "%" { op = "rem" }
+    change next = parse_unary(advance(inline, inline.pos + 1))
     current = emit_op(next, op)
   }
   current
 }
 function parse_add(p: Parser) -> Parser {
-  change current = parse_mul(p)
+  change current: Parser = parse_mul(p)
   while current.problem == "" {
-    define spaced = skip_spaces(current)
-    if peek(spaced) != "+" and peek(spaced) != "-" { return spaced }
+    define inline = skip_inline(current)
+    if peek(inline) != "+" and peek(inline) != "-" {
+      return current
+    }
     change op = "add"
-    if peek(spaced) == "-" { op = "sub" }
-    change next = parser_copy(spaced, spaced.pos + 1, spaced.code, spaced.constants, spaced.names, spaced.problem, spaced.depth)
-    next = parse_mul(next)
+    if peek(inline) == "-" { op = "sub" }
+    change next = parse_mul(advance(inline, inline.pos + 1))
     current = emit_op(next, op)
   }
   current
 }
+function comparison_op(p: Parser) -> Text {
+  define inline = skip_inline(p)
+  define two = peek(inline) + peek_second(inline)
+  if two == "==" { return "equal" }
+  if two == "!=" { return "not_equal" }
+  if two == "<=" { return "less_equal" }
+  if two == ">=" { return "greater_equal" }
+  if peek(inline) == "<" { return "less" }
+  if peek(inline) == ">" { return "greater" }
+  ""
+}
 function parse_compare(p: Parser) -> Parser {
-  change current = parse_add(p)
+  change current: Parser = parse_add(p)
   if current.problem != "" { return current }
-  current = skip_spaces(current)
-  define two = peek(current) + peek_second(current)
-  change op = ""
-  change width = 0
-  if two == "==" {
-    op = "equal"
-    width = 2
-  } else if two == "!=" {
-    op = "not_equal"
-    width = 2
-  } else if two == "<=" {
-    op = "less_equal"
-    width = 2
-  } else if two == ">=" {
-    op = "greater_equal"
-    width = 2
-  } else if peek(current) == "<" {
-    op = "less"
-    width = 1
-  } else if peek(current) == ">" {
-    op = "greater"
-    width = 1
-  }
+  define op = comparison_op(current)
   if op == "" { return current }
-  change next = parser_copy(current, current.pos + width, current.code, current.constants, current.names, current.problem, current.depth)
-  next = parse_add(next)
-  emit_op(next, op)
+  define inline = skip_inline(current)
+  change width = 1
+  if op == "equal" or op == "not_equal" or op == "less_equal" or
+      op == "greater_equal" {
+    width = 2
+  }
+  change next = parse_add(advance(inline, inline.pos + width))
+  next = emit_op(next, op)
+  if comparison_op(next) != "" {
+    return fail_at(next, "comparisons cannot be chained; join them with and")
+  }
+  next
+}
+function parse_not(p: Parser) -> Parser {
+  change current = skip_spaces(p)
+  if peek_word(current) == "not" {
+    change inner = advance(current, current.pos + 3)
+    inner = parse_not(deeper(inner))
+    return emit_op(shallower(inner), "not")
+  }
+  parse_compare(current)
 }
 function parse_and(p: Parser) -> Parser {
-  change current = parse_compare(p)
+  change current: Parser = parse_not(p)
   while current.problem == "" {
-    define spaced = skip_spaces(current)
-    if peek_word(spaced) != "and" { return spaced }
-    change next = parser_copy(spaced, spaced.pos + 3, spaced.code, spaced.constants, spaced.names, spaced.problem, spaced.depth)
+    define inline = skip_inline(current)
+    if peek_word(inline) != "and" { return current }
+    change next = advance(inline, inline.pos + 3)
+    next = emit_op(next, "require_bool")
     next = emit_op(next, "dup")
     define jump_at = length(next.code)
-    next = emit(next, instruction_arg("jump_if_false", 0))
+    next = emit_arg(next, "jump_if_false", 0)
     next = emit_op(next, "pop")
-    next = parse_compare(next)
+    next = parse_not(next)
     next = emit_op(next, "require_bool")
     current = patch_jump(next, jump_at, length(next.code))
   }
   current
 }
 function parse_or(p: Parser) -> Parser {
-  change current = parse_and(p)
+  change current: Parser = parse_and(p)
   while current.problem == "" {
-    define spaced = skip_spaces(current)
-    if peek_word(spaced) != "or" { return spaced }
-    change next = parser_copy(spaced, spaced.pos + 2, spaced.code, spaced.constants, spaced.names, spaced.problem, spaced.depth)
+    define inline = skip_inline(current)
+    if peek_word(inline) != "or" { return current }
+    change next = advance(inline, inline.pos + 2)
+    next = emit_op(next, "require_bool")
     next = emit_op(next, "dup")
     define jump_at = length(next.code)
-    next = emit(next, instruction_arg("jump_if_true", 0))
+    next = emit_arg(next, "jump_if_true", 0)
     next = emit_op(next, "pop")
     next = parse_and(next)
     next = emit_op(next, "require_bool")
@@ -775,115 +3486,70 @@ function parse_or(p: Parser) -> Parser {
   }
   current
 }
-# Compile one expression. Local names are collected in
-# the order they first appear, which is the order run
-# expects their values in.
-public function compile_expression(source: Text) -> Result<Program, Text> {
-  if trim(source) == "" { return failure("an expression cannot be empty") }
-  if length(source) > 2000 {
-    return failure("an expression is at most 2000 characters")
-  }
-  define beginning = Parser {
-    letters: split(source, ""), pos: 0, code: [], constants: [],
-    names: [], problem: "", depth: 0
-  }
-  change parsed = skip_spaces(parse_or(beginning))
-  if parsed.problem != "" { return failure(parsed.problem) }
-  if parsed.pos < length(parsed.letters) {
-    return failure("the expression has extra words after the value")
-  }
-  parsed = emit_op(parsed, "halt")
-  if parsed.problem != "" { return failure(parsed.problem) }
-  validate_program(Program {
-    code: parsed.code, constants: parsed.constants, names: parsed.names
-  })
-}
-# Compile and run in one step, giving local values by
-# name. A name the expression uses but you did not give
-# is a failure naming it, never a silent zero.
-public function evaluate(source: Text, names: List<Text>, values: List<Value>, max_steps: Int) -> Result<Outcome, Text> {
-  if length(names) != length(values) {
-    return failure("every local name needs exactly one value")
-  }
-  define program = try compile_expression(source)
-  change locals: List<Value> = []
-  for each wanted in program.names {
-    change found = none_value()
-    change index = 0
-    while index < length(names) {
-      if names[index] == wanted { found = values[index] }
-      index = index + 1
-    }
-    if found.kind == "none" {
-      return failure("no value was given for {wanted}")
-    }
-    locals = append(locals, found)
-  }
-  run(program, locals, max_steps)
-}
-
-# ---- Blocks (1.17.0 Phase 6): statements to bytecode ----
-# compile_block("change total = 0; change i = 1;
-#   while i <= 5 { total = total + i; i = i + 1 }; total")
-# Statements end with ; if/while bodies use { }. The
-# final expression is the block's value. Locals are
-# collected in first-use order, same as expressions.
-function read_name(p: Parser) -> Parser {
+# ---- Statements ----
+function skip_type(p: Parser) -> Parser {
   change current = skip_spaces(p)
-  define word = peek_word(current)
-  if word == "" {
-    return fail_at(current, "a name was expected here")
+  if not is_letter(peek(current)) {
+    return fail_at(current, "a type was expected here")
   }
-  change pos = current.pos + length(word)
+  change pos = current.pos
   while pos < length(current.letters) and
-      contains("0123456789", current.letters[pos]) {
+      is_name_char(current.letters[pos]) {
     pos = pos + 1
   }
-  # Re-read whole name including digits/underscores.
-  change name = ""
-  change at = current.pos
-  while at < pos {
-    name = name + current.letters[at]
-    at = at + 1
-  }
-  if length(name) > 40 {
-    return fail_at(current, "a local name is at most 40 characters")
-  }
-  if name == "true" or name == "false" or name == "and" or
-      name == "or" or name == "not" or name == "if" or
-      name == "else" or name == "while" or name == "define" or
-      name == "change" {
-    return fail_at(current, "{name} is a word of the language, not a local name")
-  }
-  parser_copy(current, pos, current.code, current.constants,
-    append(current.names, name), current.problem, current.depth)
-}
-function slot_for(p: Parser, name: Text) -> Parser {
-  change index = 0
-  while index < length(p.names) {
-    if p.names[index] == name {
-      return parser_copy(p, p.pos, p.code, p.constants,
-        append(p.names, "{index}"), p.problem, p.depth)
+  current = advance(current, pos)
+  define inline = skip_inline(current)
+  if peek(inline) == "<" {
+    change scan = inline.pos + 1
+    change angle = 1
+    change previous = "<"
+    while scan < length(inline.letters) and angle > 0 {
+      define letter = inline.letters[scan]
+      if letter == "<" { angle = angle + 1 }
+      if letter == ">" and previous != "-" { angle = angle - 1 }
+      if letter != " " and letter != "\t" { previous = letter }
+      scan = scan + 1
     }
+    if angle > 0 {
+      return fail_at(inline, "a type opened with < is never closed")
+    }
+    return advance(inline, scan)
+  }
+  current
+}
+function parse_block(p: Parser) -> Parser {
+  change current = expect_char(p, "{{", "a {{ opens the block here")
+  if current.problem != "" { return current }
+  define mark = length(current.scope_names)
+  current = set_scope(current, current.scope_names,
+    current.scope_slots, current.scope_mutable,
+    append(current.scope_marks, mark))
+  define saved_level = current.level
+  if saved_level == 0 {
+    current = set_level(current, 2, current.hidden, false)
+  }
+  current = parse_statements(deeper(current), true)
+  current = shallower(current)
+  define has_value = current.has_value
+  current = expect_char(current, "}}", "a block opened with {{ is never closed")
+  current = truncate_scope(current, mark)
+  change marks: List<Int> = []
+  change index = 0
+  while index + 1 < length(current.scope_marks) {
+    marks = append(marks, current.scope_marks[index])
     index = index + 1
   }
-  if length(p.names) >= 256 {
-    return fail_at(p, "a program holds at most 256 locals")
-  }
-  parser_copy(p, p.pos, p.code, p.constants,
-    append(append(p.names, name), "{length(p.names)}"),
-    p.problem, p.depth)
-}
-function expect_char(p: Parser, wanted: Text, problem: Text) -> Parser {
-  change current = skip_spaces(p)
-  if current.problem != "" { return current }
-  if peek(current) != wanted { return fail_at(current, problem) }
-  parser_copy(current, current.pos + 1, current.code,
-    current.constants, current.names, current.problem, current.depth)
+  current = set_scope(current, current.scope_names,
+    current.scope_slots, current.scope_mutable, marks)
+  set_level(current, saved_level, current.hidden, has_value)
 }
 function parse_statements(p: Parser, nested: Bool) -> Parser {
-  change current = skip_spaces(p)
+  change current = set_level(p, p.level, p.hidden, false)
   while current.problem == "" {
+    current = skip_spaces(current)
+    while peek(current) == ";" {
+      current = skip_spaces(advance(current, current.pos + 1))
+    }
     if peek(current) == "" {
       if nested {
         return fail_at(current, "a block opened with {{ is never closed")
@@ -894,213 +3560,621 @@ function parse_statements(p: Parser, nested: Bool) -> Parser {
       if nested { return current }
       return fail_at(current, "a }} closes a block that was never opened")
     }
-    if peek(current) == ";" {
-      current = skip_spaces(parser_copy(current, current.pos + 1,
-        current.code, current.constants, current.names,
-        current.problem, current.depth))
-    } else {
-      current = parse_statement(current, nested)
-      current = skip_spaces(current)
-      if peek(current) == ";" {
-        current = skip_spaces(parser_copy(current, current.pos + 1,
-          current.code, current.constants, current.names,
-          current.problem, current.depth))
-      }
+    current = parse_statement(current)
+    if current.problem != "" { return current }
+    change ahead = skip_spaces(current)
+    while peek(ahead) == ";" {
+      ahead = skip_spaces(advance(ahead, ahead.pos + 1))
+    }
+    if peek(ahead) == "" or peek(ahead) == "}}" {
+      return current
+    }
+    if current.has_value {
+      current = emit_op(current, "pop_value")
+      current = set_level(current, current.level, current.hidden, false)
     }
   }
   current
 }
-function parse_body(p: Parser) -> Parser {
-  change current = expect_char(p, "{{", "a {{ opens the block here")
-  current = parse_statements(deeper(current), true)
-  current = shallower(current)
-  expect_char(current, "}}", "a block opened with {{ is never closed")
+function finish_loop(p: Parser, break_target: Int, continue_target: Int) -> Parser {
+  change current = p
+  change patches = current.loop_patches
+  change entries: List<Int> = []
+  change reading = true
+  while reading and length(patches) > 0 {
+    define entry = patches[length(patches) - 1]
+    patches = drop_last_int(patches)
+    if entry == 0 - 1 {
+      reading = false
+    } else {
+      entries = append(entries, entry)
+    }
+  }
+  current = set_loops(current, patches)
+  for each entry in entries {
+    if entry >= 0 {
+      current = patch_jump(current, entry, break_target)
+    } else {
+      current = patch_jump(current, 0 - entry - 2, continue_target)
+    }
+  }
+  current
 }
-function parse_statement(p: Parser, nested: Bool) -> Parser {
+function parse_define(p: Parser, mutable: Bool) -> Parser {
+  change current = read_name(p)
+  if current.problem != "" { return current }
+  define name = current.scratch
+  if in_current_scope(current, name) {
+    return fail_at(current, "{name} is already defined here")
+  }
+  if current.level == 0 and function_index(current, name) >= 0 {
+    return fail_at(current, "{name} is already defined here")
+  }
+  current = skip_spaces(current)
+  if peek(current) == ":" {
+    current = skip_type(advance(current, current.pos + 1))
+    current = skip_spaces(current)
+  }
+  if peek(current) != "=" or peek_second(current) == "=" {
+    return fail_at(current, "define and change need = and a value")
+  }
+  current = parse_or(advance(current, current.pos + 1))
+  if current.problem != "" { return current }
+  define slot = length(current.names)
+  change display = ""
+  if length(current.scope_marks) <= 1 { display = name }
+  current = alloc_slot(current, display)
+  current = add_scope(current, name, slot, mutable)
+  current = emit_arg(current, "bind_local", slot)
+  set_level(current, current.level, current.hidden, false)
+}
+function parse_if(p: Parser) -> Parser {
+  change current: Parser = parse_or(p)
+  current = emit_op(current, "require_bool")
+  define jump_false = length(current.code)
+  current = emit_arg(current, "jump_if_false", 0)
+  current = parse_block(current)
+  if not current.has_value {
+    current = emit_const(current, unit_value())
+  }
+  define jump_end = length(current.code)
+  current = emit_arg(current, "jump", 0)
+  current = patch_jump(current, jump_false, length(current.code))
+  change ahead = skip_spaces(current)
+  if peek_word(ahead) == "else" {
+    current = advance(ahead, ahead.pos + 4)
+    change inner = skip_spaces(current)
+    if peek_word(inner) == "if" {
+      current = parse_if(advance(inner, inner.pos + 2))
+    } else {
+      current = parse_block(current)
+      if not current.has_value {
+        current = emit_const(current, unit_value())
+      }
+    }
+  } else {
+    current = emit_const(current, unit_value())
+  }
+  current = patch_jump(current, jump_end, length(current.code))
+  set_level(current, current.level, current.hidden, true)
+}
+function parse_while(p: Parser) -> Parser {
+  define loop_start = length(p.code)
+  change current: Parser = parse_or(p)
+  current = emit_op(current, "require_bool")
+  define jump_false = length(current.code)
+  current = emit_arg(current, "jump_if_false", 0)
+  current = set_loops(current, append(current.loop_patches, 0 - 1))
+  current = parse_block(current)
+  if current.has_value {
+    current = emit_op(current, "pop_value")
+  }
+  current = emit_arg(current, "jump", loop_start)
+  current = patch_jump(current, jump_false, length(current.code))
+  current = finish_loop(current, length(current.code), loop_start)
+  set_level(current, current.level, current.hidden, false)
+}
+function parse_for(p: Parser) -> Parser {
   change current = skip_spaces(p)
+  if peek_word(current) != "each" {
+    return fail_at(current, "for reads for each name in list")
+  }
+  current = read_name(advance(current, current.pos + 4))
+  if current.problem != "" { return current }
+  define name = current.scratch
+  current = skip_spaces(current)
+  if peek_word(current) != "in" {
+    return fail_at(current, "for reads for each name in list")
+  }
+  current = parse_or(advance(current, current.pos + 2))
+  current = emit_op(current, "require_list")
+  define list_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = emit_arg(current, "bind_local", list_slot)
+  define index_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = emit_const(current, int_value(0))
+  current = emit_arg(current, "bind_local", index_slot)
+  define mark = length(current.scope_names)
+  define var_slot = length(current.names)
+  current = alloc_slot(current, "")
+  current = add_scope(current, name, var_slot, false)
+  define loop_start = length(current.code)
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_arg(current, "load_local", list_slot)
+  current = emit_text(current, "builtin", 1, "length")
+  current = emit_op(current, "less")
+  define jump_false = length(current.code)
+  current = emit_arg(current, "jump_if_false", 0)
+  current = emit_arg(current, "load_local", list_slot)
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_op(current, "index")
+  current = emit_arg(current, "bind_local", var_slot)
+  current = set_loops(current, append(current.loop_patches, 0 - 1))
+  current = parse_block(current)
+  if current.has_value {
+    current = emit_op(current, "pop_value")
+  }
+  define continue_target = length(current.code)
+  current = emit_arg(current, "load_local", index_slot)
+  current = emit_const(current, int_value(1))
+  current = emit_op(current, "add")
+  current = emit_arg(current, "store_local", index_slot)
+  current = emit_arg(current, "jump", loop_start)
+  current = patch_jump(current, jump_false, length(current.code))
+  current = finish_loop(current, length(current.code), continue_target)
+  current = truncate_scope(current, mark)
+  set_level(current, current.level, current.hidden, false)
+}
+function parse_record_def(p: Parser) -> Parser {
+  change current = read_name(p)
+  if current.problem != "" { return current }
+  define name = current.scratch
+  if not record_name(name) {
+    return fail_at(current, "a record name starts with a capital letter")
+  }
+  if contains(current.defined, "r:{name}") {
+    return fail_at(current, "{name} is already defined here")
+  }
+  current = expect_char(current, "{{", "a {{ opens the record fields here")
+  change fields: List<Text> = []
+  change reading = true
+  while reading and current.problem == "" {
+    current = skip_spaces(current)
+    while peek(current) == "," {
+      current = skip_spaces(advance(current, current.pos + 1))
+    }
+    if peek(current) == "}}" {
+      current = advance(current, current.pos + 1)
+      reading = false
+    } else {
+      current = read_name(current)
+      if current.problem != "" { return current }
+      if contains(fields, current.scratch) {
+        return fail_at(current, "{name} has the field {current.scratch} twice")
+      }
+      fields = append(fields, current.scratch)
+      current = expect_char(current, ":", "a record field reads name: Type")
+      current = skip_type(current)
+    }
+  }
+  change records: List<Text> = []
+  change replaced = false
+  for each entry in current.records {
+    if starts_with(entry, "{name}:") {
+      records = append(records, name + ":" + join(fields, ","))
+      replaced = true
+    } else {
+      records = append(records, entry)
+    }
+  }
+  if not replaced {
+    records = append(records, name + ":" + join(fields, ","))
+  }
+  current = set_registered(current, current.functions,
+    append(current.defined, "r:{name}"), records)
+  set_level(current, current.level, current.hidden, false)
+}
+function compile_function(p: Parser, name: Text) -> Parser {
+  change current = expect_char(p, "(", "a function reads function name(values) -> Type")
+  change params: List<Text> = []
+  current = skip_spaces(current)
+  if peek(current) == ")" {
+    current = advance(current, current.pos + 1)
+  } else {
+    change reading = true
+    while reading and current.problem == "" {
+      current = read_name(current)
+      if current.problem != "" { return current }
+      if contains(params, current.scratch) {
+        return fail_at(current, "the value {current.scratch} is named twice")
+      }
+      params = append(params, current.scratch)
+      current = expect_char(current, ":", "a function value reads name: Type")
+      current = skip_type(current)
+      current = skip_spaces(current)
+      if peek(current) == "," {
+        current = skip_spaces(advance(current, current.pos + 1))
+      } else if peek(current) == ")" {
+        current = advance(current, current.pos + 1)
+        reading = false
+      } else {
+        return fail_at(current, "expected , or ) in the function values")
+      }
+    }
+  }
+  if length(params) > 32 {
+    return fail_at(current, "a function takes at most 32 values")
+  }
+  current = skip_spaces(current)
+  if peek(current) != "-" or peek_second(current) != ">" {
+    return fail_at(current, "a function reads function name(values) -> Type {{ ... }}")
+  }
+  current = skip_type(advance(current, current.pos + 2))
+  current = expect_char(current, "{{", "a {{ opens the function body here")
+  if current.problem != "" { return current }
+  if current.depth >= 64 {
+    return fail_at(current, "the source nests at most 64 deep here")
+  }
+  change functions = current.functions
+  change global_at = 0 - 1
+  if name != "" {
+    global_at = function_index(current, name)
+    if global_at < 0 {
+      if length(functions) >= 256 {
+        return fail_at(current, "a program holds at most 256 named functions")
+      }
+      functions = append(functions, name)
+      global_at = length(functions) - 1
+    }
+    current = set_registered(current, functions, current.defined,
+      current.records)
+  }
+  define make_at = length(current.code)
+  current = emit_text(current, "make_function", 0, "0;")
+  if name != "" {
+    current = emit_text(current, "store_global", global_at, name)
+  }
+  define jump_at = length(current.code)
+  current = emit_arg(current, "jump", 0)
+  define body_start = length(current.code)
+  change outer_names = current.scope_names
+  change outer_slots = current.scope_slots
+  change outer_mutable = current.scope_mutable
+  change cap_at = 0
+  while cap_at < length(current.captures) {
+    outer_names = append(outer_names, current.captures[cap_at])
+    outer_slots = append(outer_slots, capture_dest(current, cap_at))
+    outer_mutable = append(outer_mutable,
+      capture_mutable(current, cap_at))
+    cap_at = cap_at + 1
+  }
+  define outer_count = length(outer_names)
+  change param_slots: List<Int> = []
+  change param_mutable: List<Bool> = []
+  change param_at = 0
+  while param_at < length(params) {
+    param_slots = append(param_slots, param_at)
+    param_mutable = append(param_mutable, false)
+    param_at = param_at + 1
+  }
+  change body = Parser {
+    letters: current.letters, pos: current.pos, code: current.code,
+    constants: current.constants, names: params, problem: "",
+    depth: current.depth + 1, scope_names: params,
+    scope_slots: param_slots, scope_mutable: param_mutable,
+    scope_marks: [0], captures: [], capture_specs: [],
+    outer_names: outer_names, outer_slots: outer_slots,
+    outer_mutable: outer_mutable, outer_alloc: length(current.names),
+    functions: current.functions, defined: current.defined,
+    records: current.records, loop_patches: [], level: 1,
+    hidden: current.hidden, has_value: false,
+    inputs: current.inputs and current.level == 0, scratch: ""
+  }
+  body = parse_statements(body, true)
+  define body_has_value = body.has_value
+  body = expect_char(body, "}}", "a function body opened with {{ is never closed")
+  if body.problem != "" { return body }
+  if body_has_value {
+    body = emit_op(body, "return_value")
+  } else {
+    body = emit_const(body, unit_value())
+    body = emit_op(body, "return_value")
+  }
+  change restored_names = current.names
+  change restored = Parser {
+    letters: body.letters, pos: body.pos, code: body.code,
+    constants: body.constants, names: restored_names, problem: "",
+    depth: current.depth, scope_names: current.scope_names,
+    scope_slots: current.scope_slots,
+    scope_mutable: current.scope_mutable,
+    scope_marks: current.scope_marks, captures: current.captures,
+    capture_specs: current.capture_specs,
+    outer_names: current.outer_names, outer_slots: current.outer_slots,
+    outer_mutable: current.outer_mutable,
+    outer_alloc: current.outer_alloc, functions: body.functions,
+    defined: body.defined, records: body.records,
+    loop_patches: current.loop_patches, level: current.level,
+    hidden: body.hidden, has_value: false, inputs: current.inputs,
+    scratch: ""
+  }
+  change merge_at = outer_count
+  while merge_at < length(body.outer_names) {
+    define input_name = body.outer_names[merge_at]
+    define input_slot = body.outer_slots[merge_at]
+    while length(restored.names) < input_slot {
+      restored = alloc_slot(restored, "")
+    }
+    restored = alloc_slot(restored, input_name)
+    restored = add_scope(restored, input_name, input_slot, false)
+    merge_at = merge_at + 1
+  }
+  change specs: List<Text> = []
+  for each spec in body.capture_specs {
+    define pair = split(split(spec, ":")[0], "=")
+    if name != "" and not starts_with(pair[1], "g") {
+      specs = append(specs, pair[0] + "=t" + pair[1])
+    } else {
+      specs = append(specs, pair[0] + "=" + pair[1])
+    }
+  }
+  restored = patch_instr(restored, make_at, body_start,
+    "{length(params)};" + join(specs, ","))
+  restored = patch_jump(restored, jump_at, length(restored.code))
+  restored
+}
+function parse_statement(p: Parser) -> Parser {
+  change current = skip_spaces(p)
+  if current.problem != "" { return current }
   define word = peek_word(current)
-  if word == "define" or word == "change" {
-    change next = parser_copy(current, current.pos + length(word),
-      current.code, current.constants, current.names,
-      current.problem, current.depth)
-    next = read_name(next)
-    if next.problem != "" { return next }
-    define name = next.names[length(next.names) - 1]
-    next = parser_copy(next, next.pos, next.code, next.constants,
-      drop_last_text(next.names), next.problem, next.depth)
-    next = expect_char(next, "=", "define and change need = and a value")
-    if peek(skip_spaces(next)) == "=" {
-      return fail_at(next, "define and change need one =, not ==")
-    }
-    next = parse_or(next)
-    next = slot_for(next, name)
-    if next.problem != "" { return next }
-    define slot = match parse_int(next.names[length(next.names) - 1]) {
-      success(value) => value
-      failure(problem) => 0
-    }
-    next = parser_copy(next, next.pos, next.code, next.constants,
-      drop_last_text(next.names), next.problem, next.depth)
-    return emit(next, instruction_arg("store_local", slot))
+  if word == "public" {
+    return parse_statement(advance(current, current.pos + 6))
+  }
+  if word == "use" {
+    return fail_at(current, "modules (use) are not in the bytecode subset yet")
+  }
+  if word == "allow" {
+    return fail_at(current, "file words are not in the bytecode subset yet")
+  }
+  if word == "define" {
+    return parse_define(advance(current, current.pos + 6), false)
+  }
+  if word == "change" {
+    return parse_define(advance(current, current.pos + 6), true)
   }
   if word == "if" {
-    change next = parser_copy(current, current.pos + 2,
-      current.code, current.constants, current.names,
-      current.problem, current.depth)
-    next = parse_or(next)
-    next = emit_op(next, "require_bool")
-    define jump_false = length(next.code)
-    next = emit(next, instruction_arg("jump_if_false", 0))
-    next = parse_body(next)
-    change spaced = skip_spaces(next)
-    if peek_word(spaced) == "else" {
-      define jump_end = length(spaced.code)
-      change with_jump = emit(spaced, instruction_arg("jump", 0))
-      with_jump = patch_jump(with_jump, jump_false, length(with_jump.code))
-      change after_else = parser_copy(with_jump, with_jump.pos + 4,
-        with_jump.code, with_jump.constants, with_jump.names,
-        with_jump.problem, with_jump.depth)
-      after_else = parse_body(after_else)
-      return patch_jump(after_else, jump_end, length(after_else.code))
-    }
-    return patch_jump(next, jump_false, length(next.code))
+    return parse_if(advance(current, current.pos + 2))
   }
   if word == "while" {
-    change next = parser_copy(current, current.pos + 5,
-      current.code, current.constants, current.names,
-      current.problem, current.depth)
-    define loop_start = length(next.code)
-    next = parse_or(next)
-    next = emit_op(next, "require_bool")
-    define jump_false = length(next.code)
-    next = emit(next, instruction_arg("jump_if_false", 0))
-    next = parse_body(next)
-    next = emit(next, instruction_arg("jump", loop_start))
-    return patch_jump(next, jump_false, length(next.code))
+    return parse_while(advance(current, current.pos + 5))
   }
-  # Assignment name = expression, or a plain expression
-  # statement whose value is popped. The final value of
-  # a block is handled by compile_block, not here: a
-  # statement followed by ; or } pops its value.
-  change probe = read_name(current)
-  if probe.problem == "" {
-    define name = probe.names[length(probe.names) - 1]
-    change spaced = skip_spaces(probe)
-    if peek(spaced) == "=" and peek_second(spaced) != "=" {
-      change next = parser_copy(spaced, spaced.pos + 1, spaced.code,
-        spaced.constants, drop_last_text(spaced.names),
-        spaced.problem, spaced.depth)
-      next = parse_or(next)
-      next = slot_for(next, name)
-      if next.problem != "" { return next }
-      define slot = match parse_int(next.names[length(next.names) - 1]) {
-        success(value) => value
-        failure(problem) => 0
+  if word == "for" {
+    return parse_for(advance(current, current.pos + 3))
+  }
+  if word == "record" {
+    return parse_record_def(advance(current, current.pos + 6))
+  }
+  if word == "function" {
+    define after_word = skip_spaces(advance(current, current.pos + 8))
+    if peek(after_word) == "(" {
+      change done: Parser = parse_or(current)
+      return set_level(done, done.level, done.hidden, true)
+    }
+    if current.level != 0 {
+      return fail_at(current, "functions go at the top level; use a closure value here")
+    }
+    change named = read_name(advance(current, current.pos + 8))
+    if named.problem != "" { return named }
+    define name = named.scratch
+    if contains(named.defined, "f:{name}") {
+      return fail_at(named, "{name} is already defined here")
+    }
+    named = set_registered(named, named.functions,
+      append(named.defined, "f:{name}"), named.records)
+    change done: Parser = compile_function(named, name)
+    return set_level(done, done.level, done.hidden, false)
+  }
+  if word == "return" {
+    if current.level != 1 {
+      return fail_at(current, "return only works inside a function")
+    }
+    change after = advance(current, current.pos + 6)
+    define inline = skip_inline(after)
+    define next_word = peek_word(skip_spaces(after))
+    if peek(inline) == "" or peek(inline) == "}}" or
+        peek(inline) == ";" or peek(inline) == "\n" or
+        next_word == "define" or next_word == "change" or
+        next_word == "if" or next_word == "while" or
+        next_word == "for" or next_word == "function" or
+        next_word == "record" or next_word == "return" or
+        next_word == "break" or next_word == "continue" or
+        next_word == "else" {
+      change done = emit_const(after, unit_value())
+      done = emit_op(done, "return_value")
+      return set_level(done, done.level, done.hidden, false)
+    }
+    change done: Parser = parse_or(after)
+    done = emit_op(done, "return_value")
+    return set_level(done, done.level, done.hidden, false)
+  }
+  if word == "break" or word == "continue" {
+    if length(current.loop_patches) == 0 {
+      return fail_at(current, "{word} only works inside a loop")
+    }
+    change done = emit_arg(advance(current, current.pos + length(word)),
+      "jump", 0)
+    change entry = length(done.code) - 1
+    if word == "continue" { entry = 0 - entry - 2 }
+    done = set_loops(done, append(done.loop_patches, entry))
+    return set_level(done, done.level, done.hidden, false)
+  }
+  if word == "else" {
+    return fail_at(current, "else needs an if before it")
+  }
+  # Assignment, or a plain expression statement.
+  if is_letter(peek(current)) {
+    change at = current.pos
+    change name = ""
+    while at < length(current.letters) and
+        is_name_char(current.letters[at]) {
+      name = name + current.letters[at]
+      at = at + 1
+    }
+    define inline = skip_inline(advance(current, at))
+    if peek(inline) == "=" and peek_second(inline) != "=" and
+        peek_second(inline) != ">" {
+      if not name_known(current, name) {
+        return fail_at(current, "I don't know {name} yet; define it before using it")
       }
-      next = parser_copy(next, next.pos, next.code, next.constants,
-        drop_last_text(next.names), next.problem, next.depth)
-      return emit(next, instruction_arg("store_local", slot))
+      if not name_mutable(current, name) {
+        return fail_at(current, "{name} cannot change; make a change copy if it needs to change")
+      }
+      change done: Parser = parse_or(advance(inline, inline.pos + 1))
+      done = resolve_slot(done, name)
+      done = emit_arg(done, "store_local", scratch_int(done))
+      return set_level(done, done.level, done.hidden, false)
+    }
+    if peek(inline) == "." {
+      change field_at = inline.pos + 1
+      change field = ""
+      while field_at < length(current.letters) and
+          is_name_char(current.letters[field_at]) {
+        field = field + current.letters[field_at]
+        field_at = field_at + 1
+      }
+      define after_field = skip_inline(advance(current, field_at))
+      if field != "" and peek(after_field) == "=" and
+          peek_second(after_field) != "=" {
+        if not name_known(current, name) {
+          return fail_at(current, "I don't know {name} yet; define it before using it")
+        }
+        if not name_mutable(current, name) {
+          return fail_at(current, "{name} cannot change; make a change copy if it needs to change")
+        }
+        change done: Parser = emit_load(current, name)
+        done = parse_or(advance(done, after_field.pos + 1))
+        done = emit_text(done, "set_field", 0, field)
+        done = resolve_slot(done, name)
+        done = emit_arg(done, "store_local", scratch_int(done))
+        return set_level(done, done.level, done.hidden, false)
+      }
+    }
+    if peek(inline) == "[" {
+      # Look ahead through the position expression: if
+      # an = follows the ], this is an assignment.
+      change probe: Parser = parse_or(advance(inline, inline.pos + 1))
+      change after_index = skip_spaces(probe)
+      if probe.problem == "" and peek(after_index) == "]" {
+        define after_bracket = skip_inline(
+          advance(after_index, after_index.pos + 1))
+        if peek(after_bracket) == "=" and
+            peek_second(after_bracket) != "=" {
+          if not name_known(current, name) {
+            return fail_at(current, "I don't know {name} yet; define it before using it")
+          }
+          if not name_mutable(current, name) {
+            return fail_at(current, "{name} cannot change; make a change copy if it needs to change")
+          }
+          change done: Parser = emit_load(current, name)
+          done = parse_or(advance(done, inline.pos + 1))
+          done = skip_spaces(done)
+          done = advance(done, done.pos + 1)
+          done = parse_or(advance(done, after_bracket.pos + 1))
+          done = emit_op(done, "set_index")
+          done = resolve_slot(done, name)
+          done = emit_arg(done, "store_local", scratch_int(done))
+          return set_level(done, done.level, done.hidden, false)
+        }
+      }
     }
   }
-  change next = parse_or(current)
-  emit_op(next, "pop")
+  change done: Parser = parse_or(current)
+  set_level(done, done.level, done.hidden, true)
 }
-function drop_last_text(values: List<Text>) -> List<Text> {
-  change out: List<Text> = []
-  change i = 0
-  while i + 1 < length(values) {
-    out = append(out, values[i])
-    i = i + 1
+function beginning_parser(source: Text, inputs: Bool) -> Parser {
+  Parser {
+    letters: split(source, ""), pos: 0, code: [], constants: [],
+    names: [], problem: "", depth: 0, scope_names: [],
+    scope_slots: [], scope_mutable: [], scope_marks: [0],
+    captures: [], capture_specs: [], outer_names: [],
+    outer_slots: [], outer_mutable: [], outer_alloc: 0,
+    functions: [], defined: [], records: [], loop_patches: [],
+    level: 0, hidden: 0, has_value: false, inputs: inputs,
+    scratch: ""
   }
-  out
 }
+# Compile one expression. Names the expression uses
+# but does not define are its inputs, collected in
+# program.names in first-use order for run/evaluate.
+public function compile_expression(source: Text) -> Result<Program, Text> {
+  if trim(source) == "" { return failure("an expression cannot be empty") }
+  if length(source) > 4000 {
+    return failure("an expression is at most 4000 characters")
+  }
+  change parsed: Parser = parse_or(beginning_parser(source, true))
+  parsed = skip_spaces(parsed)
+  if parsed.problem != "" { return failure(parsed.problem) }
+  if parsed.pos < length(parsed.letters) {
+    return failure("the expression has extra words after the value")
+  }
+  parsed = emit_op(parsed, "halt")
+  if parsed.problem != "" { return failure(parsed.problem) }
+  validate_program(Program {
+    code: parsed.code, constants: parsed.constants,
+    names: parsed.names, functions: parsed.functions
+  })
+}
+# Compile and run in one step, giving input values by
+# name. A name the expression uses but you did not
+# give is a failure naming it, never a silent zero.
+public function evaluate(source: Text, names: List<Text>, values: List<Value>, max_steps: Int) -> Result<Outcome, Text> {
+  if length(names) != length(values) {
+    return failure("every local name needs exactly one value")
+  }
+  define program = try compile_expression(source)
+  change locals: List<Value> = []
+  for each wanted in program.names {
+    if wanted == "" {
+      locals = append(locals, none_value())
+    } else {
+      change found = none_value()
+      change index = 0
+      while index < length(names) {
+        if names[index] == wanted { found = values[index] }
+        index = index + 1
+      }
+      if found.kind == "none" {
+        return failure("no value was given for {wanted}")
+      }
+      locals = append(locals, found)
+    }
+  }
+  run_checked(program, locals, max_steps, true)
+}
+# Compile a block of statements ending in a final
+# value, like a function body without the header.
+# Named functions and records may be defined at the
+# top of the block and used before their definitions.
 public function compile_block(source: Text) -> Result<Program, Text> {
   if trim(source) == "" { return failure("a block cannot be empty") }
-  if length(source) > 8000 {
-    return failure("a block is at most 8000 characters")
+  if length(source) > 16000 {
+    return failure("a block is at most 16000 characters")
   }
-  define beginning = Parser {
-    letters: split(source, ""), pos: 0, code: [], constants: [],
-    names: [], problem: "", depth: 0
-  }
-  # Split final value: compile statements until the last
-  # top-level ; then the remainder as the value. Simpler
-  # and honest: statements pop their values, so compile
-  # all but require the source to end with a final
-  # expression after the last ; or } at depth zero.
-  change split_at = 0 - 1
-  change depth = 0
-  change i = 0
-  change in_text = false
-  while i < length(beginning.letters) {
-    define letter = beginning.letters[i]
-    if in_text {
-      if letter == "\\" { i = i + 1 }
-      else if letter == "\"" { in_text = false }
-    } else if letter == "\"" {
-      in_text = true
-    } else if letter == "{{" or letter == "(" {
-      depth = depth + 1
-    } else if letter == "}}" or letter == ")" {
-      depth = depth - 1
-      if depth == 0 and letter == "}}" { split_at = i + 1 }
-    } else if letter == ";" and depth == 0 {
-      split_at = i + 1
-    }
-    i = i + 1
-  }
-  if depth > 0 {
-    return failure("a block opened with {{ is never closed")
-  }
-  if depth < 0 {
-    return failure("a }} closes a block that was never opened")
-  }
-  if split_at < 0 {
-    # No statements: a plain expression block.
-    return compile_expression(source)
-  }
-  change head = ""
-  change tail = ""
-  change at = 0
-  while at < length(beginning.letters) {
-    if at < split_at { head = head + beginning.letters[at] }
-    else { tail = tail + beginning.letters[at] }
-    at = at + 1
-  }
-  if trim(tail) == "" {
+  change parsed = prescan(beginning_parser(source, false))
+  parsed = parse_statements(parsed, false)
+  parsed = skip_spaces(parsed)
+  if parsed.problem != "" { return failure(parsed.problem) }
+  if not parsed.has_value {
     return failure("a block ends with a value, like total on its own line")
   }
-  define head_parser = Parser {
-    letters: split(head, ""), pos: 0, code: [], constants: [],
-    names: [], problem: "", depth: 0
-  }
-  change parsed = parse_statements(head_parser, false)
+  parsed = emit_op(parsed, "halt")
   if parsed.problem != "" { return failure(parsed.problem) }
-  # Final value in the same parser, sharing locals.
-  change with_tail = parser_copy(parsed, 0, parsed.code,
-    parsed.constants, parsed.names, parsed.problem, 0)
-  with_tail = Parser {
-    letters: split(tail, ""), pos: 0, code: with_tail.code,
-    constants: with_tail.constants, names: with_tail.names,
-    problem: "", depth: 0
-  }
-  change done = skip_spaces(parse_or(with_tail))
-  if done.problem != "" { return failure(done.problem) }
-  done = skip_spaces(done)
-  if peek(done) == ";" {
-    done = skip_spaces(parser_copy(done, done.pos + 1, done.code,
-      done.constants, done.names, done.problem, done.depth))
-  }
-  if done.pos < length(done.letters) {
-    return failure("the block has extra words after its final value")
-  }
-  done = emit_op(done, "halt")
-  if done.problem != "" { return failure(done.problem) }
   validate_program(Program {
-    code: done.code, constants: done.constants, names: done.names
+    code: parsed.code, constants: parsed.constants,
+    names: parsed.names, functions: parsed.functions
   })
 }
 public function run_block(source: Text, max_steps: Int) -> Result<Outcome, Text> {
   define program = try compile_block(source)
-  run(program, [], max_steps)
+  run_checked(program, [], max_steps, true)
 }
